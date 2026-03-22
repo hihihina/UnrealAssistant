@@ -19,11 +19,12 @@
 - 最新增补测试：`2026-03-23 04:33:44 +08:00`
 - 最新增补测试：`2026-03-23 04:44:27 +08:00`
 - 最新增补测试：`2026-03-23 05:55:22 +08:00`
+- 最新增补测试：`2026-03-23 06:02:43 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`37340`
+- 编辑器 PID：`2536`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -44,7 +45,7 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 27 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 29 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
@@ -60,6 +61,8 @@
 - StateTree 已升级为 deep_structured，并完成后台模式真实联调
 - InputAction 已升级为 deep_structured，并完成项目内真实资产联调
 - InputMappingContext 已升级为 deep_structured，并完成项目内真实资产联调
+- DataAsset 已升级为 deep_structured，并完成项目内真实资产联调
+- PrimaryDataAsset 已升级为 deep_structured，并完成项目内真实资产联调
 
 ## 4. 测试用例汇总
 
@@ -88,6 +91,8 @@
 | TC-022 | list_assets + inspect_asset + export_asset_json | 验证 StateTree 深度结构化导出 | 通过 |
 | TC-023 | list_assets + inspect_asset + export_asset_json | 验证 InputAction 深度结构化导出 | 通过 |
 | TC-024 | list_assets + inspect_asset + export_asset_json | 验证 InputMappingContext 深度结构化导出 | 通过 |
+| TC-025 | list_assets + inspect_asset + export_asset_json | 验证 DataAsset 深度结构化导出 | 通过 |
+| TC-026 | list_assets + inspect_asset + export_asset_json | 验证 PrimaryDataAsset 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -407,6 +412,8 @@ $export
 - `StateTree`
 - `InputAction`
 - `InputMappingContext`
+- `DataAsset`
+- `PrimaryDataAsset`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
 
@@ -438,13 +445,15 @@ $export
 | `StateTree` | `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy` | `deep_structured` | 通过 |
 | `InputAction` | `/Game/Variant_Combat/Input/Actions/IA_ChargedAttack` | `deep_structured` | 通过 |
 | `InputMappingContext` | `/Game/Variant_Combat/Input/IMC_Combat` | `deep_structured` | 通过 |
+| `DataAsset` | `/Game/UnrealAssistantSmoke/DA_UnrealAssistantTextureCollection` | `deep_structured` | 通过 |
+| `PrimaryDataAsset` | `/Game/UnrealAssistantSmoke/PDA_UnrealAssistantPrimaryLabel` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
 | LevelSequence | /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke | deep_structured | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 27 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 29 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -474,6 +483,8 @@ $export
 - `StateTree`：`/defaults`、`/schema`、`/parameters`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`
 - `InputAction`：`/defaults`、`/player_mappable_settings`、`/triggers`、`/modifiers`
 - `InputMappingContext`：`/defaults`、`/input_mode_filter`、`/mappings`
+- `DataAsset`：`/defaults`、`/properties`
+- `PrimaryDataAsset`：`/defaults`、`/primary_asset`、`/properties`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
 - `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
 
@@ -503,6 +514,8 @@ $export
 - `StateTree`：`metadata`、`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
 - `InputAction`：`metadata`、`defaults`、`player_mappable_settings`、`triggers`、`modifiers`、`runtime_summary`、`editor_state`
 - `InputMappingContext`：`metadata`、`defaults`、`input_mode_filter`、`mappings`、`runtime_summary`、`editor_state`
+- `DataAsset`：`metadata`、`defaults`、`primary_asset`、`properties`、`editor_state`
+- `PrimaryDataAsset`：`metadata`、`defaults`、`primary_asset`、`properties`、`editor_state`
 - `AnimBlueprint`：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`
 - `ControlRigBlueprint`：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 
@@ -737,7 +750,7 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 27 类常见资源深度结构化导出
+- 29 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
@@ -1079,3 +1092,70 @@ PowerShell：
 - `InputMappingContext` 已从 `generic` 兜底升级为 `deep_structured`
 - AI 现在可以直接读取输入映射上下文的输入模式过滤设置、注册跟踪策略、完整按键映射表、每条映射关联的 Action/Key/Trigger/Modifier/玩家映射设置
 - 对实际项目内的输入映射上下文，JSON 已足以支撑“理解控制方案布局并规划映射调整方案”的读能力闭环
+
+### 5.25 list_assets + inspect_asset + export_asset_json：DataAsset 深度结构化验证
+
+测试时间：
+- `2026-03-23 06:02:43 +08:00`
+
+测试资产：
+- `/Game/UnrealAssistantSmoke/DA_UnrealAssistantTextureCollection`
+
+测试方式：
+- 先通过命令行 Python Commandlet 在 `/Game/UnrealAssistantSmoke` 下创建 `TextureCollection` 烟测资产，并写入两个 `Texture2D` 引用
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+- `list_assets` 使用实际子类路径 `class_paths = [/Script/Engine.TextureCollection]`
+
+关键结果：
+- `list_assets` 可正确列出 `/Game/UnrealAssistantSmoke/DA_UnrealAssistantTextureCollection`
+- `inspect_asset.asset_class = /Script/Engine.TextureCollection`
+- `inspect_asset.asset_type = DataAsset`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /properties]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`primary_asset`、`properties`、`editor_state`
+- `defaults.object_class = /Script/Engine.TextureCollection`
+- `defaults.editable_property_count = 1`
+- `defaults.class_hierarchy = [/Script/Engine.TextureCollection, /Script/Engine.DataAsset, /Script/CoreUObject.Object]`
+- `properties[0].name = Textures`
+- `properties[0].type = array<object:/Script/Engine.Texture>`
+- `properties[0].value = [/Game/Characters/Mannequins/Textures/Manny/T_Manny_01_BN, /Game/Characters/Mannequins/Textures/Manny/T_Manny_01_D]`
+
+结论：
+- `DataAsset` 已从 `generic` 兜底升级为 `deep_structured`
+- 桥接层现在会按“继承自 `UDataAsset`”识别实际子类，并导出类层级、可编辑属性清单与属性值
+- 对常见配置型资源，AI 已能直接读取属性结构和资源引用，而不再只能依赖 Asset Registry tags 做浅层判断
+
+### 5.26 list_assets + inspect_asset + export_asset_json：PrimaryDataAsset 深度结构化验证
+
+测试时间：
+- `2026-03-23 06:02:43 +08:00`
+
+测试资产：
+- `/Game/UnrealAssistantSmoke/PDA_UnrealAssistantPrimaryLabel`
+
+测试方式：
+- 先通过命令行 Python Commandlet 在 `/Game/UnrealAssistantSmoke` 下创建 `PrimaryAssetLabel` 烟测资产，并设置 `bIsRuntimeLabel = true`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+- `list_assets` 使用实际子类路径 `class_paths = [/Script/Engine.PrimaryAssetLabel]`
+
+关键结果：
+- `list_assets` 可正确列出 `/Game/UnrealAssistantSmoke/PDA_UnrealAssistantPrimaryLabel`
+- `inspect_asset.asset_class = /Script/Engine.PrimaryAssetLabel`
+- `inspect_asset.asset_type = PrimaryDataAsset`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /primary_asset, /properties]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`primary_asset`、`properties`、`editor_state`
+- `defaults.object_class = /Script/Engine.PrimaryAssetLabel`
+- `defaults.editable_property_count = 7`
+- `defaults.is_primary_data_asset = true`
+- `primary_asset.id.id = PrimaryAssetLabel:PDA_UnrealAssistantPrimaryLabel`
+- `primary_asset.id.type = PrimaryAssetLabel`
+- `properties` 包含 `Rules`、`bLabelAssetsInMyDirectory`、`bIsRuntimeLabel`、`bIncludeRedirectors`、`ExplicitAssets`、`ExplicitBlueprints`、`AssetCollection`
+- `bIsRuntimeLabel = true`
+
+结论：
+- `PrimaryDataAsset` 已从 `generic` 兜底升级为 `deep_structured`
+- 桥接层现在可以直接导出主资产 ID、主资产类型/名称、类层级和可编辑属性集合
+- 对 Asset Manager 体系下的主资产配置，AI 已能基于 JSON 判断资源身份和配置骨架，并规划后续修改方案

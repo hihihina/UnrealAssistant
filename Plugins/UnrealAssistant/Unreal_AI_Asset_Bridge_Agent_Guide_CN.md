@@ -279,6 +279,8 @@
 - `StateTree`
 - `InputAction`
 - `InputMappingContext`
+- `DataAsset`
+- `PrimaryDataAsset`
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
@@ -349,6 +351,8 @@
 - `StateTree`：`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
 - `InputAction`：`defaults`、`player_mappable_settings`、`triggers`、`modifiers`、`runtime_summary`、`editor_state`
 - `InputMappingContext`：`defaults`、`input_mode_filter`、`mappings`、`runtime_summary`、`editor_state`
+- `DataAsset`：`defaults`、`primary_asset`、`properties`、`editor_state`
+- `PrimaryDataAsset`：`defaults`、`primary_asset`、`properties`、`editor_state`
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
@@ -376,7 +380,6 @@
 常见示例：
 
 - `EnvQuery`
-- `DataAsset`
 - `PrimaryAssetLabel`
 - `SoundCue`
 
@@ -414,6 +417,8 @@
 - StateTree：`/Script/StateTreeModule.StateTree`
 - InputAction：`/Script/EnhancedInput.InputAction`
 - InputMappingContext：`/Script/EnhancedInput.InputMappingContext`
+- DataAsset 子类示例：`/Script/Engine.TextureCollection`
+- PrimaryDataAsset 子类示例：`/Script/Engine.PrimaryAssetLabel`
 - NiagaraEmitter：`/Script/Niagara.NiagaraEmitter`
 - NiagaraParameterCollection：`/Script/Niagara.NiagaraParameterCollection`
 - NiagaraSystem：`/Script/Niagara.NiagaraSystem`
@@ -424,6 +429,10 @@
 - StaticMesh：`/Script/Engine.StaticMesh`
 - SkeletalMesh：`/Script/Engine.SkeletalMesh`
 - World：`/Script/Engine.World`
+
+说明：
+
+- `DataAsset` 与 `PrimaryDataAsset` 是按“继承关系”识别的深度结构化类型，`list_assets` 时应填写实际子类路径，而不是泛指基类
 
 ### 9.3 目标是“为未来写入做准备”
 
