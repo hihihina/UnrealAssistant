@@ -276,6 +276,7 @@
 - `CurveLinearColor`
 - `BehaviorTree`
 - `BlackboardData`
+- `StateTree`
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
@@ -343,6 +344,7 @@
 - `CurveLinearColor`：`defaults`、`adjustments`、`curves`、`editor_state`
 - `BehaviorTree`：`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`
 - `BlackboardData`：`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`
+- `StateTree`：`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
@@ -371,7 +373,8 @@
 
 - `InputAction`
 - `InputMappingContext`
-- `StateTree`
+- `EnvQuery`
+- `DataAsset`
 - `EnvQuery`
 
 特点：
@@ -405,6 +408,7 @@
 - CurveLinearColor：`/Script/Engine.CurveLinearColor`
 - BehaviorTree：`/Script/AIModule.BehaviorTree`
 - BlackboardData：`/Script/AIModule.BlackboardData`
+- StateTree：`/Script/StateTreeModule.StateTree`
 - NiagaraEmitter：`/Script/Niagara.NiagaraEmitter`
 - NiagaraParameterCollection：`/Script/Niagara.NiagaraParameterCollection`
 - NiagaraSystem：`/Script/Niagara.NiagaraSystem`

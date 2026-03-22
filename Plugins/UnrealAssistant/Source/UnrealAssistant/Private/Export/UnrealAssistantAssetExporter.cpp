@@ -71,6 +71,8 @@
 #include "MovieSceneSection.h"
 #include "MovieSceneSpawnable.h"
 #include "MovieSceneTrack.h"
+#include "PropertyBag.h"
+#include "PropertyBindingPath.h"
 #include "Tracks/MovieScenePropertyTrack.h"
 #include "Channels/MovieSceneBoolChannel.h"
 #include "Channels/MovieSceneByteChannel.h"
@@ -103,6 +105,12 @@
 #include "RigVMModel/RigVMVariableDescription.h"
 #include "Rigs/RigHierarchy.h"
 #include "Serialization/JsonWriter.h"
+#include "StateTree.h"
+#include "StateTreeEditorData.h"
+#include "StateTreeEditorNode.h"
+#include "StateTreeExecutionTypes.h"
+#include "StateTreeState.h"
+#include "StructUtils/InstancedStruct.h"
 #include "SubobjectData.h"
 #include "SubobjectDataHandle.h"
 #include "SubobjectDataSubsystem.h"
@@ -125,6 +133,7 @@ namespace
 	constexpr const TCHAR* CurveLinearColorAssetClass = TEXT("/Script/Engine.CurveLinearColor");
 	constexpr const TCHAR* BehaviorTreeAssetClass = TEXT("/Script/AIModule.BehaviorTree");
 	constexpr const TCHAR* BlackboardDataAssetClass = TEXT("/Script/AIModule.BlackboardData");
+	constexpr const TCHAR* StateTreeAssetClass = TEXT("/Script/StateTreeModule.StateTree");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
 	constexpr const TCHAR* TextureRenderTarget2DAssetClass = TEXT("/Script/Engine.TextureRenderTarget2D");
 	constexpr const TCHAR* MaterialAssetClass = TEXT("/Script/Engine.Material");
@@ -795,6 +804,19 @@ namespace
 			return MakeSupport(TEXT("BlackboardData"), TEXT("deep_structured"), {
 				TEXT("/parent"),
 				TEXT("/keys")
+			});
+		}
+
+		if (AssetClass == StateTreeAssetClass)
+		{
+			return MakeSupport(TEXT("StateTree"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/schema"),
+				TEXT("/parameters"),
+				TEXT("/evaluators"),
+				TEXT("/global_tasks"),
+				TEXT("/bindings"),
+				TEXT("/states")
 			});
 		}
 
@@ -2502,6 +2524,416 @@ namespace
 
 		Writer->WriteIdentifierPrefix(TEXT("properties"));
 		WriteReflectedEditableUObjectPropertiesObject(Node, Writer, 3);
+		Writer->WriteObjectEnd();
+	}
+
+	struct FUnrealAssistantStateTreeEditorStats
+	{
+		int32 TopLevelStateCount = 0;
+		int32 TotalStateCount = 0;
+		int32 EnabledStateCount = 0;
+		int32 DisabledStateCount = 0;
+		int32 EnterConditionCount = 0;
+		int32 TaskCount = 0;
+		int32 ConsiderationCount = 0;
+		int32 TransitionCount = 0;
+		int32 LinkedSubtreeCount = 0;
+		int32 LinkedAssetCount = 0;
+		int32 MaxDepth = 0;
+	};
+
+	FString GetPropertyBagValueTypeName(const FPropertyBagPropertyDesc& PropertyDesc)
+	{
+		FString TypeName = GetEnumValueName(PropertyDesc.ValueType);
+		if (TypeName.StartsWith(TEXT("EPropertyBagPropertyType::")))
+		{
+			TypeName.RightChopInline(25, EAllowShrinking::No);
+		}
+		return TypeName;
+	}
+
+	void WriteStateTreeStateHandleObject(const FStateTreeStateHandle& StateHandle, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), StateHandle.IsValid() ? static_cast<int32>(StateHandle.Index) : INDEX_NONE);
+		Writer->WriteValue(TEXT("is_valid"), StateHandle.IsValid());
+		Writer->WriteValue(TEXT("description"), StateHandle.Describe());
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreeDataHandleObject(const FStateTreeDataHandle& DataHandle, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("source"), GetEnumValueName(DataHandle.GetSource()));
+		Writer->WriteValue(TEXT("index"), DataHandle.IsValid() ? DataHandle.GetIndex() : INDEX_NONE);
+		Writer->WriteIdentifierPrefix(TEXT("state_handle"));
+		WriteStateTreeStateHandleObject(DataHandle.GetState(), Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreePropertyPathObject(const FPropertyBindingPath& Path, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("struct_id"), GetGuidString(Path.GetStructID()));
+		Writer->WriteValue(TEXT("path"), Path.ToString());
+		Writer->WriteValue(TEXT("segment_count"), Path.GetSegments().Num());
+		Writer->WriteArrayStart(TEXT("segments"));
+		for (const FPropertyBindingPathSegment& Segment : Path.GetSegments())
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("name"), Segment.GetName().ToString());
+			Writer->WriteValue(TEXT("array_index"), Segment.GetArrayIndex());
+			Writer->WriteValue(TEXT("instance_struct"), Segment.GetInstanceStruct() != nullptr ? Segment.GetInstanceStruct()->GetPathName() : FString());
+			Writer->WriteValue(TEXT("instanced_struct_access_type"), GetEnumValueName(Segment.GetInstancedStructAccessType()));
+			Writer->WriteObjectEnd();
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreePropertyBindingObject(const FStateTreePropertyPathBinding& Binding, int32 BindingIndex, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), BindingIndex);
+		Writer->WriteIdentifierPrefix(TEXT("source_path"));
+		WriteStateTreePropertyPathObject(Binding.GetSourcePath(), Writer);
+		Writer->WriteIdentifierPrefix(TEXT("target_path"));
+		WriteStateTreePropertyPathObject(Binding.GetTargetPath(), Writer);
+		Writer->WriteIdentifierPrefix(TEXT("source_data_handle"));
+		WriteStateTreeDataHandleObject(Binding.GetSourceDataHandle(), Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreeEventDescObject(const FStateTreeEventDesc& EventDesc, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("tag"), EventDesc.Tag.ToString());
+		Writer->WriteValue(TEXT("payload_struct"), EventDesc.PayloadStruct != nullptr ? EventDesc.PayloadStruct->GetPathName() : FString());
+		Writer->WriteValue(TEXT("consume_event_on_select"), EventDesc.bConsumeEventOnSelect);
+		Writer->WriteValue(TEXT("is_valid"), EventDesc.IsValid());
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreeStateLinkObject(const FStateTreeStateLink& StateLink, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("name"), StateLink.Name.ToString());
+		Writer->WriteValue(TEXT("id"), GetGuidString(StateLink.ID));
+		Writer->WriteValue(TEXT("link_type"), GetEnumValueName(StateLink.LinkType));
+#endif
+		Writer->WriteValue(TEXT("fallback"), GetEnumValueName(StateLink.Fallback));
+		Writer->WriteIdentifierPrefix(TEXT("state_handle"));
+		WriteStateTreeStateHandleObject(StateLink.StateHandle, Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreeExternalDataDescObject(const FStateTreeExternalDataDesc& ExternalDataDesc, int32 Index, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), Index);
+		Writer->WriteValue(TEXT("struct"), ExternalDataDesc.Struct != nullptr ? ExternalDataDesc.Struct->GetPathName() : FString());
+		Writer->WriteValue(TEXT("name"), ExternalDataDesc.Name.ToString());
+		Writer->WriteValue(TEXT("requirement"), GetEnumValueName(ExternalDataDesc.Requirement));
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("id"), GetGuidString(ExternalDataDesc.ID));
+#endif
+		Writer->WriteIdentifierPrefix(TEXT("handle"));
+		WriteStateTreeDataHandleObject(ExternalDataDesc.Handle.DataHandle, Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteInstancedPropertyBagObject(const FInstancedPropertyBag& PropertyBag, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("is_valid"), PropertyBag.IsValid());
+
+		const UPropertyBag* PropertyBagStruct = PropertyBag.GetPropertyBagStruct();
+		const FConstStructView BagValue = PropertyBag.GetValue();
+		const void* BagMemory = BagValue.GetMemory();
+		const int32 PropertyCount = PropertyBagStruct != nullptr ? PropertyBagStruct->GetPropertyDescs().Num() : 0;
+
+		Writer->WriteValue(TEXT("property_count"), PropertyCount);
+		Writer->WriteValue(TEXT("bag_struct"), PropertyBagStruct != nullptr ? PropertyBagStruct->GetPathName() : FString());
+
+		Writer->WriteArrayStart(TEXT("properties"));
+		if (PropertyBagStruct != nullptr)
+		{
+			for (const FPropertyBagPropertyDesc& PropertyDesc : PropertyBagStruct->GetPropertyDescs())
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("id"), GetGuidString(PropertyDesc.ID));
+				Writer->WriteValue(TEXT("name"), PropertyDesc.Name.ToString());
+				Writer->WriteValue(TEXT("value_type"), GetPropertyBagValueTypeName(PropertyDesc));
+				Writer->WriteValue(TEXT("value_type_object"), PropertyDesc.ValueTypeObject != nullptr ? PropertyDesc.ValueTypeObject->GetPathName() : FString());
+				Writer->WriteValue(TEXT("property_flags"), static_cast<int64>(PropertyDesc.PropertyFlags));
+
+				Writer->WriteArrayStart(TEXT("container_types"));
+				for (const EPropertyBagContainerType ContainerType : PropertyDesc.ContainerTypes)
+				{
+					Writer->WriteValue(GetEnumValueName(ContainerType));
+				}
+				Writer->WriteArrayEnd();
+
+#if WITH_EDITORONLY_DATA
+				Writer->WriteObjectStart(TEXT("metadata"));
+				for (const FPropertyBagPropertyDescMetaData& MetaData : PropertyDesc.MetaData)
+				{
+					Writer->WriteValue(MetaData.Key.ToString(), MetaData.Value);
+				}
+				Writer->WriteObjectEnd();
+#endif
+
+				bool bWroteValue = false;
+				if (BagMemory != nullptr && PropertyDesc.CachedProperty != nullptr)
+				{
+					const void* PropertyValue = PropertyDesc.CachedProperty->ContainerPtrToValuePtr<void>(BagMemory);
+					if (PropertyValue != nullptr)
+					{
+						Writer->WriteIdentifierPrefix(TEXT("value"));
+						bWroteValue = WriteReflectedValue(PropertyDesc.CachedProperty, PropertyValue, Writer, Depth, false);
+					}
+				}
+
+				if (!bWroteValue)
+				{
+					const TValueOrError<FString, EPropertyBagResult> SerializedValue = PropertyBag.GetValueSerializedString(PropertyDesc.Name);
+					Writer->WriteValue(TEXT("serialized_value"), SerializedValue.IsValid() ? SerializedValue.GetValue() : FString());
+				}
+
+				Writer->WriteObjectEnd();
+			}
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreeEditorNodeObject(const FStateTreeEditorNode& EditorNode, const UStateTreeEditorData* EditorData, const FString& Role, int32 NodeIndex, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), NodeIndex);
+		Writer->WriteValue(TEXT("role"), Role);
+		Writer->WriteValue(TEXT("id"), GetGuidString(EditorNode.ID));
+		Writer->WriteValue(TEXT("name"), EditorNode.GetName().ToString());
+		Writer->WriteValue(TEXT("description"), EditorData != nullptr ? EditorData->GetNodeDescription(EditorNode, EStateTreeNodeFormatting::Text).ToString() : FString());
+		Writer->WriteValue(TEXT("node_struct"), EditorNode.Node.GetScriptStruct() != nullptr ? EditorNode.Node.GetScriptStruct()->GetPathName() : FString());
+		Writer->WriteValue(TEXT("instance_struct"), EditorNode.Instance.GetScriptStruct() != nullptr ? EditorNode.Instance.GetScriptStruct()->GetPathName() : FString());
+		Writer->WriteValue(TEXT("instance_object"), GetStableAssetReference(EditorNode.InstanceObject));
+		Writer->WriteValue(TEXT("expression_indent"), static_cast<int32>(EditorNode.ExpressionIndent));
+		Writer->WriteValue(TEXT("expression_operand"), GetEnumValueName(EditorNode.ExpressionOperand));
+
+		if (EditorNode.Node.IsValid() && EditorNode.Node.GetScriptStruct() != nullptr && EditorNode.Node.GetMemory() != nullptr)
+		{
+			Writer->WriteIdentifierPrefix(TEXT("node"));
+			WriteReflectedStructPropertiesObject(EditorNode.Node.GetScriptStruct(), EditorNode.Node.GetMemory(), Writer, 3);
+		}
+		else
+		{
+			Writer->WriteNull(TEXT("node"));
+		}
+
+		if (EditorNode.InstanceObject != nullptr)
+		{
+			Writer->WriteIdentifierPrefix(TEXT("instance"));
+			WriteReflectedEditableUObjectPropertiesObject(EditorNode.InstanceObject, Writer, 3);
+		}
+		else if (EditorNode.Instance.IsValid() && EditorNode.Instance.GetScriptStruct() != nullptr && EditorNode.Instance.GetMemory() != nullptr)
+		{
+			Writer->WriteIdentifierPrefix(TEXT("instance"));
+			WriteReflectedStructPropertiesObject(EditorNode.Instance.GetScriptStruct(), EditorNode.Instance.GetMemory(), Writer, 3);
+		}
+		else
+		{
+			Writer->WriteNull(TEXT("instance"));
+		}
+
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteStateTreeTransitionObject(const FStateTreeTransition& Transition, const UStateTreeEditorData* EditorData, int32 TransitionIndex, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), TransitionIndex);
+		Writer->WriteValue(TEXT("id"), GetGuidString(Transition.ID));
+		Writer->WriteValue(TEXT("trigger"), GetEnumValueName(Transition.Trigger));
+		Writer->WriteValue(TEXT("priority"), GetEnumValueName(Transition.Priority));
+		Writer->WriteValue(TEXT("transition_enabled"), Transition.bTransitionEnabled);
+		Writer->WriteValue(TEXT("delay_enabled"), Transition.bDelayTransition);
+		Writer->WriteValue(TEXT("delay_duration"), Transition.DelayDuration);
+		Writer->WriteValue(TEXT("delay_random_variance"), Transition.DelayRandomVariance);
+		Writer->WriteValue(TEXT("condition_count"), Transition.Conditions.Num());
+		Writer->WriteIdentifierPrefix(TEXT("required_event"));
+		WriteStateTreeEventDescObject(Transition.RequiredEvent, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("state"));
+		WriteStateTreeStateLinkObject(Transition.State, Writer);
+
+		Writer->WriteArrayStart(TEXT("conditions"));
+		for (int32 ConditionIndex = 0; ConditionIndex < Transition.Conditions.Num(); ++ConditionIndex)
+		{
+			WriteStateTreeEditorNodeObject(Transition.Conditions[ConditionIndex], EditorData, TEXT("TransitionCondition"), ConditionIndex, Writer);
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void AccumulateStateTreeStateStats(const UStateTreeState* State, int32 Depth, FUnrealAssistantStateTreeEditorStats& Stats)
+	{
+		if (State == nullptr)
+		{
+			return;
+		}
+
+		++Stats.TotalStateCount;
+		Stats.MaxDepth = FMath::Max(Stats.MaxDepth, Depth);
+		if (State->bEnabled)
+		{
+			++Stats.EnabledStateCount;
+		}
+		else
+		{
+			++Stats.DisabledStateCount;
+		}
+
+		Stats.EnterConditionCount += State->EnterConditions.Num();
+		Stats.TaskCount += State->Tasks.Num();
+		Stats.ConsiderationCount += State->Considerations.Num();
+		Stats.TransitionCount += State->Transitions.Num();
+
+		if (State->LinkedSubtree.StateHandle.IsValid())
+		{
+			++Stats.LinkedSubtreeCount;
+		}
+		if (State->LinkedAsset != nullptr)
+		{
+			++Stats.LinkedAssetCount;
+		}
+
+		for (const TObjectPtr<UStateTreeState>& ChildState : State->Children)
+		{
+			AccumulateStateTreeStateStats(ChildState, Depth + 1, Stats);
+		}
+	}
+
+	void WriteStateTreeStateObject(const UStateTreeState* State, const UStateTreeEditorData* EditorData, int32 Depth, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (State == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("id"), GetGuidString(State->ID));
+		Writer->WriteValue(TEXT("path"), State->GetPath());
+		Writer->WriteValue(TEXT("name"), State->Name.ToString());
+		Writer->WriteValue(TEXT("description"), State->Description);
+		Writer->WriteValue(TEXT("tag"), State->Tag.ToString());
+		Writer->WriteValue(TEXT("type"), GetEnumValueName(State->Type));
+		Writer->WriteValue(TEXT("selection_behavior"), GetEnumValueName(State->SelectionBehavior));
+		Writer->WriteValue(TEXT("tasks_completion"), GetEnumValueName(State->TasksCompletion));
+		Writer->WriteValue(TEXT("enabled"), State->bEnabled);
+		Writer->WriteValue(TEXT("depth"), Depth);
+		Writer->WriteValue(TEXT("weight"), State->Weight);
+		Writer->WriteValue(TEXT("has_custom_tick_rate"), State->bHasCustomTickRate);
+		Writer->WriteValue(TEXT("custom_tick_rate"), State->CustomTickRate);
+		Writer->WriteValue(TEXT("check_prerequisites_when_activating_child_directly"), State->bCheckPrerequisitesWhenActivatingChildDirectly);
+		Writer->WriteValue(TEXT("has_required_event_to_enter"), State->bHasRequiredEventToEnter);
+		Writer->WriteValue(TEXT("linked_asset"), GetStableAssetReference(State->LinkedAsset));
+
+		Writer->WriteObjectStart(TEXT("counts"));
+		Writer->WriteValue(TEXT("enter_condition_count"), State->EnterConditions.Num());
+		Writer->WriteValue(TEXT("task_count"), State->Tasks.Num());
+		Writer->WriteValue(TEXT("consideration_count"), State->Considerations.Num());
+		Writer->WriteValue(TEXT("transition_count"), State->Transitions.Num());
+		Writer->WriteValue(TEXT("child_count"), State->Children.Num());
+		Writer->WriteObjectEnd();
+
+		Writer->WriteObjectStart(TEXT("color"));
+		Writer->WriteValue(TEXT("id"), GetGuidString(State->ColorRef.ID));
+		if (EditorData != nullptr)
+		{
+			if (const FStateTreeEditorColor* Color = EditorData->FindColor(State->ColorRef))
+			{
+				Writer->WriteValue(TEXT("display_name"), Color->DisplayName);
+				Writer->WriteIdentifierPrefix(TEXT("value"));
+				WriteLinearColorObject(Color->Color, Writer);
+			}
+			else
+			{
+				Writer->WriteValue(TEXT("display_name"), FString());
+				Writer->WriteNull(TEXT("value"));
+			}
+		}
+		else
+		{
+			Writer->WriteValue(TEXT("display_name"), FString());
+			Writer->WriteNull(TEXT("value"));
+		}
+		Writer->WriteObjectEnd();
+
+		Writer->WriteIdentifierPrefix(TEXT("linked_subtree"));
+		WriteStateTreeStateLinkObject(State->LinkedSubtree, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("required_event_to_enter"));
+		WriteStateTreeEventDescObject(State->RequiredEventToEnter, Writer);
+
+		Writer->WriteObjectStart(TEXT("parameters"));
+		Writer->WriteValue(TEXT("is_fixed_layout"), State->Parameters.bFixedLayout);
+		Writer->WriteValue(TEXT("id"), GetGuidString(State->Parameters.ID));
+		Writer->WriteArrayStart(TEXT("property_overrides"));
+		for (const FGuid& OverrideId : State->Parameters.PropertyOverrides)
+		{
+			Writer->WriteValue(GetGuidString(OverrideId));
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteIdentifierPrefix(TEXT("bag"));
+		WriteInstancedPropertyBagObject(State->Parameters.Parameters, Writer, 2);
+		Writer->WriteObjectEnd();
+
+		Writer->WriteArrayStart(TEXT("enter_conditions"));
+		for (int32 ConditionIndex = 0; ConditionIndex < State->EnterConditions.Num(); ++ConditionIndex)
+		{
+			WriteStateTreeEditorNodeObject(State->EnterConditions[ConditionIndex], EditorData, TEXT("EnterCondition"), ConditionIndex, Writer);
+		}
+		Writer->WriteArrayEnd();
+
+		Writer->WriteArrayStart(TEXT("tasks"));
+		for (int32 TaskIndex = 0; TaskIndex < State->Tasks.Num(); ++TaskIndex)
+		{
+			WriteStateTreeEditorNodeObject(State->Tasks[TaskIndex], EditorData, TEXT("Task"), TaskIndex, Writer);
+		}
+		Writer->WriteArrayEnd();
+
+		Writer->WriteArrayStart(TEXT("considerations"));
+		for (int32 ConsiderationIndex = 0; ConsiderationIndex < State->Considerations.Num(); ++ConsiderationIndex)
+		{
+			WriteStateTreeEditorNodeObject(State->Considerations[ConsiderationIndex], EditorData, TEXT("Consideration"), ConsiderationIndex, Writer);
+		}
+		Writer->WriteArrayEnd();
+
+		if (State->SingleTask.Node.IsValid())
+		{
+			Writer->WriteIdentifierPrefix(TEXT("single_task"));
+			WriteStateTreeEditorNodeObject(State->SingleTask, EditorData, TEXT("SingleTask"), 0, Writer);
+		}
+		else
+		{
+			Writer->WriteNull(TEXT("single_task"));
+		}
+
+		Writer->WriteArrayStart(TEXT("transitions"));
+		for (int32 TransitionIndex = 0; TransitionIndex < State->Transitions.Num(); ++TransitionIndex)
+		{
+			WriteStateTreeTransitionObject(State->Transitions[TransitionIndex], EditorData, TransitionIndex, Writer);
+		}
+		Writer->WriteArrayEnd();
+
+		Writer->WriteArrayStart(TEXT("children"));
+		for (const TObjectPtr<UStateTreeState>& ChildState : State->Children)
+		{
+			WriteStateTreeStateObject(ChildState, EditorData, Depth + 1, Writer);
+		}
+		Writer->WriteArrayEnd();
+
 		Writer->WriteObjectEnd();
 	}
 
@@ -5617,6 +6049,180 @@ namespace
 		return true;
 	}
 
+	bool ExportStateTree(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UStateTree* StateTree = Cast<UStateTree>(Asset);
+		if (StateTree == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a StateTree.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/StateTreeModule.StateTree and that the StateTree plugin is enabled in the editor.");
+			return false;
+		}
+
+		const UStateTreeEditorData* EditorData = nullptr;
+#if WITH_EDITORONLY_DATA
+		EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+#endif
+
+		const UStateTreeSchema* Schema = EditorData != nullptr ? EditorData->Schema : StateTree->GetSchema();
+		const FInstancedPropertyBag* RootParameters = EditorData != nullptr
+			? &EditorData->GetRootParametersPropertyBag()
+			: nullptr;
+
+		FUnrealAssistantStateTreeEditorStats Stats;
+		if (EditorData != nullptr)
+		{
+			Stats.TopLevelStateCount = EditorData->SubTrees.Num();
+			for (const TObjectPtr<UStateTreeState>& RootState : EditorData->SubTrees)
+			{
+				AccumulateStateTreeStateStats(RootState, 0, Stats);
+			}
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("object_class"), StateTree->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_path"), StateTree->GetPathName());
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("ready_to_run"), StateTree->IsReadyToRun());
+			Writer->WriteValue(TEXT("has_editor_data"), EditorData != nullptr);
+			Writer->WriteValue(TEXT("compiled_hash"), static_cast<int64>(StateTree->LastCompiledEditorDataHash));
+			Writer->WriteValue(TEXT("top_level_state_count"), Stats.TopLevelStateCount);
+			Writer->WriteValue(TEXT("total_state_count"), Stats.TotalStateCount);
+			Writer->WriteValue(TEXT("enabled_state_count"), Stats.EnabledStateCount);
+			Writer->WriteValue(TEXT("disabled_state_count"), Stats.DisabledStateCount);
+			Writer->WriteValue(TEXT("evaluator_count"), EditorData != nullptr ? EditorData->Evaluators.Num() : 0);
+			Writer->WriteValue(TEXT("global_task_count"), EditorData != nullptr ? EditorData->GlobalTasks.Num() : 0);
+			Writer->WriteValue(TEXT("enter_condition_count"), Stats.EnterConditionCount);
+			Writer->WriteValue(TEXT("task_count"), Stats.TaskCount);
+			Writer->WriteValue(TEXT("consideration_count"), Stats.ConsiderationCount);
+			Writer->WriteValue(TEXT("transition_count"), Stats.TransitionCount);
+			Writer->WriteValue(TEXT("linked_subtree_count"), Stats.LinkedSubtreeCount);
+			Writer->WriteValue(TEXT("linked_asset_count"), Stats.LinkedAssetCount);
+			Writer->WriteValue(TEXT("max_depth"), Stats.MaxDepth);
+			Writer->WriteValue(TEXT("compiled_state_count"), StateTree->GetStates().Num());
+			Writer->WriteValue(TEXT("compiled_node_count"), StateTree->GetNodes().Num());
+			Writer->WriteValue(TEXT("context_data_count"), StateTree->GetContextDataDescs().Num());
+			Writer->WriteValue(TEXT("external_data_count"), StateTree->GetExternalDataDescs().Num());
+			Writer->WriteValue(TEXT("binding_count"), EditorData != nullptr ? EditorData->EditorBindings.GetBindings().Num() : static_cast<const FPropertyBindingBindingCollection&>(StateTree->GetPropertyBindings()).GetNumBindings());
+			Writer->WriteValue(TEXT("root_parameter_count"), RootParameters != nullptr && RootParameters->GetPropertyBagStruct() != nullptr ? RootParameters->GetPropertyBagStruct()->GetPropertyDescs().Num() : 0);
+			Writer->WriteValue(TEXT("global_tasks_completion"), EditorData != nullptr ? GetEnumValueName(EditorData->GlobalTasksCompletion) : FString());
+			Writer->WriteValue(TEXT("parameter_data_type"), Schema != nullptr ? GetEnumValueName(Schema->GetGlobalParameterDataType()) : FString());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("schema"));
+			Writer->WriteValue(TEXT("class"), Schema != nullptr ? Schema->GetClass()->GetPathName() : FString());
+			Writer->WriteValue(TEXT("object_path"), Schema != nullptr ? Schema->GetPathName() : FString());
+			Writer->WriteValue(TEXT("scheduled_tick_allowed"), Schema != nullptr ? Schema->IsScheduledTickAllowed() : false);
+#if WITH_EDITOR
+			Writer->WriteValue(TEXT("allow_enter_conditions"), Schema != nullptr ? Schema->AllowEnterConditions() : false);
+			Writer->WriteValue(TEXT("allow_utility_considerations"), Schema != nullptr ? Schema->AllowUtilityConsiderations() : false);
+			Writer->WriteValue(TEXT("allow_evaluators"), Schema != nullptr ? Schema->AllowEvaluators() : false);
+			Writer->WriteValue(TEXT("allow_multiple_tasks"), Schema != nullptr ? Schema->AllowMultipleTasks() : false);
+			Writer->WriteValue(TEXT("allow_global_parameters"), Schema != nullptr ? Schema->AllowGlobalParameters() : false);
+			Writer->WriteValue(TEXT("allow_tasks_completion"), Schema != nullptr ? Schema->AllowTasksCompletion() : false);
+#endif
+			Writer->WriteObjectEnd();
+
+			Writer->WriteIdentifierPrefix(TEXT("parameters"));
+			if (RootParameters != nullptr)
+			{
+				WriteInstancedPropertyBagObject(*RootParameters, Writer, 2);
+			}
+			else
+			{
+				Writer->WriteNull();
+			}
+
+			Writer->WriteArrayStart(TEXT("context_data"));
+			for (int32 ContextIndex = 0; ContextIndex < StateTree->GetContextDataDescs().Num(); ++ContextIndex)
+			{
+				WriteStateTreeExternalDataDescObject(StateTree->GetContextDataDescs()[ContextIndex], ContextIndex, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("external_data"));
+			for (int32 ExternalIndex = 0; ExternalIndex < StateTree->GetExternalDataDescs().Num(); ++ExternalIndex)
+			{
+				WriteStateTreeExternalDataDescObject(StateTree->GetExternalDataDescs()[ExternalIndex], ExternalIndex, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("evaluators"));
+			if (EditorData != nullptr)
+			{
+				for (int32 EvaluatorIndex = 0; EvaluatorIndex < EditorData->Evaluators.Num(); ++EvaluatorIndex)
+				{
+					WriteStateTreeEditorNodeObject(EditorData->Evaluators[EvaluatorIndex], EditorData, TEXT("Evaluator"), EvaluatorIndex, Writer);
+				}
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("global_tasks"));
+			if (EditorData != nullptr)
+			{
+				for (int32 TaskIndex = 0; TaskIndex < EditorData->GlobalTasks.Num(); ++TaskIndex)
+				{
+					WriteStateTreeEditorNodeObject(EditorData->GlobalTasks[TaskIndex], EditorData, TEXT("GlobalTask"), TaskIndex, Writer);
+				}
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("bindings"));
+			if (EditorData != nullptr)
+			{
+				TConstArrayView<FStateTreePropertyPathBinding> Bindings = EditorData->EditorBindings.GetBindings();
+				for (int32 BindingIndex = 0; BindingIndex < Bindings.Num(); ++BindingIndex)
+				{
+					WriteStateTreePropertyBindingObject(Bindings[BindingIndex], BindingIndex, Writer);
+				}
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("states"));
+			if (EditorData != nullptr)
+			{
+				for (const TObjectPtr<UStateTreeState>& RootState : EditorData->SubTrees)
+				{
+					WriteStateTreeStateObject(RootState, EditorData, 0, Writer);
+				}
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("runtime_summary"));
+			Writer->WriteValue(TEXT("compiled_state_count"), StateTree->GetStates().Num());
+			Writer->WriteValue(TEXT("compiled_node_count"), StateTree->GetNodes().Num());
+			Writer->WriteValue(TEXT("property_binding_count"), static_cast<const FPropertyBindingBindingCollection&>(StateTree->GetPropertyBindings()).GetNumBindings());
+			Writer->WriteValue(TEXT("context_data_count"), StateTree->GetContextDataDescs().Num());
+			Writer->WriteValue(TEXT("external_data_count"), StateTree->GetExternalDataDescs().Num());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), StateTree->GetOutermost()->IsDirty());
+			Writer->WriteValue(TEXT("has_editor_data"), EditorData != nullptr);
+			Writer->WriteValue(TEXT("editor_data_class"), EditorData != nullptr ? EditorData->GetClass()->GetPathName() : FString());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
 	bool ExportMaterialFunction(
 		const FAssetData& AssetData,
 		UObject* Asset,
@@ -8688,6 +9294,11 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == BlackboardDataAssetClass)
 	{
 		return ExportBlackboardData(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == StateTreeAssetClass)
+	{
+		return ExportStateTree(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == LevelSequenceAssetClass)

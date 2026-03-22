@@ -43,7 +43,7 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 24 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 25 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
@@ -56,6 +56,7 @@
 - CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
 - BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
+- StateTree 已升级为 deep_structured，并完成后台模式真实联调
 
 ## 4. 测试用例汇总
 
@@ -81,6 +82,7 @@
 | TC-019 | list_assets + inspect_asset + export_asset_json | 验证 CurveLinearColor 深度结构化导出 | 通过 |
 | TC-020 | list_assets + inspect_asset + export_asset_json | 验证 BehaviorTree 深度结构化导出 | 通过 |
 | TC-021 | list_assets + inspect_asset + export_asset_json | 验证 BlackboardData 深度结构化导出 | 通过 |
+| TC-022 | list_assets + inspect_asset + export_asset_json | 验证 StateTree 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -397,6 +399,7 @@ $export
 - `CurveLinearColor`
 - `BehaviorTree`
 - `BlackboardData`
+- `StateTree`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
 
@@ -425,13 +428,14 @@ $export
 | `CurveLinearColor` | `/Engine/EngineSky/C_Sky_Cloud_Color` | `deep_structured` | 通过 |
 | `BehaviorTree` | `/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmoke` | `deep_structured` | 通过 |
 | `BlackboardData` | `/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke` | `deep_structured` | 通过 |
+| `StateTree` | `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
 | LevelSequence | /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke | deep_structured | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 24 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 25 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -458,6 +462,7 @@ $export
 - `CurveLinearColor`：`/defaults`、`/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`
 - `BehaviorTree`：`/defaults`、`/blackboard`、`/root_decorators`、`/root_decorator_logic`、`/tree`
 - `BlackboardData`：`/parent`、`/keys`
+- `StateTree`：`/defaults`、`/schema`、`/parameters`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
 - `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
 
@@ -484,6 +489,7 @@ $export
 - `CurveLinearColor`：`metadata`、`defaults`、`adjustments`、`curves`、`editor_state`
 - `BehaviorTree`：`metadata`、`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`
 - `BlackboardData`：`metadata`、`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`
+- `StateTree`：`metadata`、`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
 - `AnimBlueprint`：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`
 - `ControlRigBlueprint`：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 
@@ -718,7 +724,7 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 24 类常见资源深度结构化导出
+- 25 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
@@ -731,6 +737,7 @@ $export
 - `CurveLinearColor` 深度结构化导出
 - `BehaviorTree` 深度结构化导出
 - `BlackboardData` 深度结构化导出
+- `StateTree` 深度结构化导出
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
 
@@ -958,3 +965,38 @@ PowerShell：
 结论：
 - `BlackboardData` 已从无专用导出升级为 `deep_structured`
 - AI 现在可以直接读取黑板父链、key 列表、key 类型、支持的比较操作和关键类型属性，足以为行为树修改规划准备稳定上下文
+
+### 5.22 list_assets + inspect_asset + export_asset_json：StateTree 深度结构化验证
+
+测试时间：
+- `2026-03-23 05:26:05 +08:00`
+
+测试资产：
+- `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy`
+- 补充抽样：`/Game/Variant_SideScrolling/Blueprints/AI/ST_SideScrollingNPC`
+
+测试方式：
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+- `list_assets` 使用 `class_paths = [/Script/StateTreeModule.StateTree]` 对 `/Game` 做全局筛选
+
+关键结果：
+- `list_assets` 可正确列出两个项目内 `StateTree` 资产：`ST_CombatEnemy` 与 `ST_SideScrollingNPC`
+- `inspect_asset.asset_type = StateTree`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /schema, /parameters, /evaluators, /global_tasks, /bindings, /states]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
+- `ST_CombatEnemy.defaults.total_state_count = 21`
+- `ST_CombatEnemy.defaults.global_task_count = 1`
+- `ST_CombatEnemy.defaults.binding_count = 22`
+- `ST_CombatEnemy.schema.class = /Script/GameplayStateTreeModule.StateTreeAIComponentSchema`
+- `ST_CombatEnemy.states[0].name = Root`
+- `ST_CombatEnemy.states[0].children = [Dead, Select Behaviors at Random, Launched, Default]`
+- `ST_CombatEnemy.global_tasks[0].node_struct = /Script/Pluging_Test_Project.StateTreeGetPlayerInfoTask`
+- `ST_SideScrollingNPC.defaults.total_state_count = 5`
+- `ST_SideScrollingNPC.defaults.binding_count = 4`
+
+结论：
+- `StateTree` 已从 `generic` 兜底升级为 `deep_structured`
+- AI 现在可以直接读取 StateTree 的根参数、上下文数据、全局任务、编辑期绑定、递归状态层级、每个状态的条件/任务/转移，以及编译后的运行时摘要
+- 对于项目中的实际 AI 状态树，JSON 已足以支撑“理解行为结构并规划修改方案”的读能力闭环
