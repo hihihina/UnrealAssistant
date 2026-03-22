@@ -38,6 +38,7 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/WorldSettings.h"
+#include "LevelSequence.h"
 #include "MaterialShaderType.h"
 #include "MaterialTypes.h"
 #include "Materials/Material.h"
@@ -54,6 +55,23 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
+#include "MovieScene.h"
+#include "MovieSceneFolder.h"
+#include "MovieSceneMarkedFrame.h"
+#include "MovieSceneObjectBindingID.h"
+#include "MovieScenePossessable.h"
+#include "MovieSceneSection.h"
+#include "MovieSceneSpawnable.h"
+#include "MovieSceneTrack.h"
+#include "Tracks/MovieScenePropertyTrack.h"
+#include "Channels/MovieSceneBoolChannel.h"
+#include "Channels/MovieSceneByteChannel.h"
+#include "Channels/MovieSceneChannelEditorData.h"
+#include "Channels/MovieSceneChannelProxy.h"
+#include "Channels/MovieSceneDoubleChannel.h"
+#include "Channels/MovieSceneFloatChannel.h"
+#include "Channels/MovieSceneIntegerChannel.h"
+#include "Channels/MovieSceneObjectPathChannel.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraSystem.h"
 #include "NiagaraUserRedirectionParameterStore.h"
@@ -99,6 +117,7 @@ namespace
 	constexpr const TCHAR* StaticMeshAssetClass = TEXT("/Script/Engine.StaticMesh");
 	constexpr const TCHAR* SkeletalMeshAssetClass = TEXT("/Script/Engine.SkeletalMesh");
 	constexpr const TCHAR* SkeletonAssetClass = TEXT("/Script/Engine.Skeleton");
+	constexpr const TCHAR* LevelSequenceAssetClass = TEXT("/Script/LevelSequence.LevelSequence");
 	constexpr const TCHAR* WorldAssetClass = TEXT("/Script/Engine.World");
 	constexpr const TCHAR* PhysicsAssetClass = TEXT("/Script/Engine.PhysicsAsset");
 	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
@@ -716,6 +735,17 @@ namespace
 				TEXT("/defaults"),
 				TEXT("/axis_settings"),
 				TEXT("/samples")
+			});
+		}
+
+		if (AssetClass == LevelSequenceAssetClass)
+		{
+			return MakeSupport(TEXT("LevelSequence"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/bindings/spawnables"),
+				TEXT("/bindings/possessables"),
+				TEXT("/bindings/object_bindings"),
+				TEXT("/tracks")
 			});
 		}
 
@@ -5489,6 +5519,641 @@ namespace
 		return true;
 	}
 
+	bool ExportLevelSequence(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		ULevelSequence* LevelSequence = Cast<ULevelSequence>(Asset);
+		if (LevelSequence == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a LevelSequence.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/LevelSequence.LevelSequence and that it can load inside the editor.");
+			return false;
+		}
+
+		UMovieScene* MovieScene = LevelSequence->GetMovieScene();
+		if (MovieScene == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_NOT_READY");
+			OutError.Message = TEXT("LevelSequence is missing its MovieScene and cannot be exported.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Open the LevelSequence inside Unreal Editor and save it, then retry the export.");
+			return false;
+		}
+
+		auto GuidToString = [](const FGuid& Guid) -> FString
+		{
+			return Guid.IsValid() ? Guid.ToString() : FString();
+		};
+
+		auto WriteColorObject = [](const FColor& Color, const TSharedRef<TJsonWriter<>>& Writer)
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("r"), Color.R);
+			Writer->WriteValue(TEXT("g"), Color.G);
+			Writer->WriteValue(TEXT("b"), Color.B);
+			Writer->WriteValue(TEXT("a"), Color.A);
+			Writer->WriteObjectEnd();
+		};
+
+		auto WriteFrameRateObject = [](const FFrameRate& FrameRate, const TSharedRef<TJsonWriter<>>& Writer)
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("numerator"), FrameRate.Numerator);
+			Writer->WriteValue(TEXT("denominator"), FrameRate.Denominator);
+			Writer->WriteValue(TEXT("as_decimal"), FrameRate.AsDecimal());
+			Writer->WriteObjectEnd();
+		};
+
+		auto WriteFrameRangeObject = [](const TRange<FFrameNumber>& Range, const TSharedRef<TJsonWriter<>>& Writer)
+		{
+			Writer->WriteObjectStart();
+
+			const TRangeBound<FFrameNumber> Lower = Range.GetLowerBound();
+			Writer->WriteObjectStart(TEXT("lower"));
+			Writer->WriteValue(TEXT("open"), Lower.IsOpen());
+			Writer->WriteValue(TEXT("inclusive"), Lower.IsInclusive());
+			Writer->WriteValue(TEXT("exclusive"), Lower.IsExclusive());
+			if (!Lower.IsOpen())
+			{
+				Writer->WriteValue(TEXT("value"), Lower.GetValue().Value);
+			}
+			Writer->WriteObjectEnd();
+
+			const TRangeBound<FFrameNumber> Upper = Range.GetUpperBound();
+			Writer->WriteObjectStart(TEXT("upper"));
+			Writer->WriteValue(TEXT("open"), Upper.IsOpen());
+			Writer->WriteValue(TEXT("inclusive"), Upper.IsInclusive());
+			Writer->WriteValue(TEXT("exclusive"), Upper.IsExclusive());
+			if (!Upper.IsOpen())
+			{
+				Writer->WriteValue(TEXT("value"), Upper.GetValue().Value);
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectEnd();
+		};
+
+		auto WriteFloatRangeObject = [](const TRange<double>& Range, const TSharedRef<TJsonWriter<>>& Writer)
+		{
+			Writer->WriteObjectStart();
+
+			const TRangeBound<double> Lower = Range.GetLowerBound();
+			Writer->WriteObjectStart(TEXT("lower"));
+			Writer->WriteValue(TEXT("open"), Lower.IsOpen());
+			Writer->WriteValue(TEXT("inclusive"), Lower.IsInclusive());
+			Writer->WriteValue(TEXT("exclusive"), Lower.IsExclusive());
+			if (!Lower.IsOpen())
+			{
+				Writer->WriteValue(TEXT("value"), Lower.GetValue());
+			}
+			Writer->WriteObjectEnd();
+
+			const TRangeBound<double> Upper = Range.GetUpperBound();
+			Writer->WriteObjectStart(TEXT("upper"));
+			Writer->WriteValue(TEXT("open"), Upper.IsOpen());
+			Writer->WriteValue(TEXT("inclusive"), Upper.IsInclusive());
+			Writer->WriteValue(TEXT("exclusive"), Upper.IsExclusive());
+			if (!Upper.IsOpen())
+			{
+				Writer->WriteValue(TEXT("value"), Upper.GetValue());
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectEnd();
+		};
+
+		auto WriteBindingIdObject = [&GuidToString](const FMovieSceneObjectBindingID& BindingId, const TSharedRef<TJsonWriter<>>& Writer)
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("valid"), BindingId.IsValid());
+			Writer->WriteValue(TEXT("fixed_binding"), BindingId.IsFixedBinding());
+			Writer->WriteValue(TEXT("guid"), GuidToString(BindingId.GetGuid()));
+			Writer->WriteValue(TEXT("relative_sequence_id"), BindingId.GetRelativeSequenceID().GetInternalValue());
+			Writer->WriteObjectEnd();
+		};
+
+		FString DirectorClassPath;
+		if (const FObjectPropertyBase* DirectorClassProperty = FindFProperty<FObjectPropertyBase>(ULevelSequence::StaticClass(), TEXT("DirectorClass")))
+		{
+			const void* ValuePtr = DirectorClassProperty->ContainerPtrToValuePtr<void>(LevelSequence);
+			if (const UObject* DirectorClassObject = DirectorClassProperty->GetObjectPropertyValue(ValuePtr))
+			{
+				DirectorClassPath = DirectorClassObject->GetPathName();
+			}
+		}
+
+		FString DirectorBlueprintPath;
+		FString DirectorBlueprintName;
+#if WITH_EDITOR
+		if (UBlueprint* DirectorBlueprint = LevelSequence->GetDirectorBlueprint())
+		{
+			DirectorBlueprintPath = GetStableAssetReference(DirectorBlueprint);
+		}
+		DirectorBlueprintName = LevelSequence->GetDirectorBlueprintName();
+#endif
+
+		TArray<FMovieSceneSpawnable> Spawnables;
+		if (const FArrayProperty* SpawnablesProperty = FindFProperty<FArrayProperty>(UMovieScene::StaticClass(), TEXT("Spawnables")))
+		{
+			const void* ArrayPtr = SpawnablesProperty->ContainerPtrToValuePtr<void>(MovieScene);
+			FScriptArrayHelper ArrayHelper(SpawnablesProperty, ArrayPtr);
+			Spawnables.Reserve(ArrayHelper.Num());
+			for (int32 Index = 0; Index < ArrayHelper.Num(); ++Index)
+			{
+				Spawnables.Add(*reinterpret_cast<const FMovieSceneSpawnable*>(ArrayHelper.GetRawPtr(Index)));
+			}
+		}
+
+		TArray<FMovieScenePossessable> Possessables;
+		if (const FArrayProperty* PossessablesProperty = FindFProperty<FArrayProperty>(UMovieScene::StaticClass(), TEXT("Possessables")))
+		{
+			const void* ArrayPtr = PossessablesProperty->ContainerPtrToValuePtr<void>(MovieScene);
+			FScriptArrayHelper ArrayHelper(PossessablesProperty, ArrayPtr);
+			Possessables.Reserve(ArrayHelper.Num());
+			for (int32 Index = 0; Index < ArrayHelper.Num(); ++Index)
+			{
+				Possessables.Add(*reinterpret_cast<const FMovieScenePossessable*>(ArrayHelper.GetRawPtr(Index)));
+			}
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("movie_scene_class"), MovieScene->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("movie_scene_signature"), GuidToString(MovieScene->GetSignature()));
+		Writer->WriteValue(TEXT("director_class"), DirectorClassPath);
+		Writer->WriteValue(TEXT("director_blueprint"), DirectorBlueprintPath);
+		Writer->WriteValue(TEXT("director_blueprint_name"), DirectorBlueprintName);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			TSet<FGuid> SpawnableGuids;
+			for (const FMovieSceneSpawnable& Spawnable : Spawnables)
+			{
+				SpawnableGuids.Add(Spawnable.GetGuid());
+			}
+
+			TSet<FGuid> PossessableGuids;
+			for (const FMovieScenePossessable& Possessable : Possessables)
+			{
+				PossessableGuids.Add(Possessable.GetGuid());
+			}
+
+			auto WriteSectionChannels = [&](const UMovieSceneSection* Section)
+			{
+				Writer->WriteArrayStart(TEXT("channels"));
+				const FMovieSceneChannelProxy& ChannelProxy = Section->GetChannelProxy();
+				for (const FMovieSceneChannelEntry& Entry : ChannelProxy.GetAllEntries())
+				{
+					const TArrayView<FMovieSceneChannel* const> Channels = Entry.GetChannels();
+					const TArrayView<const FMovieSceneChannelMetaData> MetaDataEntries = Entry.GetMetaData();
+
+					for (int32 ChannelIndex = 0; ChannelIndex < Channels.Num(); ++ChannelIndex)
+					{
+						const FMovieSceneChannel* Channel = Channels[ChannelIndex];
+						const FMovieSceneChannelMetaData* MetaData = MetaDataEntries.IsValidIndex(ChannelIndex) ? &MetaDataEntries[ChannelIndex] : nullptr;
+
+						Writer->WriteObjectStart();
+						Writer->WriteValue(TEXT("channel_type"), Entry.GetChannelTypeName().ToString());
+						Writer->WriteValue(TEXT("index"), ChannelIndex);
+						if (MetaData != nullptr)
+						{
+							Writer->WriteValue(TEXT("name"), MetaData->Name.ToString());
+							Writer->WriteValue(TEXT("display_name"), MetaData->DisplayText.ToString());
+							Writer->WriteValue(TEXT("group"), MetaData->Group.ToString());
+							Writer->WriteValue(TEXT("enabled"), MetaData->bEnabled);
+							Writer->WriteValue(TEXT("relative_to_section"), MetaData->bRelativeToSection);
+							Writer->WriteValue(TEXT("sort_order"), static_cast<int64>(MetaData->SortOrder));
+						}
+
+						const FName ChannelTypeName = Entry.GetChannelTypeName();
+						if (ChannelTypeName == FMovieSceneDoubleChannel::StaticStruct()->GetFName())
+						{
+							const FMovieSceneDoubleChannel* TypedChannel = static_cast<const FMovieSceneDoubleChannel*>(Channel);
+							Writer->WriteValue(TEXT("supported"), true);
+							Writer->WriteValue(TEXT("value_type"), TEXT("double"));
+							Writer->WriteValue(TEXT("key_count"), TypedChannel->GetTimes().Num());
+							Writer->WriteArrayStart(TEXT("keys"));
+							for (int32 KeyIndex = 0; KeyIndex < TypedChannel->GetTimes().Num() && KeyIndex < TypedChannel->GetValues().Num(); ++KeyIndex)
+							{
+								Writer->WriteObjectStart();
+								Writer->WriteValue(TEXT("frame"), TypedChannel->GetTimes()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("value"), TypedChannel->GetValues()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("interpolation"), GetEnumValueName(TypedChannel->GetValues()[KeyIndex].InterpMode.GetValue()));
+								Writer->WriteObjectEnd();
+							}
+							Writer->WriteArrayEnd();
+						}
+						else if (ChannelTypeName == FMovieSceneFloatChannel::StaticStruct()->GetFName())
+						{
+							const FMovieSceneFloatChannel* TypedChannel = static_cast<const FMovieSceneFloatChannel*>(Channel);
+							Writer->WriteValue(TEXT("supported"), true);
+							Writer->WriteValue(TEXT("value_type"), TEXT("float"));
+							Writer->WriteValue(TEXT("key_count"), TypedChannel->GetTimes().Num());
+							Writer->WriteArrayStart(TEXT("keys"));
+							for (int32 KeyIndex = 0; KeyIndex < TypedChannel->GetTimes().Num() && KeyIndex < TypedChannel->GetValues().Num(); ++KeyIndex)
+							{
+								Writer->WriteObjectStart();
+								Writer->WriteValue(TEXT("frame"), TypedChannel->GetTimes()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("value"), TypedChannel->GetValues()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("interpolation"), GetEnumValueName(TypedChannel->GetValues()[KeyIndex].InterpMode.GetValue()));
+								Writer->WriteObjectEnd();
+							}
+							Writer->WriteArrayEnd();
+						}
+						else if (ChannelTypeName == FMovieSceneBoolChannel::StaticStruct()->GetFName())
+						{
+							const FMovieSceneBoolChannel* TypedChannel = static_cast<const FMovieSceneBoolChannel*>(Channel);
+							Writer->WriteValue(TEXT("supported"), true);
+							Writer->WriteValue(TEXT("value_type"), TEXT("bool"));
+							Writer->WriteValue(TEXT("key_count"), TypedChannel->GetTimes().Num());
+							Writer->WriteArrayStart(TEXT("keys"));
+							for (int32 KeyIndex = 0; KeyIndex < TypedChannel->GetTimes().Num() && KeyIndex < TypedChannel->GetValues().Num(); ++KeyIndex)
+							{
+								Writer->WriteObjectStart();
+								Writer->WriteValue(TEXT("frame"), TypedChannel->GetTimes()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("value"), TypedChannel->GetValues()[KeyIndex]);
+								Writer->WriteObjectEnd();
+							}
+							Writer->WriteArrayEnd();
+						}
+						else if (ChannelTypeName == FMovieSceneIntegerChannel::StaticStruct()->GetFName())
+						{
+							const FMovieSceneIntegerChannel* TypedChannel = static_cast<const FMovieSceneIntegerChannel*>(Channel);
+							const TMovieSceneChannelData<const int32> ChannelData = TypedChannel->GetData();
+							Writer->WriteValue(TEXT("supported"), true);
+							Writer->WriteValue(TEXT("value_type"), TEXT("int32"));
+							Writer->WriteValue(TEXT("key_count"), ChannelData.GetTimes().Num());
+							Writer->WriteArrayStart(TEXT("keys"));
+							for (int32 KeyIndex = 0; KeyIndex < ChannelData.GetTimes().Num() && KeyIndex < ChannelData.GetValues().Num(); ++KeyIndex)
+							{
+								Writer->WriteObjectStart();
+								Writer->WriteValue(TEXT("frame"), ChannelData.GetTimes()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("value"), ChannelData.GetValues()[KeyIndex]);
+								Writer->WriteObjectEnd();
+							}
+							Writer->WriteArrayEnd();
+						}
+						else if (ChannelTypeName == FMovieSceneByteChannel::StaticStruct()->GetFName())
+						{
+							const FMovieSceneByteChannel* TypedChannel = static_cast<const FMovieSceneByteChannel*>(Channel);
+							const TMovieSceneChannelData<const uint8> ChannelData = TypedChannel->GetData();
+							Writer->WriteValue(TEXT("supported"), true);
+							Writer->WriteValue(TEXT("value_type"), TEXT("byte"));
+							Writer->WriteValue(TEXT("key_count"), ChannelData.GetTimes().Num());
+							Writer->WriteArrayStart(TEXT("keys"));
+							for (int32 KeyIndex = 0; KeyIndex < ChannelData.GetTimes().Num() && KeyIndex < ChannelData.GetValues().Num(); ++KeyIndex)
+							{
+								Writer->WriteObjectStart();
+								Writer->WriteValue(TEXT("frame"), ChannelData.GetTimes()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("value"), TypedChannel->GetEnum() != nullptr ? TypedChannel->GetEnum()->GetNameStringByValue(ChannelData.GetValues()[KeyIndex]) : LexToString(ChannelData.GetValues()[KeyIndex]));
+								Writer->WriteObjectEnd();
+							}
+							Writer->WriteArrayEnd();
+						}
+						else if (ChannelTypeName == FMovieSceneObjectPathChannel::StaticStruct()->GetFName())
+						{
+							const FMovieSceneObjectPathChannel* TypedChannel = static_cast<const FMovieSceneObjectPathChannel*>(Channel);
+							const TMovieSceneChannelData<const FMovieSceneObjectPathChannelKeyValue> ChannelData = TypedChannel->GetData();
+							Writer->WriteValue(TEXT("supported"), true);
+							Writer->WriteValue(TEXT("value_type"), TEXT("object_path"));
+							Writer->WriteValue(TEXT("key_count"), ChannelData.GetTimes().Num());
+							Writer->WriteArrayStart(TEXT("keys"));
+							for (int32 KeyIndex = 0; KeyIndex < ChannelData.GetTimes().Num() && KeyIndex < ChannelData.GetValues().Num(); ++KeyIndex)
+							{
+								Writer->WriteObjectStart();
+								Writer->WriteValue(TEXT("frame"), ChannelData.GetTimes()[KeyIndex].Value);
+								Writer->WriteValue(TEXT("value"), GetStableAssetReference(ChannelData.GetValues()[KeyIndex].Get()));
+								Writer->WriteObjectEnd();
+							}
+							Writer->WriteArrayEnd();
+						}
+						else
+						{
+							Writer->WriteValue(TEXT("supported"), false);
+						}
+
+						Writer->WriteObjectEnd();
+					}
+				}
+				Writer->WriteArrayEnd();
+			};
+
+			TFunction<void(const UMovieSceneTrack*)> WriteTrackObject;
+			WriteTrackObject = [&](const UMovieSceneTrack* Track)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Track->GetName());
+				Writer->WriteValue(TEXT("class"), Track->GetClass()->GetPathName());
+				Writer->WriteValue(TEXT("signature"), GuidToString(Track->GetSignature()));
+				Writer->WriteValue(TEXT("display_name"), Track->GetDisplayName().ToString());
+				Writer->WriteValue(TEXT("track_name"), Track->GetTrackName().ToString());
+				Writer->WriteValue(TEXT("is_camera_cut_track"), Track == MovieScene->GetCameraCutTrack());
+				Writer->WriteValue(TEXT("eval_disabled"), Track->IsEvalDisabled());
+				Writer->WriteValue(TEXT("sorting_order"), Track->GetSortingOrder());
+				Writer->WriteIdentifierPrefix(TEXT("color_tint"));
+				WriteColorObject(Track->GetColorTint(), Writer);
+				if (const UMovieScenePropertyTrack* PropertyTrack = Cast<UMovieScenePropertyTrack>(Track))
+				{
+					Writer->WriteObjectStart(TEXT("property_binding"));
+					Writer->WriteValue(TEXT("property_name"), PropertyTrack->GetPropertyName().ToString());
+					Writer->WriteValue(TEXT("property_path"), PropertyTrack->GetPropertyPath().ToString());
+					Writer->WriteObjectEnd();
+				}
+
+				Writer->WriteArrayStart(TEXT("sections"));
+				for (const UMovieSceneSection* Section : Track->GetAllSections())
+				{
+					if (Section == nullptr)
+					{
+						continue;
+					}
+
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("name"), Section->GetName());
+					Writer->WriteValue(TEXT("class"), Section->GetClass()->GetPathName());
+					Writer->WriteValue(TEXT("signature"), GuidToString(Section->GetSignature()));
+					Writer->WriteValue(TEXT("row_index"), Section->GetRowIndex());
+					Writer->WriteValue(TEXT("active"), Section->IsActive());
+					Writer->WriteValue(TEXT("locked"), Section->IsLocked());
+					Writer->WriteValue(TEXT("overlap_priority"), Section->GetOverlapPriority());
+					Writer->WriteValue(TEXT("pre_roll_frames"), Section->GetPreRollFrames());
+					Writer->WriteValue(TEXT("post_roll_frames"), Section->GetPostRollFrames());
+					Writer->WriteValue(TEXT("completion_mode"), GetEnumValueName(Section->EvalOptions.CompletionMode));
+					Writer->WriteIdentifierPrefix(TEXT("range"));
+					WriteFrameRangeObject(Section->GetRange(), Writer);
+					WriteSectionChannels(Section);
+					Writer->WriteObjectEnd();
+				}
+				Writer->WriteArrayEnd();
+				Writer->WriteObjectEnd();
+			};
+
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteObjectStart(TEXT("playback"));
+			Writer->WriteIdentifierPrefix(TEXT("playback_range"));
+			WriteFrameRangeObject(MovieScene->GetPlaybackRange(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("selection_range"));
+			WriteFrameRangeObject(MovieScene->GetSelectionRange(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("view_range"));
+			WriteFloatRangeObject(MovieScene->GetEditorData().GetViewRange(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("working_range"));
+			WriteFloatRangeObject(MovieScene->GetEditorData().GetWorkingRange(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("tick_resolution"));
+			WriteFrameRateObject(MovieScene->GetTickResolution(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("display_rate"));
+			WriteFrameRateObject(MovieScene->GetDisplayRate(), Writer);
+			Writer->WriteValue(TEXT("evaluation_type"), GetEnumValueName(MovieScene->GetEvaluationType()));
+			Writer->WriteValue(TEXT("clock_source"), GetEnumValueName(MovieScene->GetClockSource()));
+			Writer->WriteValue(TEXT("playback_range_locked"), MovieScene->IsPlaybackRangeLocked());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("counts"));
+			Writer->WriteValue(TEXT("master_track_count"), MovieScene->GetTracks().Num());
+			Writer->WriteValue(TEXT("object_binding_count"), MovieScene->GetBindings().Num());
+			Writer->WriteValue(TEXT("spawnable_count"), Spawnables.Num());
+			Writer->WriteValue(TEXT("possessable_count"), Possessables.Num());
+			Writer->WriteValue(TEXT("section_count"), MovieScene->GetAllSections().Num());
+			Writer->WriteValue(TEXT("marked_frame_count"), MovieScene->GetMarkedFrames().Num());
+			Writer->WriteValue(TEXT("root_folder_count"), MovieScene->GetRootFolders().Num());
+			Writer->WriteValue(TEXT("node_group_count"), MovieScene->GetNodeGroups().Num());
+			Writer->WriteObjectEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("bindings"));
+			Writer->WriteArrayStart(TEXT("spawnables"));
+			for (const FMovieSceneSpawnable& Spawnable : Spawnables)
+			{
+				TArray<FString> Tags;
+				for (const FName& Tag : Spawnable.Tags)
+				{
+					Tags.Add(Tag.ToString());
+				}
+				Tags.Sort();
+
+				TArray<FString> ChildPossessables;
+				for (const FGuid& ChildGuid : Spawnable.GetChildPossessables())
+				{
+					ChildPossessables.Add(GuidToString(ChildGuid));
+				}
+				ChildPossessables.Sort();
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("guid"), GuidToString(Spawnable.GetGuid()));
+				Writer->WriteValue(TEXT("name"), Spawnable.GetName());
+				Writer->WriteValue(TEXT("template_object"), GetStableAssetReference(Spawnable.GetObjectTemplate()));
+				Writer->WriteValue(TEXT("template_class"), Spawnable.GetObjectTemplate() != nullptr ? Spawnable.GetObjectTemplate()->GetClass()->GetPathName() : FString());
+				Writer->WriteValue(TEXT("spawn_ownership"), GetEnumValueName(Spawnable.GetSpawnOwnership()));
+				Writer->WriteValue(TEXT("level_name"), Spawnable.GetLevelName().ToString());
+				Writer->WriteValue(TEXT("continuously_respawn"), Spawnable.bContinuouslyRespawn);
+				Writer->WriteValue(TEXT("net_addressable_name"), Spawnable.bNetAddressableName);
+				WriteStringArrayField(TEXT("tags"), Tags, Writer);
+				WriteStringArrayField(TEXT("child_possessables"), ChildPossessables, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("spawn_transform"));
+				WriteTransformObject(Spawnable.SpawnTransform, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("possessables"));
+			for (const FMovieScenePossessable& Possessable : Possessables)
+			{
+				TArray<FString> Tags;
+				for (const FName& Tag : Possessable.Tags)
+				{
+					Tags.Add(Tag.ToString());
+				}
+				Tags.Sort();
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("guid"), GuidToString(Possessable.GetGuid()));
+				Writer->WriteValue(TEXT("name"), Possessable.GetName());
+				Writer->WriteValue(TEXT("parent_guid"), GuidToString(Possessable.GetParent()));
+				Writer->WriteValue(TEXT("possessed_object_class"), Possessable.GetPossessedObjectClass() != nullptr ? Possessable.GetPossessedObjectClass()->GetPathName() : FString());
+				WriteStringArrayField(TEXT("tags"), Tags, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("spawnable_binding"));
+				WriteBindingIdObject(Possessable.GetSpawnableObjectBindingID(), Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("object_bindings"));
+			for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
+			{
+				FString BindingKind = TEXT("unresolved");
+				if (SpawnableGuids.Contains(Binding.GetObjectGuid()))
+				{
+					BindingKind = TEXT("spawnable");
+				}
+				else if (PossessableGuids.Contains(Binding.GetObjectGuid()))
+				{
+					BindingKind = TEXT("possessable");
+				}
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("guid"), GuidToString(Binding.GetObjectGuid()));
+				Writer->WriteValue(TEXT("name"), Binding.GetName());
+				Writer->WriteValue(TEXT("display_name"), MovieScene->GetObjectDisplayName(Binding.GetObjectGuid()).ToString());
+				Writer->WriteValue(TEXT("binding_kind"), BindingKind);
+				Writer->WriteValue(TEXT("sorting_order"), Binding.GetSortingOrder());
+				Writer->WriteArrayStart(TEXT("tracks"));
+				for (const UMovieSceneTrack* Track : Binding.GetTracks())
+				{
+					if (Track != nullptr)
+					{
+						WriteTrackObject(Track);
+					}
+				}
+				Writer->WriteArrayEnd();
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("tracks"));
+			Writer->WriteArrayStart(TEXT("master_tracks"));
+			for (const UMovieSceneTrack* Track : MovieScene->GetTracks())
+			{
+				if (Track != nullptr)
+				{
+					WriteTrackObject(Track);
+				}
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			TFunction<void(const UMovieSceneFolder*)> WriteFolderObject;
+			WriteFolderObject = [&](const UMovieSceneFolder* Folder)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Folder->GetFolderName().ToString());
+				Writer->WriteValue(TEXT("sorting_order"), Folder->GetSortingOrder());
+				Writer->WriteIdentifierPrefix(TEXT("color"));
+				WriteColorObject(Folder->GetFolderColor(), Writer);
+
+				Writer->WriteArrayStart(TEXT("child_object_bindings"));
+				for (const FGuid& BindingGuid : Folder->GetChildObjectBindings())
+				{
+					Writer->WriteValue(GuidToString(BindingGuid));
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteArrayStart(TEXT("child_tracks"));
+				for (const UMovieSceneTrack* Track : Folder->GetChildTracks())
+				{
+					if (Track != nullptr)
+					{
+						Writer->WriteObjectStart();
+						Writer->WriteValue(TEXT("name"), Track->GetName());
+						Writer->WriteValue(TEXT("class"), Track->GetClass()->GetPathName());
+						Writer->WriteObjectEnd();
+					}
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteArrayStart(TEXT("child_folders"));
+				for (const UMovieSceneFolder* ChildFolder : Folder->GetChildFolders())
+				{
+					if (ChildFolder != nullptr)
+					{
+						WriteFolderObject(ChildFolder);
+					}
+				}
+				Writer->WriteArrayEnd();
+				Writer->WriteObjectEnd();
+			};
+
+			Writer->WriteArrayStart(TEXT("folders"));
+			for (const UMovieSceneFolder* RootFolder : MovieScene->GetRootFolders())
+			{
+				if (RootFolder != nullptr)
+				{
+					WriteFolderObject(RootFolder);
+				}
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("marked_frames"));
+			for (const FMovieSceneMarkedFrame& MarkedFrame : MovieScene->GetMarkedFrames())
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("frame"), MarkedFrame.FrameNumber.Value);
+				Writer->WriteValue(TEXT("label"), MarkedFrame.Label);
+				Writer->WriteValue(TEXT("comment"), MarkedFrame.Comment);
+				Writer->WriteValue(TEXT("use_custom_color"), MarkedFrame.bUseCustomColor);
+				if (MarkedFrame.bUseCustomColor)
+				{
+					Writer->WriteIdentifierPrefix(TEXT("custom_color"));
+					WriteLinearColorObject(MarkedFrame.CustomColor, Writer);
+				}
+				Writer->WriteValue(TEXT("determinism_fence"), MarkedFrame.bIsDeterminismFence);
+				Writer->WriteValue(TEXT("inclusive_time"), MarkedFrame.bIsInclusiveTime);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), LevelSequence->GetOutermost()->IsDirty());
+
+			Writer->WriteArrayStart(TEXT("expansion_states"));
+			TArray<FString> ExpansionStateKeys;
+			MovieScene->GetEditorData().ExpansionStates.GetKeys(ExpansionStateKeys);
+			ExpansionStateKeys.Sort();
+			for (const FString& ExpansionStateKey : ExpansionStateKeys)
+			{
+				if (const FMovieSceneExpansionState* ExpansionState = MovieScene->GetEditorData().ExpansionStates.Find(ExpansionStateKey))
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("node_path"), ExpansionStateKey);
+					Writer->WriteValue(TEXT("expanded"), ExpansionState->bExpanded);
+					Writer->WriteObjectEnd();
+				}
+			}
+			Writer->WriteArrayEnd();
+
+			WriteStringArrayField(TEXT("pinned_nodes"), MovieScene->GetEditorData().PinnedNodes, Writer);
+			WriteStringArrayField(TEXT("solo_nodes"), MovieScene->GetEditorData().SoloNodes, Writer);
+			WriteStringArrayField(TEXT("mute_nodes"), MovieScene->GetEditorData().MuteNodes, Writer);
+
+			Writer->WriteArrayStart(TEXT("node_groups"));
+			for (UMovieSceneNodeGroup* NodeGroup : MovieScene->GetNodeGroups())
+			{
+				if (NodeGroup == nullptr)
+				{
+					continue;
+				}
+
+				TArray<FString> Nodes;
+				for (const FString& NodePath : NodeGroup->GetNodes())
+				{
+					Nodes.Add(NodePath);
+				}
+				Nodes.Sort();
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), NodeGroup->GetName().ToString());
+				Writer->WriteValue(TEXT("enable_filter"), NodeGroup->GetEnableFilter());
+				WriteStringArrayField(TEXT("nodes"), Nodes, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
 	bool ExportWorld(
 		const FAssetData& AssetData,
 		UObject* Asset,
@@ -6148,6 +6813,11 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == BlendSpaceAssetClass)
 	{
 		return ExportBlendSpace(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == LevelSequenceAssetClass)
+	{
+		return ExportLevelSequence(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == WorldAssetClass)

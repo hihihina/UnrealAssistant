@@ -1,4 +1,4 @@
-# Unreal AI Asset Bridge HTTP 命令测试文档
+﻿# Unreal AI Asset Bridge HTTP 命令测试文档
 
 ## 1. 文档目的
 
@@ -15,7 +15,7 @@
 
 - 测试时间：`2026-03-23 02:11:01 +08:00`
 - 最新增补测试：`2026-03-23 03:10:50 +08:00`
-- 最新增补测试：`2026-03-23 03:30:32 +08:00`
+- 最新增补测试：2026-03-23 04:04:17 +08:00 
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -41,13 +41,13 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 17 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 18 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 - `AnimBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
-- `ControlRigBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
+- LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 
 ## 4. 测试用例汇总
 
@@ -66,7 +66,7 @@
 | TC-011 | `list_assets + inspect_asset + export_asset_json` | 验证 MaterialParameterCollection 深度结构化导出 | 通过 |
 | TC-012 | `list_assets + inspect_asset + export_asset_json` | 验证 TextureRenderTarget2D 深度结构化导出 | 通过 |
 | TC-013 | `list_assets + inspect_asset + export_asset_json` | 验证 AnimBlueprint 深度结构化导出 | 通过 |
-| TC-014 | `list_assets + inspect_asset + export_asset_json` | 验证 ControlRigBlueprint 深度结构化导出 | 通过 |
+| TC-015 | list_assets + inspect_asset + export_asset_json | 验证 LevelSequence 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -400,12 +400,12 @@ $export
 | `WidgetBlueprint` | `/Game/Input/Touch/UI_Thumbstick` | `deep_structured` | 通过 |
 | `NiagaraSystem` | `/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
-| `ControlRigBlueprint` | `/Game/Characters/Mannequins/Rigs/CR_Mannequin_Body` | `deep_structured` | 通过 |
+| LevelSequence | /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke | deep_structured | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 17 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 18 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -680,7 +680,7 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 17 类常见资源深度结构化导出
+- 18 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
@@ -696,3 +696,43 @@ $export
 - `duplicate_asset`
 - `apply_patch`
 - 编译、保存、审计与回滚能力
+
+### 5.15 list_assets + inspect_asset + export_asset_json：LevelSequence 深度结构化验证
+
+测试时间：
+- 2026-03-23 04:04:17 +08:00
+
+测试资产：
+- /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke
+
+PowerShell：
+    $body = @{
+      command = "list_assets"
+      payload = @{
+        package_roots = @("/Game/UnrealAssistantSmoke")
+        class_paths = @("/Script/LevelSequence.LevelSequence")
+        recursive = $true
+        limit = 20
+      }
+    } | ConvertTo-Json -Depth 20
+
+    Invoke-RestMethod -Method Post \
+      -Uri "http://127.0.0.1:31337/api/v1/command" \
+      -ContentType "application/json" \
+      -Body $body
+
+关键结果：
+- list_assets 可正确列出 /Script/LevelSequence.LevelSequence
+- inspect_asset.asset_type = LevelSequence
+- inspect_asset.export_profile = deep_structured
+- inspect_asset.supported_patch_roots = [/defaults, /bindings/spawnables, /bindings/possessables, /bindings/object_bindings, /tracks]
+- export_asset_json 顶层字段包含 metadata、defaults、bindings、tracks、folders、marked_frames、editor_state
+- director_blueprint_name = LS_UnrealAssistantSmoke_DirectorBP
+- playback_upper = 120000
+- tick_resolution_numerator = 24000
+- display_rate_numerator = 30
+
+结论：
+- LevelSequence 已从无专用导出升级为 deep_structured
+- 即使在最小空序列上，也能稳定导出播放配置、绑定容器、轨道容器、文件夹容器、标记帧容器和编辑器状态
+- 后续继续补 NiagaraEmitter 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型

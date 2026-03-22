@@ -1,4 +1,4 @@
-# Unreal AI Asset Bridge 智能体使用指南
+﻿# Unreal AI Asset Bridge 智能体使用指南
 
 ## 1. 文档目的
 
@@ -260,6 +260,7 @@
 - `AnimMontage`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
+- `LevelSequence`
 - `Texture2D`
 - `TextureRenderTarget2D`
 - `Material`
@@ -274,7 +275,8 @@
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
-- `NiagaraSystem`
+- `NiagaraSystem`：`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
+- `LevelSequence`：`defaults.playback`、`defaults.counts`、`bindings`、`tracks`、`folders`、`marked_frames`、`editor_state`
 
 特点：
 
@@ -335,6 +337,7 @@
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
 - `NiagaraSystem`：`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
+- `LevelSequence`：`defaults.playback`、`defaults.counts`、`bindings`、`tracks`、`folders`、`marked_frames`、`editor_state`
 
 ### 8.2 摘要结构化导出 `summary_structured`
 
@@ -385,6 +388,7 @@
 - AnimMontage：`/Script/Engine.AnimMontage`
 - AnimBlueprint：`/Script/Engine.AnimBlueprint`
 - ControlRigBlueprint：`/Script/ControlRigDeveloper.ControlRigBlueprint`
+- LevelSequence：`/Script/LevelSequence.LevelSequence`
 - Texture2D：`/Script/Engine.Texture2D`
 - TextureRenderTarget2D：`/Script/Engine.TextureRenderTarget2D`
 - MaterialFunction：`/Script/Engine.MaterialFunction`
