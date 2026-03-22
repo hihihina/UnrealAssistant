@@ -259,6 +259,7 @@
 - `Blueprint`
 - `AnimMontage`
 - `Texture2D`
+- `TextureRenderTarget2D`
 - `Material`
 - `MaterialFunction`
 - `MaterialParameterCollection`
@@ -299,6 +300,7 @@
 #### 其他深度结构化类型当前可读取
 
 - `Texture2D`：`defaults`、`compression`、`sampling`
+- `TextureRenderTarget2D`：`defaults`、`sampling`、`editor_state`
 - `Material`：`defaults`、`usage`、`dependencies`、`parameters`、`graph`、`editor_state`
 - `MaterialFunction`：`defaults`、`dependencies`、`parameters`、`interface`、`graph`、`editor_state`
 - `MaterialParameterCollection`：`defaults`、`parameters`、`editor_state`
@@ -363,6 +365,7 @@
 - Blueprint：`/Script/Engine.Blueprint`
 - AnimMontage：`/Script/Engine.AnimMontage`
 - Texture2D：`/Script/Engine.Texture2D`
+- TextureRenderTarget2D：`/Script/Engine.TextureRenderTarget2D`
 - MaterialFunction：`/Script/Engine.MaterialFunction`
 - MaterialParameterCollection：`/Script/Engine.MaterialParameterCollection`
 - StaticMesh：`/Script/Engine.StaticMesh`

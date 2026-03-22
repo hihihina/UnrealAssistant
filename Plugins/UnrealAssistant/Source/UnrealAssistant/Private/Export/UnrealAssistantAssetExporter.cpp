@@ -29,6 +29,7 @@
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureCollection.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameModeBase.h"
@@ -78,6 +79,7 @@ namespace
 	constexpr const TCHAR* AnimSequenceAssetClass = TEXT("/Script/Engine.AnimSequence");
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
+	constexpr const TCHAR* TextureRenderTarget2DAssetClass = TEXT("/Script/Engine.TextureRenderTarget2D");
 	constexpr const TCHAR* MaterialAssetClass = TEXT("/Script/Engine.Material");
 	constexpr const TCHAR* MaterialFunctionAssetClass = TEXT("/Script/Engine.MaterialFunction");
 	constexpr const TCHAR* MaterialFunctionLayerAssetClass = TEXT("/Script/Engine.MaterialFunctionMaterialLayer");
@@ -453,6 +455,14 @@ namespace
 			return MakeSupport(TEXT("Texture2D"), TEXT("deep_structured"), {
 				TEXT("/defaults"),
 				TEXT("/compression"),
+				TEXT("/sampling")
+			});
+		}
+
+		if (AssetClass == TextureRenderTarget2DAssetClass)
+		{
+			return MakeSupport(TEXT("TextureRenderTarget2D"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
 				TEXT("/sampling")
 			});
 		}
@@ -2969,6 +2979,68 @@ namespace
 		return true;
 	}
 
+	bool ExportTextureRenderTarget2D(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UTextureRenderTarget2D* RenderTarget = Cast<UTextureRenderTarget2D>(Asset);
+		if (RenderTarget == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a TextureRenderTarget2D.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Engine.TextureRenderTarget2D and that it can load inside the editor.");
+			return false;
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("size_x"), RenderTarget->SizeX);
+			Writer->WriteValue(TEXT("size_y"), RenderTarget->SizeY);
+			Writer->WriteIdentifierPrefix(TEXT("clear_color"));
+			WriteLinearColorObject(RenderTarget->ClearColor, Writer);
+			Writer->WriteValue(TEXT("render_target_format"), GetEnumValueName(static_cast<ETextureRenderTargetFormat>(RenderTarget->RenderTargetFormat)));
+			Writer->WriteValue(TEXT("pixel_format"), GetPixelFormatString(RenderTarget->GetFormat()));
+			Writer->WriteValue(TEXT("num_mips"), RenderTarget->GetNumMips());
+			Writer->WriteValue(TEXT("display_gamma"), RenderTarget->GetDisplayGamma());
+			Writer->WriteValue(TEXT("target_gamma"), RenderTarget->TargetGamma);
+			Writer->WriteValue(TEXT("sample_count"), GetEnumValueName(RenderTarget->GetSampleCount()));
+			Writer->WriteValue(TEXT("supports_uav"), RenderTarget->bSupportsUAV);
+			Writer->WriteValue(TEXT("gpu_shared"), RenderTarget->bGPUSharedFlag);
+			Writer->WriteValue(TEXT("auto_generate_mips"), RenderTarget->bAutoGenerateMips);
+			Writer->WriteValue(TEXT("force_linear_gamma"), RenderTarget->bForceLinearGamma);
+			Writer->WriteValue(TEXT("needs_two_copies"), RenderTarget->bNeedsTwoCopies);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("sampling"));
+			Writer->WriteValue(TEXT("address_x"), GetEnumValueName(static_cast<TextureAddress>(RenderTarget->AddressX)));
+			Writer->WriteValue(TEXT("address_y"), GetEnumValueName(static_cast<TextureAddress>(RenderTarget->AddressY)));
+			Writer->WriteValue(TEXT("mips_sampler_filter"), GetEnumValueName(static_cast<TextureFilter>(RenderTarget->MipsSamplerFilter)));
+			Writer->WriteValue(TEXT("mips_address_u"), GetEnumValueName(static_cast<TextureAddress>(RenderTarget->MipsAddressU)));
+			Writer->WriteValue(TEXT("mips_address_v"), GetEnumValueName(static_cast<TextureAddress>(RenderTarget->MipsAddressV)));
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), RenderTarget->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
 	bool ExportMaterialFunction(
 		const FAssetData& AssetData,
 		UObject* Asset,
@@ -4939,6 +5011,11 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == Texture2DAssetClass)
 	{
 		return ExportTexture2D(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == TextureRenderTarget2DAssetClass)
+	{
+		return ExportTextureRenderTarget2D(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (IsMaterialFunctionAssetClass(AssetClass))
