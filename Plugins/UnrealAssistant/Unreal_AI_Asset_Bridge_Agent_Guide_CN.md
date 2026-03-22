@@ -272,6 +272,8 @@
 - `Skeleton`
 - `AnimSequence`
 - `BlendSpace`
+- `CurveFloat`
+- `CurveLinearColor`
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
@@ -335,6 +337,8 @@
 - `Skeleton`：`bones`、`virtual_bones`、`sockets`、`animation_notifies`、`compatible_skeletons`
 - `AnimSequence`：`defaults`、`additive`、`root_motion`、`bone_tracks`、`float_curves`、`attributes`、`sync_markers`、`notifies`
 - `BlendSpace`：`defaults`、`axis_settings`、`samples`
+- `CurveFloat`：`defaults`、`keys`、`editor_state`
+- `CurveLinearColor`：`defaults`、`adjustments`、`curves`、`editor_state`
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
@@ -393,6 +397,8 @@
 - AnimBlueprint：`/Script/Engine.AnimBlueprint`
 - ControlRigBlueprint：`/Script/ControlRigDeveloper.ControlRigBlueprint`
 - LevelSequence：`/Script/LevelSequence.LevelSequence`
+- CurveFloat：`/Script/Engine.CurveFloat`
+- CurveLinearColor：`/Script/Engine.CurveLinearColor`
 - NiagaraEmitter：`/Script/Niagara.NiagaraEmitter`
 - NiagaraParameterCollection：`/Script/Niagara.NiagaraParameterCollection`
 - NiagaraSystem：`/Script/Niagara.NiagaraSystem`

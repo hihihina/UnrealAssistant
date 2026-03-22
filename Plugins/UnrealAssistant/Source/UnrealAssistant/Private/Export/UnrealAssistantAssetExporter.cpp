@@ -22,6 +22,8 @@
 #include "Components/PrimitiveComponent.h"
 #include "Components/Widget.h"
 #include "ControlRigBlueprint.h"
+#include "Curves/CurveFloat.h"
+#include "Curves/CurveLinearColor.h"
 #include "EdGraph/EdGraph.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Font.h"
@@ -113,6 +115,8 @@ namespace
 	constexpr const TCHAR* ControlRigBlueprintAssetClass = TEXT("/Script/ControlRigDeveloper.ControlRigBlueprint");
 	constexpr const TCHAR* AnimSequenceAssetClass = TEXT("/Script/Engine.AnimSequence");
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
+	constexpr const TCHAR* CurveFloatAssetClass = TEXT("/Script/Engine.CurveFloat");
+	constexpr const TCHAR* CurveLinearColorAssetClass = TEXT("/Script/Engine.CurveLinearColor");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
 	constexpr const TCHAR* TextureRenderTarget2DAssetClass = TEXT("/Script/Engine.TextureRenderTarget2D");
 	constexpr const TCHAR* MaterialAssetClass = TEXT("/Script/Engine.Material");
@@ -747,6 +751,26 @@ namespace
 			});
 		}
 
+		if (AssetClass == CurveFloatAssetClass)
+		{
+			return MakeSupport(TEXT("CurveFloat"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/keys")
+			});
+		}
+
+		if (AssetClass == CurveLinearColorAssetClass)
+		{
+			return MakeSupport(TEXT("CurveLinearColor"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/adjustments"),
+				TEXT("/curves/r"),
+				TEXT("/curves/g"),
+				TEXT("/curves/b"),
+				TEXT("/curves/a")
+			});
+		}
+
 		if (AssetClass == LevelSequenceAssetClass)
 		{
 			return MakeSupport(TEXT("LevelSequence"), TEXT("deep_structured"), {
@@ -1271,6 +1295,97 @@ namespace
 		Writer->WriteIdentifierPrefix(TEXT("box_extent"));
 		WriteVectorObject(Bounds.BoxExtent, Writer);
 		Writer->WriteValue(TEXT("sphere_radius"), Bounds.SphereRadius);
+		Writer->WriteObjectEnd();
+	}
+
+	bool HasCurveDefaultValue(const FRealCurve& Curve)
+	{
+		return Curve.GetDefaultValue() != MAX_flt;
+	}
+
+	void WriteRichCurveRangeObject(const FRichCurve& Curve, bool bWriteTimeRange, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		if (Curve.GetNumKeys() > 0)
+		{
+			float MinValue = 0.0f;
+			float MaxValue = 0.0f;
+			if (bWriteTimeRange)
+			{
+				Curve.GetTimeRange(MinValue, MaxValue);
+			}
+			else
+			{
+				Curve.GetValueRange(MinValue, MaxValue);
+			}
+
+			Writer->WriteValue(TEXT("has_range"), true);
+			Writer->WriteValue(TEXT("min"), MinValue);
+			Writer->WriteValue(TEXT("max"), MaxValue);
+		}
+		else
+		{
+			Writer->WriteValue(TEXT("has_range"), false);
+		}
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteRichCurveKeyObject(const FRichCurveKey& Key, int32 KeyIndex, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), KeyIndex);
+		Writer->WriteValue(TEXT("time"), Key.Time);
+		Writer->WriteValue(TEXT("value"), Key.Value);
+		Writer->WriteValue(TEXT("interp_mode"), GetEnumValueName(Key.InterpMode.GetValue()));
+		Writer->WriteValue(TEXT("tangent_mode"), GetEnumValueName(Key.TangentMode.GetValue()));
+		Writer->WriteValue(TEXT("tangent_weight_mode"), GetEnumValueName(Key.TangentWeightMode.GetValue()));
+		Writer->WriteValue(TEXT("arrive_tangent"), Key.ArriveTangent);
+		Writer->WriteValue(TEXT("arrive_tangent_weight"), Key.ArriveTangentWeight);
+		Writer->WriteValue(TEXT("leave_tangent"), Key.LeaveTangent);
+		Writer->WriteValue(TEXT("leave_tangent_weight"), Key.LeaveTangentWeight);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteRichCurveSummaryFields(const FRichCurve& Curve, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		const bool bHasDefaultValue = HasCurveDefaultValue(Curve);
+
+		Writer->WriteValue(TEXT("key_count"), Curve.GetNumKeys());
+		Writer->WriteValue(TEXT("has_any_data"), Curve.HasAnyData());
+		Writer->WriteValue(TEXT("is_constant"), Curve.IsConstant());
+		Writer->WriteValue(TEXT("has_default_value"), bHasDefaultValue);
+		if (bHasDefaultValue)
+		{
+			Writer->WriteValue(TEXT("default_value"), Curve.GetDefaultValue());
+		}
+
+		Writer->WriteValue(TEXT("pre_infinity_extrap"), GetEnumValueName(Curve.PreInfinityExtrap.GetValue()));
+		Writer->WriteValue(TEXT("post_infinity_extrap"), GetEnumValueName(Curve.PostInfinityExtrap.GetValue()));
+
+		Writer->WriteIdentifierPrefix(TEXT("time_range"));
+		WriteRichCurveRangeObject(Curve, true, Writer);
+
+		Writer->WriteIdentifierPrefix(TEXT("value_range"));
+		WriteRichCurveRangeObject(Curve, false, Writer);
+	}
+
+	void WriteRichCurveKeysArray(const FRichCurve& Curve, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		const TArray<FRichCurveKey>& Keys = Curve.GetConstRefOfKeys();
+		for (int32 KeyIndex = 0; KeyIndex < Keys.Num(); ++KeyIndex)
+		{
+			WriteRichCurveKeyObject(Keys[KeyIndex], KeyIndex, Writer);
+		}
+	}
+
+	void WriteRichCurveObject(const FRichCurve& Curve, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		WriteRichCurveSummaryFields(Curve, Writer);
+
+		Writer->WriteArrayStart(TEXT("keys"));
+		WriteRichCurveKeysArray(Curve, Writer);
+		Writer->WriteArrayEnd();
 		Writer->WriteObjectEnd();
 	}
 
@@ -4864,6 +4979,155 @@ namespace
 		return true;
 	}
 
+	bool ExportCurveFloat(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UCurveFloat* CurveFloat = Cast<UCurveFloat>(Asset);
+		if (CurveFloat == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a CurveFloat.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Engine.CurveFloat and that it can load inside the editor.");
+			return false;
+		}
+
+		const FRichCurve& Curve = CurveFloat->FloatCurve;
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("is_event_curve"), CurveFloat->bIsEventCurve);
+			WriteRichCurveSummaryFields(Curve, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("keys"));
+			WriteRichCurveKeysArray(Curve, Writer);
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), CurveFloat->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportCurveLinearColor(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UCurveLinearColor* CurveLinearColor = Cast<UCurveLinearColor>(Asset);
+		if (CurveLinearColor == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a CurveLinearColor.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Engine.CurveLinearColor and that it can load inside the editor.");
+			return false;
+		}
+
+		constexpr int32 ChannelCount = 4;
+		static const TCHAR* ChannelNames[ChannelCount] = {
+			TEXT("r"),
+			TEXT("g"),
+			TEXT("b"),
+			TEXT("a")
+		};
+
+		int32 TotalKeyCount = 0;
+		bool bHasAnyData = false;
+		for (int32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
+		{
+			const FRichCurve& Curve = CurveLinearColor->FloatCurves[ChannelIndex];
+			TotalKeyCount += Curve.GetNumKeys();
+			bHasAnyData |= Curve.HasAnyData();
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("channel_count"), ChannelCount);
+			Writer->WriteValue(TEXT("total_key_count"), TotalKeyCount);
+			Writer->WriteValue(TEXT("has_any_data"), bHasAnyData);
+			Writer->WriteValue(TEXT("has_alpha_keys"), CurveLinearColor->HasAnyAlphaKeys());
+			if (TotalKeyCount > 0)
+			{
+				float MinTime = 0.0f;
+				float MaxTime = 0.0f;
+				CurveLinearColor->GetTimeRange(MinTime, MaxTime);
+				Writer->WriteObjectStart(TEXT("time_range"));
+				Writer->WriteValue(TEXT("has_range"), true);
+				Writer->WriteValue(TEXT("min"), MinTime);
+				Writer->WriteValue(TEXT("max"), MaxTime);
+				Writer->WriteObjectEnd();
+			}
+			else
+			{
+				Writer->WriteObjectStart(TEXT("time_range"));
+				Writer->WriteValue(TEXT("has_range"), false);
+				Writer->WriteObjectEnd();
+			}
+
+			Writer->WriteObjectStart(TEXT("key_counts"));
+			for (int32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
+			{
+				Writer->WriteValue(ChannelNames[ChannelIndex], CurveLinearColor->FloatCurves[ChannelIndex].GetNumKeys());
+			}
+			Writer->WriteObjectEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("adjustments"));
+			Writer->WriteValue(TEXT("adjust_hue"), CurveLinearColor->AdjustHue);
+			Writer->WriteValue(TEXT("adjust_saturation"), CurveLinearColor->AdjustSaturation);
+			Writer->WriteValue(TEXT("adjust_brightness"), CurveLinearColor->AdjustBrightness);
+			Writer->WriteValue(TEXT("adjust_brightness_curve"), CurveLinearColor->AdjustBrightnessCurve);
+			Writer->WriteValue(TEXT("adjust_vibrance"), CurveLinearColor->AdjustVibrance);
+			Writer->WriteValue(TEXT("adjust_min_alpha"), CurveLinearColor->AdjustMinAlpha);
+			Writer->WriteValue(TEXT("adjust_max_alpha"), CurveLinearColor->AdjustMaxAlpha);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("curves"));
+			for (int32 ChannelIndex = 0; ChannelIndex < ChannelCount; ++ChannelIndex)
+			{
+				Writer->WriteIdentifierPrefix(ChannelNames[ChannelIndex]);
+				WriteRichCurveObject(CurveLinearColor->FloatCurves[ChannelIndex], Writer);
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), CurveLinearColor->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
 	bool ExportMaterialFunction(
 		const FAssetData& AssetData,
 		UObject* Asset,
@@ -7915,6 +8179,16 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == BlendSpaceAssetClass)
 	{
 		return ExportBlendSpace(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == CurveFloatAssetClass)
+	{
+		return ExportCurveFloat(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == CurveLinearColorAssetClass)
+	{
+		return ExportCurveLinearColor(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == LevelSequenceAssetClass)

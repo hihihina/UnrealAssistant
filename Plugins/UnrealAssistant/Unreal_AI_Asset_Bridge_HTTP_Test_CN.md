@@ -17,11 +17,12 @@
 - 最新增补测试：`2026-03-23 03:10:50 +08:00`
 - 最新增补测试：2026-03-23 04:04:17 +08:00 
 - 最新增补测试：`2026-03-23 04:33:44 +08:00`
+- 最新增补测试：`2026-03-23 04:44:27 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`32080`
+- 编辑器 PID：`18848`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -42,7 +43,7 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 20 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 22 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
@@ -51,6 +52,8 @@
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
+- CurveFloat 已升级为 deep_structured，并完成后台模式真实联调
+- CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
 
 ## 4. 测试用例汇总
 
@@ -72,6 +75,8 @@
 | TC-015 | list_assets + inspect_asset + export_asset_json | 验证 LevelSequence 深度结构化导出 | 通过 |
 | TC-016 | list_assets + inspect_asset + export_asset_json | 验证 NiagaraEmitter 深度结构化导出 | 通过 |
 | TC-017 | list_assets + inspect_asset + export_asset_json | 验证 NiagaraParameterCollection 深度结构化导出 | 通过 |
+| TC-018 | list_assets + inspect_asset + export_asset_json | 验证 CurveFloat 深度结构化导出 | 通过 |
+| TC-019 | list_assets + inspect_asset + export_asset_json | 验证 CurveLinearColor 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -384,6 +389,8 @@ $export
 - `NiagaraEmitter`
 - `NiagaraParameterCollection`
 - `NiagaraSystem`
+- `CurveFloat`
+- `CurveLinearColor`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
 
@@ -408,13 +415,15 @@ $export
 | `NiagaraEmitter` | `/Niagara/DefaultAssets/Templates/Emitters/SimpleSpriteBurst` | `deep_structured` | 通过 |
 | `NiagaraParameterCollection` | `/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke` | `deep_structured` | 通过 |
 | `NiagaraSystem` | `/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad` | `deep_structured` | 通过 |
+| `CurveFloat` | `/Engine/Tutorial/ContentIntroCurve` | `deep_structured` | 通过 |
+| `CurveLinearColor` | `/Engine/EngineSky/C_Sky_Cloud_Color` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
 | LevelSequence | /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke | deep_structured | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 20 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 22 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -437,6 +446,8 @@ $export
 - `NiagaraEmitter`：`/defaults`、`/fixed_bounds`、`/scripts`、`/dependencies`、`/renderers`、`/event_handlers`、`/simulation_stages`
 - `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
+- `CurveFloat`：`/defaults`、`/keys`
+- `CurveLinearColor`：`/defaults`、`/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
 - `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
 
@@ -459,6 +470,8 @@ $export
 - `NiagaraEmitter`：`metadata`、`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
 - `NiagaraParameterCollection`：`metadata`、`defaults`、`parameters`、`default_instance`、`editor_state`
 - `NiagaraSystem`：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
+- `CurveFloat`：`metadata`、`defaults`、`keys`、`editor_state`
+- `CurveLinearColor`：`metadata`、`defaults`、`adjustments`、`curves`、`editor_state`
 - `AnimBlueprint`：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`
 - `ControlRigBlueprint`：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 
@@ -693,7 +706,7 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 20 类常见资源深度结构化导出
+- 22 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
@@ -702,6 +715,8 @@ $export
 - `TextureRenderTarget2D` 深度结构化导出
 - `NiagaraEmitter` 深度结构化导出
 - `NiagaraParameterCollection` 深度结构化导出
+- `CurveFloat` 深度结构化导出
+- `CurveLinearColor` 深度结构化导出
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
 
@@ -805,3 +820,70 @@ PowerShell：
 - `NiagaraParameterCollection` 已从无专用导出升级为 deep_structured
 - 即使在最小空集合上，也能稳定导出命名空间、参数容器和默认实例结构
 - 后续补充带参数的 NPC 测试资产后，可继续沿用同一链路验证默认值与覆盖参数写出
+
+### 5.18 list_assets + inspect_asset + export_asset_json：CurveFloat 深度结构化验证
+
+测试时间：
+- `2026-03-23 04:44:27 +08:00`
+
+测试资产：
+- `/Engine/Tutorial/ContentIntroCurve`
+
+测试方式：
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+- `list_assets` 使用 `class_paths = [/Script/Engine.CurveFloat]` 进行全局筛选
+
+关键结果：
+- `list_assets` 可正确列出 `/Script/Engine.CurveFloat` 资产，抽样包含 `/Engine/Tutorial/ContentIntroCurve`
+- `inspect_asset.asset_type = CurveFloat`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /keys]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`keys`、`editor_state`
+- `defaults` 下已包含事件曲线标记、key 数量、默认值存在性、时间范围、数值范围和前后外推模式
+- `keys` 下已稳定包含 `time`、`value`、`interp_mode`、`tangent_mode`、`tangent_weight_mode` 及切线权重字段
+
+实际抽样结果：
+- `key_count = 3`
+- `is_event_curve = false`
+- `pre_infinity_extrap = RCCE_Constant`
+- `post_infinity_extrap = RCCE_Constant`
+- 首个 key 样例：`time = -0.00180319`、`value = 0.593322`、`interp_mode = RCIM_Cubic`
+
+结论：
+- `CurveFloat` 已从无专用导出升级为 `deep_structured`
+- AI 现在可以直接读取单通道曲线的关键帧、插值方式、切线与外推模式，足以做曲线用途判断和后续修改规划
+
+### 5.19 list_assets + inspect_asset + export_asset_json：CurveLinearColor 深度结构化验证
+
+测试时间：
+- `2026-03-23 04:44:27 +08:00`
+
+测试资产：
+- `/Engine/EngineSky/C_Sky_Cloud_Color`
+
+测试方式：
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+- `list_assets` 使用 `class_paths = [/Script/Engine.CurveLinearColor]` 进行全局筛选
+
+关键结果：
+- `list_assets` 可正确列出 `/Script/Engine.CurveLinearColor` 资产
+- `inspect_asset.asset_type = CurveLinearColor`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /adjustments, /curves/r, /curves/g, /curves/b, /curves/a]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`adjustments`、`curves`、`editor_state`
+- `defaults` 下已包含总 key 数、RGBA 各通道 key 数、全局时间范围和 alpha key 标记
+- `adjustments` 下已包含 Hue、Saturation、Brightness、Vibrance、Alpha 调整参数
+- `curves` 下已稳定拆分为 `r/g/b/a` 四个 RichCurve 通道，每个通道都带完整 key 结构
+
+实际抽样结果：
+- `total_key_count = 20`
+- `has_alpha_keys = true`
+- `key_counts = { r = 6, g = 6, b = 6, a = 2 }`
+- `adjust_hue = 0`
+- `r` 通道首个 key：`time = -0.788811`、`value = 0.05395`、`interp_mode = RCIM_Cubic`
+
+结论：
+- `CurveLinearColor` 已从无专用导出升级为 `deep_structured`
+- AI 现在可以直接读取颜色曲线的 RGBA 四通道关键帧与颜色调整参数，能较准确理解它是如何随时间驱动颜色变化的
