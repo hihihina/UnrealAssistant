@@ -31,6 +31,7 @@
 #include "Curves/CurveFloat.h"
 #include "Curves/CurveLinearColor.h"
 #include "EdGraph/EdGraph.h"
+#include "Engine/DataAsset.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Font.h"
 #include "Engine/Level.h"
@@ -43,9 +44,15 @@
 #include "Engine/TextureCollection.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "EnhancedActionKeyMapping.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/WorldSettings.h"
+#include "InputAction.h"
+#include "InputActionValue.h"
+#include "InputMappingContext.h"
+#include "InputModifiers.h"
+#include "InputTriggers.h"
 #include "LevelSequence.h"
 #include "MaterialShaderType.h"
 #include "MaterialTypes.h"
@@ -99,6 +106,7 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "PhysicalMaterials/PhysicalMaterialMask.h"
 #include "PixelFormat.h"
+#include "PlayerMappableKeySettings.h"
 #include "Protocol/UnrealAssistantProtocolTypes.h"
 #include "RigVMModel/RigVMGraph.h"
 #include "RigVMModel/RigVMLink.h"
@@ -114,6 +122,7 @@
 #include "SubobjectData.h"
 #include "SubobjectDataHandle.h"
 #include "SubobjectDataSubsystem.h"
+#include "UObject/PrimaryAssetId.h"
 #include "UObject/SoftObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
@@ -134,6 +143,10 @@ namespace
 	constexpr const TCHAR* BehaviorTreeAssetClass = TEXT("/Script/AIModule.BehaviorTree");
 	constexpr const TCHAR* BlackboardDataAssetClass = TEXT("/Script/AIModule.BlackboardData");
 	constexpr const TCHAR* StateTreeAssetClass = TEXT("/Script/StateTreeModule.StateTree");
+	constexpr const TCHAR* InputActionAssetClass = TEXT("/Script/EnhancedInput.InputAction");
+	constexpr const TCHAR* InputMappingContextAssetClass = TEXT("/Script/EnhancedInput.InputMappingContext");
+	constexpr const TCHAR* DataAssetAssetClass = TEXT("/Script/Engine.DataAsset");
+	constexpr const TCHAR* PrimaryDataAssetAssetClass = TEXT("/Script/Engine.PrimaryDataAsset");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
 	constexpr const TCHAR* TextureRenderTarget2DAssetClass = TEXT("/Script/Engine.TextureRenderTarget2D");
 	constexpr const TCHAR* MaterialAssetClass = TEXT("/Script/Engine.Material");
@@ -817,6 +830,42 @@ namespace
 				TEXT("/global_tasks"),
 				TEXT("/bindings"),
 				TEXT("/states")
+			});
+		}
+
+		if (AssetClass == InputActionAssetClass)
+		{
+			return MakeSupport(TEXT("InputAction"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/player_mappable_settings"),
+				TEXT("/triggers"),
+				TEXT("/modifiers")
+			});
+		}
+
+		if (AssetClass == InputMappingContextAssetClass)
+		{
+			return MakeSupport(TEXT("InputMappingContext"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/input_mode_filter"),
+				TEXT("/mappings")
+			});
+		}
+
+		if (AssetClass == PrimaryDataAssetAssetClass)
+		{
+			return MakeSupport(TEXT("PrimaryDataAsset"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/primary_asset"),
+				TEXT("/properties")
+			});
+		}
+
+		if (AssetClass == DataAssetAssetClass)
+		{
+			return MakeSupport(TEXT("DataAsset"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/properties")
 			});
 		}
 
@@ -4549,6 +4598,634 @@ namespace
 		Writer->WriteArrayEnd();
 	}
 
+	struct FUnrealAssistantReflectedWriteContext
+	{
+		const UObject* RootAsset = nullptr;
+		TSet<const UObject*> ActiveObjects;
+		int32 MaxDepth = 4;
+	};
+
+	void WriteReflectedPropertyValue(
+		const FProperty* Property,
+		const void* ValuePtr,
+		int32 Depth,
+		FUnrealAssistantReflectedWriteContext& Context,
+		const TSharedRef<TJsonWriter<>>& Writer);
+
+	void WriteEditablePropertiesArray(
+		const UStruct* Struct,
+		const void* ContainerPtr,
+		bool bRequireEditable,
+		int32 Depth,
+		FUnrealAssistantReflectedWriteContext& Context,
+		const TSharedRef<TJsonWriter<>>& Writer);
+
+	FString ExportPropertyValueToString(const FProperty* Property, const void* ValuePtr)
+	{
+		FString ValueText;
+		if (Property != nullptr)
+		{
+			Property->ExportTextItem_Direct(ValueText, ValuePtr, nullptr, nullptr, PPF_None);
+		}
+		return ValueText;
+	}
+
+	bool ShouldExportReflectedProperty(const FProperty* Property, bool bRequireEditable)
+	{
+		if (Property == nullptr)
+		{
+			return false;
+		}
+
+		if (Property->HasAnyPropertyFlags(CPF_Deprecated | CPF_Transient | CPF_SkipSerialization))
+		{
+			return false;
+		}
+
+		if (CastField<FDelegateProperty>(Property) != nullptr || CastField<FMulticastDelegateProperty>(Property) != nullptr)
+		{
+			return false;
+		}
+
+		if (bRequireEditable && !Property->HasAnyPropertyFlags(CPF_Edit))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	FString DescribeReflectablePropertyType(const FProperty* Property)
+	{
+		if (Property == nullptr)
+		{
+			return TEXT("unknown");
+		}
+
+		if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+		{
+			return FString::Printf(TEXT("array<%s>"), *DescribeReflectablePropertyType(ArrayProperty->Inner));
+		}
+
+		if (const FSetProperty* SetProperty = CastField<FSetProperty>(Property))
+		{
+			return FString::Printf(TEXT("set<%s>"), *DescribeReflectablePropertyType(SetProperty->ElementProp));
+		}
+
+		if (const FMapProperty* MapProperty = CastField<FMapProperty>(Property))
+		{
+			return FString::Printf(
+				TEXT("map<%s,%s>"),
+				*DescribeReflectablePropertyType(MapProperty->KeyProp),
+				*DescribeReflectablePropertyType(MapProperty->ValueProp));
+		}
+
+		if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+		{
+			return FString::Printf(TEXT("struct:%s"), *GetPathNameSafe(StructProperty->Struct));
+		}
+
+		if (const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property))
+		{
+			return FString::Printf(TEXT("soft_object:%s"), *GetPathNameSafe(SoftObjectProperty->PropertyClass));
+		}
+
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			return FString::Printf(TEXT("object:%s"), *GetPathNameSafe(ObjectProperty->PropertyClass));
+		}
+
+		if (const FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
+		{
+			return FString::Printf(TEXT("enum:%s"), *GetPathNameSafe(EnumProperty->GetEnum()));
+		}
+
+		if (const FByteProperty* ByteProperty = CastField<FByteProperty>(Property); ByteProperty != nullptr && ByteProperty->Enum != nullptr)
+		{
+			return FString::Printf(TEXT("enum:%s"), *GetPathNameSafe(ByteProperty->Enum));
+		}
+
+		return Property->GetCPPType();
+	}
+
+	int32 CountEditableProperties(const UStruct* Struct, bool bRequireEditable)
+	{
+		int32 Count = 0;
+		for (TFieldIterator<FProperty> It(Struct, EFieldIteratorFlags::IncludeSuper); It; ++It)
+		{
+			if (ShouldExportReflectedProperty(*It, bRequireEditable))
+			{
+				++Count;
+			}
+		}
+		return Count;
+	}
+
+	void WriteGameplayTagQueryObject(const FGameplayTagQuery& Query, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		TArray<FGameplayTag> Tags;
+		Query.GetGameplayTagArray(Tags);
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("is_empty"), Query.IsEmpty());
+		Writer->WriteValue(TEXT("description"), Query.GetDescription());
+		Writer->WriteArrayStart(TEXT("tags"));
+		for (const FGameplayTag& Tag : Tags)
+		{
+			Writer->WriteValue(Tag.ToString());
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteInputKeyObject(const FKey& Key, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("name"), Key.GetFName().ToString());
+		Writer->WriteValue(TEXT("display_name"), Key.GetDisplayName().ToString());
+		Writer->WriteValue(TEXT("is_valid"), Key.IsValid());
+		Writer->WriteValue(TEXT("is_modifier_key"), Key.IsModifierKey());
+		Writer->WriteValue(TEXT("is_gamepad_key"), Key.IsGamepadKey());
+		Writer->WriteValue(TEXT("is_mouse_button"), Key.IsMouseButton());
+		Writer->WriteValue(TEXT("is_axis1d"), Key.IsAxis1D());
+		Writer->WriteValue(TEXT("is_axis2d"), Key.IsAxis2D());
+		Writer->WriteValue(TEXT("is_axis3d"), Key.IsAxis3D());
+		Writer->WriteObjectEnd();
+	}
+
+	void WritePrimaryAssetIdObject(const FPrimaryAssetId& PrimaryAssetId, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("is_valid"), PrimaryAssetId.IsValid());
+		Writer->WriteValue(TEXT("type"), PrimaryAssetId.PrimaryAssetType.ToString());
+		Writer->WriteValue(TEXT("name"), PrimaryAssetId.PrimaryAssetName.ToString());
+		Writer->WriteValue(TEXT("id"), PrimaryAssetId.ToString());
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteObjectReferenceSummary(const UObject* Object, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Object == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("reference"), GetStableAssetReference(Object));
+		Writer->WriteValue(TEXT("object_class"), Object->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_name"), Object->GetName());
+		Writer->WriteValue(TEXT("object_path"), Object->GetPathName());
+		Writer->WriteValue(TEXT("is_asset"), Object->IsAsset());
+		Writer->WriteObjectEnd();
+	}
+
+	bool ShouldInlineObjectValue(const UObject* ObjectValue, int32 Depth, const FUnrealAssistantReflectedWriteContext& Context)
+	{
+		return ObjectValue != nullptr
+			&& Context.RootAsset != nullptr
+			&& !ObjectValue->IsAsset()
+			&& ObjectValue->GetOutermost() == Context.RootAsset->GetOutermost()
+			&& ObjectValue->IsIn(Context.RootAsset)
+			&& Depth < Context.MaxDepth
+			&& !Context.ActiveObjects.Contains(ObjectValue);
+	}
+
+	void WriteInlineObjectValue(
+		const UObject* ObjectValue,
+		int32 Depth,
+		FUnrealAssistantReflectedWriteContext& Context,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (ObjectValue == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Context.ActiveObjects.Add(ObjectValue);
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("object_class"), ObjectValue->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_name"), ObjectValue->GetName());
+		Writer->WriteValue(TEXT("object_path"), ObjectValue->GetPathName());
+		Writer->WriteValue(TEXT("is_asset"), ObjectValue->IsAsset());
+		Writer->WriteValue(TEXT("property_count"), CountEditableProperties(ObjectValue->GetClass(), true));
+		Writer->WriteArrayStart(TEXT("properties"));
+		WriteEditablePropertiesArray(ObjectValue->GetClass(), ObjectValue, true, Depth + 1, Context, Writer);
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+
+		Context.ActiveObjects.Remove(ObjectValue);
+	}
+
+	void WriteNamedReflectedPropertyValue(
+		const UStruct* Struct,
+		const void* ContainerPtr,
+		const TCHAR* PropertyName,
+		int32 Depth,
+		FUnrealAssistantReflectedWriteContext& Context,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		const FProperty* Property = FindFProperty<FProperty>(Struct, PropertyName);
+		if (Property == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		const void* ValuePtr = Property->ContainerPtrToValuePtr<void>(ContainerPtr);
+		WriteReflectedPropertyValue(Property, ValuePtr, Depth, Context, Writer);
+	}
+
+	void WriteTriggerEventArray(int32 TriggerEventMask, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		static const ETriggerEvent OrderedEvents[] = {
+			ETriggerEvent::Triggered,
+			ETriggerEvent::Started,
+			ETriggerEvent::Ongoing,
+			ETriggerEvent::Canceled,
+			ETriggerEvent::Completed
+		};
+
+		const UEnum* TriggerEventEnum = StaticEnum<ETriggerEvent>();
+		Writer->WriteArrayStart();
+		for (const ETriggerEvent EventValue : OrderedEvents)
+		{
+			const int32 EventMask = static_cast<int32>(EventValue);
+			if ((TriggerEventMask & EventMask) != 0)
+			{
+				Writer->WriteValue(TriggerEventEnum != nullptr ? TriggerEventEnum->GetNameStringByValue(EventMask) : LexToString(EventMask));
+			}
+		}
+		Writer->WriteArrayEnd();
+	}
+
+	void WriteSupportedTriggerEventsObject(ETriggerEventsSupported SupportedEvents, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		const UEnum* SupportedEnum = StaticEnum<ETriggerEventsSupported>();
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("mode"), SupportedEnum != nullptr ? SupportedEnum->GetNameStringByValue(static_cast<int64>(SupportedEvents)) : LexToString(static_cast<int32>(SupportedEvents)));
+		Writer->WriteArrayStart(TEXT("events"));
+		for (const ETriggerEvent EventValue : {
+				ETriggerEvent::Triggered,
+				ETriggerEvent::Started,
+				ETriggerEvent::Ongoing,
+				ETriggerEvent::Canceled,
+				ETriggerEvent::Completed })
+		{
+			if (UInputTrigger::IsSupportedTriggerEvent(SupportedEvents, EventValue))
+			{
+				Writer->WriteValue(StaticEnum<ETriggerEvent>()->GetNameStringByValue(static_cast<int64>(EventValue)));
+			}
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteEditablePropertiesArray(
+		const UStruct* Struct,
+		const void* ContainerPtr,
+		bool bRequireEditable,
+		int32 Depth,
+		FUnrealAssistantReflectedWriteContext& Context,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		for (TFieldIterator<FProperty> It(Struct, EFieldIteratorFlags::IncludeSuper); It; ++It)
+		{
+			const FProperty* Property = *It;
+			if (!ShouldExportReflectedProperty(Property, bRequireEditable))
+			{
+				continue;
+			}
+
+			const void* ValuePtr = Property->ContainerPtrToValuePtr<void>(ContainerPtr);
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("name"), Property->GetName());
+			Writer->WriteValue(TEXT("display_name"), FName::NameToDisplayString(Property->GetName(), CastField<FBoolProperty>(Property) != nullptr));
+			Writer->WriteValue(TEXT("type"), DescribeReflectablePropertyType(Property));
+			Writer->WriteIdentifierPrefix(TEXT("value"));
+			WriteReflectedPropertyValue(Property, ValuePtr, Depth + 1, Context, Writer);
+			Writer->WriteObjectEnd();
+		}
+	}
+
+	void WriteReflectedPropertyValue(
+		const FProperty* Property,
+		const void* ValuePtr,
+		int32 Depth,
+		FUnrealAssistantReflectedWriteContext& Context,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Property == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			const UObject* ObjectValue = ObjectProperty->GetObjectPropertyValue(ValuePtr);
+			if (ObjectValue == nullptr)
+			{
+				Writer->WriteNull();
+				return;
+			}
+
+			if (ShouldInlineObjectValue(ObjectValue, Depth, Context))
+			{
+				WriteInlineObjectValue(ObjectValue, Depth, Context, Writer);
+				return;
+			}
+
+			WriteObjectReferenceSummary(ObjectValue, Writer);
+			return;
+		}
+
+		FString PrimitiveType;
+		FUnrealAssistantExportValue PrimitiveValue;
+		if (TryBuildExportValue(Property, ValuePtr, PrimitiveType, PrimitiveValue))
+		{
+			WriteExportValue(PrimitiveValue, Writer);
+			return;
+		}
+
+		if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+		{
+			if (Depth >= Context.MaxDepth)
+			{
+				Writer->WriteValue(ExportPropertyValueToString(Property, ValuePtr));
+				return;
+			}
+
+			FScriptArrayHelper ArrayHelper(ArrayProperty, ValuePtr);
+			Writer->WriteArrayStart();
+			for (int32 Index = 0; Index < ArrayHelper.Num(); ++Index)
+			{
+				WriteReflectedPropertyValue(ArrayProperty->Inner, ArrayHelper.GetRawPtr(Index), Depth + 1, Context, Writer);
+			}
+			Writer->WriteArrayEnd();
+			return;
+		}
+
+		if (const FSetProperty* SetProperty = CastField<FSetProperty>(Property))
+		{
+			if (Depth >= Context.MaxDepth)
+			{
+				Writer->WriteValue(ExportPropertyValueToString(Property, ValuePtr));
+				return;
+			}
+
+			FScriptSetHelper SetHelper(SetProperty, ValuePtr);
+			Writer->WriteArrayStart();
+			for (int32 Index = 0; Index < SetHelper.GetMaxIndex(); ++Index)
+			{
+				if (SetHelper.IsValidIndex(Index))
+				{
+					WriteReflectedPropertyValue(SetProperty->ElementProp, SetHelper.GetElementPtr(Index), Depth + 1, Context, Writer);
+				}
+			}
+			Writer->WriteArrayEnd();
+			return;
+		}
+
+		if (const FMapProperty* MapProperty = CastField<FMapProperty>(Property))
+		{
+			if (Depth >= Context.MaxDepth)
+			{
+				Writer->WriteValue(ExportPropertyValueToString(Property, ValuePtr));
+				return;
+			}
+
+			FScriptMapHelper MapHelper(MapProperty, ValuePtr);
+			Writer->WriteArrayStart();
+			for (int32 Index = 0; Index < MapHelper.GetMaxIndex(); ++Index)
+			{
+				if (!MapHelper.IsValidIndex(Index))
+				{
+					continue;
+				}
+
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("key"));
+				WriteReflectedPropertyValue(MapProperty->KeyProp, MapHelper.GetKeyPtr(Index), Depth + 1, Context, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("value"));
+				WriteReflectedPropertyValue(MapProperty->ValueProp, MapHelper.GetValuePtr(Index), Depth + 1, Context, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+			return;
+		}
+
+		if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+		{
+			if (StructProperty->Struct == TBaseStructure<FKey>::Get())
+			{
+				WriteInputKeyObject(*static_cast<const FKey*>(ValuePtr), Writer);
+				return;
+			}
+
+			if (StructProperty->Struct == TBaseStructure<FGameplayTag>::Get())
+			{
+				Writer->WriteValue(static_cast<const FGameplayTag*>(ValuePtr)->ToString());
+				return;
+			}
+
+			if (StructProperty->Struct == TBaseStructure<FGameplayTagContainer>::Get())
+			{
+				const FGameplayTagContainer& TagContainer = *static_cast<const FGameplayTagContainer*>(ValuePtr);
+				TArray<FGameplayTag> Tags;
+				TagContainer.GetGameplayTagArray(Tags);
+				Writer->WriteArrayStart();
+				for (const FGameplayTag& Tag : Tags)
+				{
+					Writer->WriteValue(Tag.ToString());
+				}
+				Writer->WriteArrayEnd();
+				return;
+			}
+
+			if (StructProperty->Struct == TBaseStructure<FGameplayTagQuery>::Get())
+			{
+				WriteGameplayTagQueryObject(*static_cast<const FGameplayTagQuery*>(ValuePtr), Writer);
+				return;
+			}
+
+			if (StructProperty->Struct == TBaseStructure<FPrimaryAssetId>::Get())
+			{
+				WritePrimaryAssetIdObject(*static_cast<const FPrimaryAssetId*>(ValuePtr), Writer);
+				return;
+			}
+
+			if (Depth >= Context.MaxDepth)
+			{
+				Writer->WriteValue(ExportPropertyValueToString(Property, ValuePtr));
+				return;
+			}
+
+			const int32 PropertyCount = CountEditableProperties(StructProperty->Struct, false);
+			if (PropertyCount == 0)
+			{
+				Writer->WriteValue(ExportPropertyValueToString(Property, ValuePtr));
+				return;
+			}
+
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("struct_type"), StructProperty->Struct->GetPathName());
+			Writer->WriteArrayStart(TEXT("properties"));
+			WriteEditablePropertiesArray(StructProperty->Struct, ValuePtr, false, Depth + 1, Context, Writer);
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+			return;
+		}
+
+		Writer->WriteValue(ExportPropertyValueToString(Property, ValuePtr));
+	}
+
+	void WritePlayerMappableKeySettingsObject(
+		const UPlayerMappableKeySettings* Settings,
+		const UObject* RootAsset,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Settings == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		FUnrealAssistantReflectedWriteContext Context;
+		Context.RootAsset = RootAsset;
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("object_class"), Settings->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_name"), Settings->GetName());
+		Writer->WriteValue(TEXT("mapping_name"), Settings->GetMappingName().ToString());
+		Writer->WriteValue(TEXT("display_name"), Settings->DisplayName.ToString());
+		Writer->WriteValue(TEXT("display_category"), Settings->DisplayCategory.ToString());
+		Writer->WriteValue(TEXT("property_count"), CountEditableProperties(Settings->GetClass(), true));
+		Writer->WriteIdentifierPrefix(TEXT("metadata"));
+		WriteObjectReferenceSummary(Settings->Metadata, Writer);
+		Writer->WriteArrayStart(TEXT("supported_key_profile_ids"));
+		for (const FString& SupportedProfileId : Settings->SupportedKeyProfileIds)
+		{
+			Writer->WriteValue(SupportedProfileId);
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteArrayStart(TEXT("properties"));
+		WriteEditablePropertiesArray(Settings->GetClass(), Settings, true, 0, Context, Writer);
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteInputTriggerObject(
+		const UInputTrigger* Trigger,
+		int32 TriggerIndex,
+		const UObject* RootAsset,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Trigger == nullptr)
+		{
+			return;
+		}
+
+		FUnrealAssistantReflectedWriteContext Context;
+		Context.RootAsset = RootAsset;
+
+		const UEnum* TriggerTypeEnum = StaticEnum<ETriggerType>();
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), TriggerIndex);
+		Writer->WriteValue(TEXT("object_class"), Trigger->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_name"), Trigger->GetName());
+		Writer->WriteValue(TEXT("display_name"), FName::NameToDisplayString(Trigger->GetClass()->GetName(), false));
+		Writer->WriteValue(TEXT("trigger_type"), TriggerTypeEnum != nullptr ? TriggerTypeEnum->GetNameStringByValue(static_cast<int64>(Trigger->GetTriggerType())) : LexToString(static_cast<int32>(Trigger->GetTriggerType())));
+		Writer->WriteValue(TEXT("property_count"), CountEditableProperties(Trigger->GetClass(), true));
+		Writer->WriteIdentifierPrefix(TEXT("supported_trigger_events"));
+		WriteSupportedTriggerEventsObject(Trigger->GetSupportedTriggerEvents(), Writer);
+		Writer->WriteArrayStart(TEXT("properties"));
+		WriteEditablePropertiesArray(Trigger->GetClass(), Trigger, true, 0, Context, Writer);
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteInputModifierObject(
+		const UInputModifier* Modifier,
+		int32 ModifierIndex,
+		const UObject* RootAsset,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Modifier == nullptr)
+		{
+			return;
+		}
+
+		FUnrealAssistantReflectedWriteContext Context;
+		Context.RootAsset = RootAsset;
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), ModifierIndex);
+		Writer->WriteValue(TEXT("object_class"), Modifier->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_name"), Modifier->GetName());
+		Writer->WriteValue(TEXT("display_name"), FName::NameToDisplayString(Modifier->GetClass()->GetName(), false));
+		Writer->WriteValue(TEXT("property_count"), CountEditableProperties(Modifier->GetClass(), true));
+		Writer->WriteArrayStart(TEXT("properties"));
+		WriteEditablePropertiesArray(Modifier->GetClass(), Modifier, true, 0, Context, Writer);
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteInputMappingObject(
+		const FEnhancedActionKeyMapping& Mapping,
+		int32 MappingIndex,
+		const UObject* RootAsset,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		FUnrealAssistantReflectedWriteContext Context;
+		Context.RootAsset = RootAsset;
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), MappingIndex);
+		Writer->WriteIdentifierPrefix(TEXT("action"));
+		WriteObjectReferenceSummary(Mapping.Action, Writer);
+		Writer->WriteValue(TEXT("action_name"), Mapping.Action != nullptr ? Mapping.Action->GetName() : FString());
+		Writer->WriteValue(TEXT("action_value_type"), Mapping.Action != nullptr ? StaticEnum<EInputActionValueType>()->GetNameStringByValue(static_cast<int64>(Mapping.Action->ValueType)) : FString());
+		Writer->WriteIdentifierPrefix(TEXT("key"));
+		WriteInputKeyObject(Mapping.Key, Writer);
+		Writer->WriteValue(TEXT("is_player_mappable"), Mapping.IsPlayerMappable());
+		Writer->WriteValue(TEXT("mapping_name"), Mapping.GetMappingName().ToString());
+		Writer->WriteValue(TEXT("display_name"), Mapping.GetDisplayName().ToString());
+		Writer->WriteValue(TEXT("display_category"), Mapping.GetDisplayCategory().ToString());
+		Writer->WriteValue(TEXT("should_be_ignored"), Mapping.bShouldBeIgnored != 0);
+		Writer->WriteValue(TEXT("has_always_tick_trigger"), Mapping.bHasAlwaysTickTrigger != 0);
+		Writer->WriteIdentifierPrefix(TEXT("setting_behavior"));
+		WriteNamedReflectedPropertyValue(FEnhancedActionKeyMapping::StaticStruct(), &Mapping, TEXT("SettingBehavior"), 0, Context, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("player_mappable_settings"));
+		WritePlayerMappableKeySettingsObject(Mapping.GetPlayerMappableKeySettings(), RootAsset, Writer);
+		Writer->WriteArrayStart(TEXT("triggers"));
+		for (int32 TriggerIndex = 0; TriggerIndex < Mapping.Triggers.Num(); ++TriggerIndex)
+		{
+			WriteInputTriggerObject(Mapping.Triggers[TriggerIndex], TriggerIndex, RootAsset, Writer);
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteArrayStart(TEXT("modifiers"));
+		for (int32 ModifierIndex = 0; ModifierIndex < Mapping.Modifiers.Num(); ++ModifierIndex)
+		{
+			WriteInputModifierObject(Mapping.Modifiers[ModifierIndex], ModifierIndex, RootAsset, Writer);
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteClassHierarchyArray(const UClass* AssetClass, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteArrayStart();
+		for (const UClass* CurrentClass = AssetClass; CurrentClass != nullptr; CurrentClass = CurrentClass->GetSuperClass())
+		{
+			Writer->WriteValue(CurrentClass->GetPathName());
+		}
+		Writer->WriteArrayEnd();
+	}
+
 	void CollectStaticMeshMaterialSlots(const UStaticMesh* StaticMesh, TArray<FUnrealAssistantMeshMaterialSlotExport>& OutSlots)
 	{
 		if (StaticMesh == nullptr)
@@ -6215,6 +6892,266 @@ namespace
 			Writer->WriteValue(TEXT("is_dirty"), StateTree->GetOutermost()->IsDirty());
 			Writer->WriteValue(TEXT("has_editor_data"), EditorData != nullptr);
 			Writer->WriteValue(TEXT("editor_data_class"), EditorData != nullptr ? EditorData->GetClass()->GetPathName() : FString());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportInputAction(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UInputAction* InputAction = Cast<UInputAction>(Asset);
+		if (InputAction == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as an InputAction.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/EnhancedInput.InputAction and that the EnhancedInput plugin is enabled in the editor.");
+			return false;
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("object_class"), InputAction->GetClass()->GetPathName());
+			Writer->WriteValue(TEXT("object_path"), InputAction->GetPathName());
+			Writer->WriteValue(TEXT("action_description"), InputAction->ActionDescription.ToString());
+			Writer->WriteValue(TEXT("value_type"), StaticEnum<EInputActionValueType>()->GetNameStringByValue(static_cast<int64>(InputAction->ValueType)));
+			Writer->WriteValue(TEXT("accumulation_behavior"), StaticEnum<EInputActionAccumulationBehavior>()->GetNameStringByValue(static_cast<int64>(InputAction->AccumulationBehavior)));
+			Writer->WriteValue(TEXT("trigger_when_paused"), InputAction->bTriggerWhenPaused);
+			Writer->WriteValue(TEXT("consume_input"), InputAction->bConsumeInput);
+			Writer->WriteValue(TEXT("consumes_action_and_axis_mappings"), InputAction->bConsumesActionAndAxisMappings);
+			Writer->WriteValue(TEXT("reserve_all_mappings"), InputAction->bReserveAllMappings);
+			Writer->WriteValue(TEXT("trigger_count"), InputAction->Triggers.Num());
+			Writer->WriteValue(TEXT("modifier_count"), InputAction->Modifiers.Num());
+			Writer->WriteValue(TEXT("has_player_mappable_settings"), InputAction->GetPlayerMappableKeySettings() != nullptr);
+#if WITH_EDITOR
+			Writer->WriteIdentifierPrefix(TEXT("supported_trigger_events"));
+			WriteSupportedTriggerEventsObject(InputAction->GetSupportedTriggerEvents(), Writer);
+#endif
+			Writer->WriteIdentifierPrefix(TEXT("trigger_events_that_consume_legacy_keys"));
+			WriteTriggerEventArray(InputAction->TriggerEventsThatConsumeLegacyKeys, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteIdentifierPrefix(TEXT("player_mappable_settings"));
+			WritePlayerMappableKeySettingsObject(InputAction->GetPlayerMappableKeySettings(), InputAction, Writer);
+
+			Writer->WriteArrayStart(TEXT("triggers"));
+			for (int32 TriggerIndex = 0; TriggerIndex < InputAction->Triggers.Num(); ++TriggerIndex)
+			{
+				WriteInputTriggerObject(InputAction->Triggers[TriggerIndex], TriggerIndex, InputAction, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("modifiers"));
+			for (int32 ModifierIndex = 0; ModifierIndex < InputAction->Modifiers.Num(); ++ModifierIndex)
+			{
+				WriteInputModifierObject(InputAction->Modifiers[ModifierIndex], ModifierIndex, InputAction, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			int32 TriggerPropertyCount = 0;
+			for (const TObjectPtr<UInputTrigger>& Trigger : InputAction->Triggers)
+			{
+				if (Trigger != nullptr)
+				{
+					TriggerPropertyCount += CountEditableProperties(Trigger->GetClass(), true);
+				}
+			}
+
+			int32 ModifierPropertyCount = 0;
+			for (const TObjectPtr<UInputModifier>& Modifier : InputAction->Modifiers)
+			{
+				if (Modifier != nullptr)
+				{
+					ModifierPropertyCount += CountEditableProperties(Modifier->GetClass(), true);
+				}
+			}
+
+			Writer->WriteObjectStart(TEXT("runtime_summary"));
+			Writer->WriteValue(TEXT("trigger_count"), InputAction->Triggers.Num());
+			Writer->WriteValue(TEXT("modifier_count"), InputAction->Modifiers.Num());
+			Writer->WriteValue(TEXT("trigger_property_count"), TriggerPropertyCount);
+			Writer->WriteValue(TEXT("modifier_property_count"), ModifierPropertyCount);
+			Writer->WriteValue(TEXT("has_player_mappable_settings"), InputAction->GetPlayerMappableKeySettings() != nullptr);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), InputAction->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportInputMappingContext(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UInputMappingContext* InputMappingContext = Cast<UInputMappingContext>(Asset);
+		if (InputMappingContext == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as an InputMappingContext.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/EnhancedInput.InputMappingContext and that the EnhancedInput plugin is enabled in the editor.");
+			return false;
+		}
+
+		const TArray<FEnhancedActionKeyMapping>& Mappings = InputMappingContext->GetMappings();
+		TSet<FString> UniqueActionPaths;
+		int32 TotalTriggerCount = 0;
+		int32 TotalModifierCount = 0;
+		int32 PlayerMappableCount = 0;
+		for (const FEnhancedActionKeyMapping& Mapping : Mappings)
+		{
+			if (Mapping.Action != nullptr)
+			{
+				UniqueActionPaths.Add(GetStableAssetReference(Mapping.Action));
+			}
+			TotalTriggerCount += Mapping.Triggers.Num();
+			TotalModifierCount += Mapping.Modifiers.Num();
+			PlayerMappableCount += Mapping.IsPlayerMappable() ? 1 : 0;
+		}
+
+		FUnrealAssistantReflectedWriteContext Context;
+		Context.RootAsset = InputMappingContext;
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("object_class"), InputMappingContext->GetClass()->GetPathName());
+			Writer->WriteValue(TEXT("object_path"), InputMappingContext->GetPathName());
+			Writer->WriteValue(TEXT("context_description"), InputMappingContext->ContextDescription.ToString());
+			Writer->WriteValue(TEXT("mapping_count"), Mappings.Num());
+			Writer->WriteValue(TEXT("unique_action_count"), UniqueActionPaths.Num());
+			Writer->WriteValue(TEXT("registration_tracking_mode"), StaticEnum<EMappingContextRegistrationTrackingMode>()->GetNameStringByValue(static_cast<int64>(InputMappingContext->GetRegistrationTrackingMode())));
+			Writer->WriteValue(TEXT("should_filter_by_input_mode"), InputMappingContext->ShouldFilterMappingByInputMode());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("input_mode_filter"));
+			Writer->WriteIdentifierPrefix(TEXT("options"));
+			WriteNamedReflectedPropertyValue(UInputMappingContext::StaticClass(), InputMappingContext, TEXT("InputModeFilterOptions"), 0, Context, Writer);
+			Writer->WriteValue(TEXT("should_filter_by_input_mode"), InputMappingContext->ShouldFilterMappingByInputMode());
+			Writer->WriteIdentifierPrefix(TEXT("query_override"));
+			WriteNamedReflectedPropertyValue(UInputMappingContext::StaticClass(), InputMappingContext, TEXT("InputModeQueryOverride"), 0, Context, Writer);
+			Writer->WriteIdentifierPrefix(TEXT("resolved_query"));
+			WriteGameplayTagQueryObject(InputMappingContext->GetInputModeQuery(), Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("mappings"));
+			for (int32 MappingIndex = 0; MappingIndex < Mappings.Num(); ++MappingIndex)
+			{
+				WriteInputMappingObject(Mappings[MappingIndex], MappingIndex, InputMappingContext, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("runtime_summary"));
+			Writer->WriteValue(TEXT("mapping_count"), Mappings.Num());
+			Writer->WriteValue(TEXT("unique_action_count"), UniqueActionPaths.Num());
+			Writer->WriteValue(TEXT("player_mappable_count"), PlayerMappableCount);
+			Writer->WriteValue(TEXT("trigger_count"), TotalTriggerCount);
+			Writer->WriteValue(TEXT("modifier_count"), TotalModifierCount);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), InputMappingContext->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportDataAsset(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UDataAsset* DataAsset = Cast<UDataAsset>(Asset);
+		if (DataAsset == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a DataAsset.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset inherits from /Script/Engine.DataAsset and that its class can load inside the editor.");
+			return false;
+		}
+
+		UPrimaryDataAsset* PrimaryDataAsset = Cast<UPrimaryDataAsset>(DataAsset);
+		FUnrealAssistantReflectedWriteContext Context;
+		Context.RootAsset = DataAsset;
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("object_class"), DataAsset->GetClass()->GetPathName());
+			Writer->WriteValue(TEXT("object_path"), DataAsset->GetPathName());
+			Writer->WriteValue(TEXT("class_name"), DataAsset->GetClass()->GetName());
+			Writer->WriteValue(TEXT("editable_property_count"), CountEditableProperties(DataAsset->GetClass(), true));
+			Writer->WriteValue(TEXT("is_primary_data_asset"), PrimaryDataAsset != nullptr);
+			Writer->WriteValue(TEXT("is_blueprint_generated_class"), DataAsset->GetClass()->ClassGeneratedBy != nullptr);
+			Writer->WriteIdentifierPrefix(TEXT("class_hierarchy"));
+			WriteClassHierarchyArray(DataAsset->GetClass(), Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("primary_asset"));
+			Writer->WriteValue(TEXT("has_primary_asset_id"), PrimaryDataAsset != nullptr);
+			Writer->WriteIdentifierPrefix(TEXT("id"));
+			if (PrimaryDataAsset != nullptr)
+			{
+				WritePrimaryAssetIdObject(PrimaryDataAsset->GetPrimaryAssetId(), Writer);
+			}
+			else
+			{
+				Writer->WriteNull();
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("properties"));
+			WriteEditablePropertiesArray(DataAsset->GetClass(), DataAsset, true, 0, Context, Writer);
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), DataAsset->GetOutermost()->IsDirty());
+			Writer->WriteValue(TEXT("package_name"), DataAsset->GetOutermost()->GetName());
+			Writer->WriteValue(TEXT("class_generated_by"), GetPathNameSafe(DataAsset->GetClass()->ClassGeneratedBy));
 			Writer->WriteObjectEnd();
 		}
 
@@ -9171,7 +10108,33 @@ FUnrealAssistantAssetSupport FUnrealAssistantAssetExporter::DescribeSupport(cons
 		return {};
 	}
 
-	return DescribeSupportFromAssetClass(AssetData.AssetClassPath.ToString());
+	const FUnrealAssistantAssetSupport DirectSupport = DescribeSupportFromAssetClass(AssetData.AssetClassPath.ToString());
+	if (DirectSupport.bCanExport && DirectSupport.ExportProfile != TEXT("generic"))
+	{
+		return DirectSupport;
+	}
+
+	if (AssetData.IsInstanceOf(UInputAction::StaticClass(), EResolveClass::Yes))
+	{
+		return DescribeSupportFromAssetClass(InputActionAssetClass);
+	}
+
+	if (AssetData.IsInstanceOf(UInputMappingContext::StaticClass(), EResolveClass::Yes))
+	{
+		return DescribeSupportFromAssetClass(InputMappingContextAssetClass);
+	}
+
+	if (AssetData.IsInstanceOf(UPrimaryDataAsset::StaticClass(), EResolveClass::Yes))
+	{
+		return DescribeSupportFromAssetClass(PrimaryDataAssetAssetClass);
+	}
+
+	if (AssetData.IsInstanceOf(UDataAsset::StaticClass(), EResolveClass::Yes))
+	{
+		return DescribeSupportFromAssetClass(DataAssetAssetClass);
+	}
+
+	return DirectSupport;
 }
 
 bool FUnrealAssistantAssetExporter::Export(
@@ -9191,7 +10154,7 @@ bool FUnrealAssistantAssetExporter::Export(
 	}
 
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	const FUnrealAssistantAssetSupport Support = DescribeSupportFromAssetClass(AssetClass);
+	const FUnrealAssistantAssetSupport Support = DescribeSupport(AssetData);
 	if (!Support.bCanExport)
 	{
 		OutError.Code = TEXT("UNSUPPORTED_ASSET");
@@ -9299,6 +10262,26 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == StateTreeAssetClass)
 	{
 		return ExportStateTree(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (Asset != nullptr && Asset->IsA(UInputAction::StaticClass()))
+	{
+		return ExportInputAction(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (Asset != nullptr && Asset->IsA(UInputMappingContext::StaticClass()))
+	{
+		return ExportInputMappingContext(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (Asset != nullptr && Asset->IsA(UPrimaryDataAsset::StaticClass()))
+	{
+		return ExportDataAsset(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (Asset != nullptr && Asset->IsA(UDataAsset::StaticClass()))
+	{
+		return ExportDataAsset(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == LevelSequenceAssetClass)

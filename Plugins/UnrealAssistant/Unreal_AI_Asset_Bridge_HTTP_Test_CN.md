@@ -18,11 +18,12 @@
 - 最新增补测试：2026-03-23 04:04:17 +08:00 
 - 最新增补测试：`2026-03-23 04:33:44 +08:00`
 - 最新增补测试：`2026-03-23 04:44:27 +08:00`
+- 最新增补测试：`2026-03-23 05:55:22 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`18848`
+- 编辑器 PID：`37340`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -43,7 +44,7 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 25 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 27 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
@@ -57,6 +58,8 @@
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
 - BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
 - StateTree 已升级为 deep_structured，并完成后台模式真实联调
+- InputAction 已升级为 deep_structured，并完成项目内真实资产联调
+- InputMappingContext 已升级为 deep_structured，并完成项目内真实资产联调
 
 ## 4. 测试用例汇总
 
@@ -83,6 +86,8 @@
 | TC-020 | list_assets + inspect_asset + export_asset_json | 验证 BehaviorTree 深度结构化导出 | 通过 |
 | TC-021 | list_assets + inspect_asset + export_asset_json | 验证 BlackboardData 深度结构化导出 | 通过 |
 | TC-022 | list_assets + inspect_asset + export_asset_json | 验证 StateTree 深度结构化导出 | 通过 |
+| TC-023 | list_assets + inspect_asset + export_asset_json | 验证 InputAction 深度结构化导出 | 通过 |
+| TC-024 | list_assets + inspect_asset + export_asset_json | 验证 InputMappingContext 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -400,6 +405,8 @@ $export
 - `BehaviorTree`
 - `BlackboardData`
 - `StateTree`
+- `InputAction`
+- `InputMappingContext`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
 
@@ -429,13 +436,15 @@ $export
 | `BehaviorTree` | `/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmoke` | `deep_structured` | 通过 |
 | `BlackboardData` | `/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke` | `deep_structured` | 通过 |
 | `StateTree` | `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy` | `deep_structured` | 通过 |
+| `InputAction` | `/Game/Variant_Combat/Input/Actions/IA_ChargedAttack` | `deep_structured` | 通过 |
+| `InputMappingContext` | `/Game/Variant_Combat/Input/IMC_Combat` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
 | LevelSequence | /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke | deep_structured | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 25 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 27 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -463,6 +472,8 @@ $export
 - `BehaviorTree`：`/defaults`、`/blackboard`、`/root_decorators`、`/root_decorator_logic`、`/tree`
 - `BlackboardData`：`/parent`、`/keys`
 - `StateTree`：`/defaults`、`/schema`、`/parameters`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`
+- `InputAction`：`/defaults`、`/player_mappable_settings`、`/triggers`、`/modifiers`
+- `InputMappingContext`：`/defaults`、`/input_mode_filter`、`/mappings`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
 - `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
 
@@ -490,6 +501,8 @@ $export
 - `BehaviorTree`：`metadata`、`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`
 - `BlackboardData`：`metadata`、`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`
 - `StateTree`：`metadata`、`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
+- `InputAction`：`metadata`、`defaults`、`player_mappable_settings`、`triggers`、`modifiers`、`runtime_summary`、`editor_state`
+- `InputMappingContext`：`metadata`、`defaults`、`input_mode_filter`、`mappings`、`runtime_summary`、`editor_state`
 - `AnimBlueprint`：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`
 - `ControlRigBlueprint`：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 
@@ -724,7 +737,7 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 25 类常见资源深度结构化导出
+- 27 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
@@ -1000,3 +1013,69 @@ PowerShell：
 - `StateTree` 已从 `generic` 兜底升级为 `deep_structured`
 - AI 现在可以直接读取 StateTree 的根参数、上下文数据、全局任务、编辑期绑定、递归状态层级、每个状态的条件/任务/转移，以及编译后的运行时摘要
 - 对于项目中的实际 AI 状态树，JSON 已足以支撑“理解行为结构并规划修改方案”的读能力闭环
+
+### 5.23 list_assets + inspect_asset + export_asset_json：InputAction 深度结构化验证
+
+测试时间：
+- `2026-03-23 05:55:22 +08:00`
+
+测试资产：
+- `/Game/Variant_Combat/Input/Actions/IA_ChargedAttack`
+- 补充抽样：`/Game/Variant_SideScrolling/Input/Actions/IA_Drop`
+
+测试方式：
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+- `list_assets` 使用 `class_paths = [/Script/EnhancedInput.InputAction]` 对 `/Game` 做全局筛选
+
+关键结果：
+- `list_assets` 可正确列出 10 个项目内 `InputAction` 资产
+- `inspect_asset.asset_type = InputAction`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /player_mappable_settings, /triggers, /modifiers]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`player_mappable_settings`、`triggers`、`modifiers`、`runtime_summary`、`editor_state`
+- `IA_ChargedAttack.defaults.value_type = Boolean`
+- `IA_ChargedAttack.defaults.trigger_count = 2`
+- `IA_ChargedAttack.triggers[0].object_class = /Script/EnhancedInput.InputTriggerPressed`
+- `IA_ChargedAttack.triggers[1].object_class = /Script/EnhancedInput.InputTriggerReleased`
+- `IA_Drop.defaults.value_type = Axis1D`
+- `IA_Drop.defaults.modifier_count = 1`
+
+结论：
+- `InputAction` 已从 `generic` 兜底升级为 `deep_structured`
+- AI 现在可以直接读取输入动作的值类型、输入消费策略、玩家可映射设置、触发器链、修饰器链和运行时摘要
+- 对布尔动作、轴向动作和带修饰器/触发器的输入动作，JSON 已足以支撑“理解输入语义并规划修改方案”的读能力闭环
+
+### 5.24 list_assets + inspect_asset + export_asset_json：InputMappingContext 深度结构化验证
+
+测试时间：
+- `2026-03-23 05:55:22 +08:00`
+
+测试资产：
+- `/Game/Variant_Combat/Input/IMC_Combat`
+- 补充抽样：`/Game/Variant_SideScrolling/Input/IMC_SideScroller`
+
+测试方式：
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+- `list_assets` 使用 `class_paths = [/Script/EnhancedInput.InputMappingContext]` 对 `/Game` 做全局筛选
+
+关键结果：
+- `list_assets` 可正确列出 5 个项目内 `InputMappingContext` 资产
+- `inspect_asset.asset_type = InputMappingContext`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /input_mode_filter, /mappings]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`input_mode_filter`、`mappings`、`runtime_summary`、`editor_state`
+- `IMC_Combat.defaults.mapping_count = 16`
+- `IMC_Combat.defaults.unique_action_count = 5`
+- `IMC_Combat.defaults.registration_tracking_mode = Untracked`
+- `IMC_Combat.mappings[0].action.reference = /Game/Input/Actions/IA_Move`
+- `IMC_Combat.mappings[0].key.name = W`
+- `IMC_Combat.mappings[0].modifiers.Count = 1`
+- `IMC_SideScroller.defaults.mapping_count = 9`
+- `IMC_SideScroller.defaults.unique_action_count = 4`
+
+结论：
+- `InputMappingContext` 已从 `generic` 兜底升级为 `deep_structured`
+- AI 现在可以直接读取输入映射上下文的输入模式过滤设置、注册跟踪策略、完整按键映射表、每条映射关联的 Action/Key/Trigger/Modifier/玩家映射设置
+- 对实际项目内的输入映射上下文，JSON 已足以支撑“理解控制方案布局并规划映射调整方案”的读能力闭环

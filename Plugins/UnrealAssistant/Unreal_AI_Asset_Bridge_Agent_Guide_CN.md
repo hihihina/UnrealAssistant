@@ -277,6 +277,8 @@
 - `BehaviorTree`
 - `BlackboardData`
 - `StateTree`
+- `InputAction`
+- `InputMappingContext`
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
@@ -345,6 +347,8 @@
 - `BehaviorTree`：`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`
 - `BlackboardData`：`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`
 - `StateTree`：`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
+- `InputAction`：`defaults`、`player_mappable_settings`、`triggers`、`modifiers`、`runtime_summary`、`editor_state`
+- `InputMappingContext`：`defaults`、`input_mode_filter`、`mappings`、`runtime_summary`、`editor_state`
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
@@ -371,11 +375,10 @@
 
 常见示例：
 
-- `InputAction`
-- `InputMappingContext`
 - `EnvQuery`
 - `DataAsset`
-- `EnvQuery`
+- `PrimaryAssetLabel`
+- `SoundCue`
 
 特点：
 
@@ -409,6 +412,8 @@
 - BehaviorTree：`/Script/AIModule.BehaviorTree`
 - BlackboardData：`/Script/AIModule.BlackboardData`
 - StateTree：`/Script/StateTreeModule.StateTree`
+- InputAction：`/Script/EnhancedInput.InputAction`
+- InputMappingContext：`/Script/EnhancedInput.InputMappingContext`
 - NiagaraEmitter：`/Script/Niagara.NiagaraEmitter`
 - NiagaraParameterCollection：`/Script/Niagara.NiagaraParameterCollection`
 - NiagaraSystem：`/Script/Niagara.NiagaraSystem`
