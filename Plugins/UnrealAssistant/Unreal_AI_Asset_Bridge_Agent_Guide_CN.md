@@ -259,6 +259,7 @@
 - `Blueprint`
 - `AnimMontage`
 - `Texture2D`
+- `Material`
 - `MaterialInstance`
 - `StaticMesh`
 - `SkeletalMesh`
@@ -296,6 +297,7 @@
 #### 其他深度结构化类型当前可读取
 
 - `Texture2D`：`defaults`、`compression`、`sampling`
+- `Material`：`defaults`、`usage`、`dependencies`、`parameters`、`graph`、`editor_state`
 - `MaterialInstance`：`parent`、`defaults`、`base_property_overrides`、`parameter_overrides`
 - `StaticMesh`：`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`
 - `SkeletalMesh`：`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`morph_targets`
@@ -309,19 +311,13 @@
 
 ### 8.2 摘要结构化导出 `summary_structured`
 
-适用类型：
-
-- `Material`
+当前版本暂无专用类型。
 
 特点：
 
-- 返回该类型常用的稳定摘要字段
+- 这是保留给未来中间档导出的协议档位
 - 适合智能体理解资源用途、引用关系、关键配置
 - 当前仍应视为只读导出，不应推导为可写接口
-
-各类型当前大致内容：
-
-- `Material`：BlendMode、Domain、双面、材质属性模式、引用纹理
 
 ### 8.3 通用兜底导出 `generic`
 

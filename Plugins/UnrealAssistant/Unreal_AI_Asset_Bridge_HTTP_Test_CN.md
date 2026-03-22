@@ -13,12 +13,12 @@
 
 ## 2. 测试环境
 
-- 测试时间：`2026-03-23 01:32:06 +08:00`
+- 测试时间：`2026-03-23 02:11:01 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`33216`
+- 编辑器 PID：`36692`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 
@@ -38,9 +38,10 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 11 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 12 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
+- `Material` 已从 `summary_structured` 升级为 `deep_structured`
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 
 ## 4. 测试用例汇总
@@ -55,6 +56,7 @@
 | TC-006 | `export_asset_json` | 导出 Blueprint 为 `bridge_full` JSON | 通过 |
 | TC-007 | `export_asset_json` | 导出 AnimMontage 为 `bridge_full` JSON | 通过 |
 | TC-008 | `inspect_asset + export_asset_json` | 常见资源类型深度结构化扩展烟测 | 通过 |
+| TC-009 | `inspect_asset + export_asset_json` | 验证 Material 深度结构化导出升级 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -348,10 +350,12 @@ $export
 
 测试时间：
 
-- `2026-03-23 01:32 +08:00`
+- `2026-03-23 01:32 +08:00` 初始扩展烟测
+- `2026-03-23 02:11 +08:00` 增补 `Material` 深度结构化验证
 
 本轮新增烟测覆盖：
 
+- `Material`
 - `Texture2D`
 - `MaterialInstance`
 - `StaticMesh`
@@ -368,6 +372,7 @@ $export
 
 | 资产类型 | 示例资产 | `export_profile` | 导出结果 |
 |---|---|---|---|
+| `Material` | `/Game/LevelPrototyping/Materials/M_PrototypeGrid` | `deep_structured` | 通过 |
 | `Texture2D` | `/Game/Characters/Mannequins/Textures/Manny/T_Manny_01_BN` | `deep_structured` | 通过 |
 | `MaterialInstance` | `/Game/Characters/Mannequins/Materials/Manny/MI_Manny_01_New` | `deep_structured` | 通过 |
 | `StaticMesh` | `/Game/LevelPrototyping/Interactable/Door/Assets/Meshes/SM_Door` | `deep_structured` | 通过 |
@@ -383,12 +388,13 @@ $export
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 11 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 12 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
 本轮验证到的 `supported_patch_roots`：
 
+- `Material`：`/defaults`、`/usage`、`/parameters`、`/graph/root_inputs`
 - `Texture2D`：`/defaults`、`/compression`、`/sampling`
 - `MaterialInstance`：`/parent`、`/defaults`、`/base_property_overrides`、`/parameter_overrides`
 - `StaticMesh`：`/defaults`、`/material_slots`、`/sockets`
@@ -403,6 +409,7 @@ $export
 
 本轮验证到的代表性顶层字段：
 
+- `Material`：`metadata`、`defaults`、`usage`、`dependencies`、`parameters`、`graph`、`editor_state`
 - `Texture2D`：`metadata`、`defaults`、`compression`、`sampling`
 - `MaterialInstance`：`metadata`、`parent`、`defaults`、`base_property_overrides`、`parameter_overrides`
 - `StaticMesh`：`metadata`、`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`
@@ -414,6 +421,36 @@ $export
 - `PhysicsAsset`：`metadata`、`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
 - `NiagaraSystem`：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
+
+### 5.9 `inspect_asset + export_asset_json`：Material 深度结构化升级验证
+
+测试时间：
+
+- `2026-03-23 02:11 +08:00`
+
+测试资产：
+
+- `/Game/LevelPrototyping/Materials/M_PrototypeGrid`
+
+关键结论：
+
+- `inspect_asset.asset_type = Material`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /usage, /parameters, /graph/root_inputs]`
+- `export_asset_json` 返回的顶层字段包含 `defaults`、`usage`、`dependencies`、`parameters`、`graph`、`editor_state`
+- `parameters` 下已包含 `scalar`、`vector`、`texture`、`static_switch` 等稳定分区
+- `graph` 下已包含 `root_inputs`、`expressions`、`comments`
+
+实际抽样结果：
+
+- `expression_count = 46`
+- `comment_count = 5`
+- `dependent_function_count = 5`
+- 抽样表达式节点可返回 `id`、`class`、`caption`、`parameter.default_value`、`inputs`、`outputs`
+
+结论：
+
+- `Material` 已不再只是摘要可读，而是能让 AI 看到材质参数、根输入连线、表达式节点和函数依赖
 
 ## 6. 测试观察
 
@@ -455,7 +492,8 @@ $export
 3. `inspect_asset` 是否仍能正确区分支持类型与 patch 根路径
 4. `export_asset_json` 是否仍能导出可再次解析的合法 JSON
 5. `deep_structured` 类型至少抽测 3 种，其中至少包含 1 个新增类型
-6. `summary_structured` 与 `generic` 各至少抽测 1 种
+6. `Material` 这类包含图结构的深度导出至少抽测 1 种
+7. `generic` 至少抽测 1 种
 
 ## 8. 当前测试结论
 
@@ -465,9 +503,9 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 11 类常见资源深度结构化导出
+- 12 类常见资源深度结构化导出
+- `Material` 深度结构化导出
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
-- `Material` 的摘要结构化导出
 - 未专门适配类型的通用兜底导出
 
 可以进入下一阶段开发，即：
