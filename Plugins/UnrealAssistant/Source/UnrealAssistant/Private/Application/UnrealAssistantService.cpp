@@ -1,6 +1,7 @@
 #include "Application/UnrealAssistantService.h"
 
 #include "Algo/Sort.h"
+#include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonValue.h"
@@ -9,6 +10,8 @@
 #include "Misc/DateTime.h"
 #include "Misc/EngineVersion.h"
 #include "Misc/Guid.h"
+#include "Misc/PackageName.h"
+#include "UObject/SoftObjectPath.h"
 #include "UObject/TopLevelAssetPath.h"
 
 #include "Protocol/UnrealAssistantProtocolTypes.h"
@@ -16,6 +19,35 @@
 
 namespace
 {
+	const FString BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
+	const FString AnimMontageAssetClass = TEXT("/Script/Engine.AnimMontage");
+
+	bool TryConvertJsonValueToString(const TSharedPtr<FJsonValue>& JsonValue, FString& OutValue)
+	{
+		if (!JsonValue.IsValid())
+		{
+			return false;
+		}
+
+		switch (JsonValue->Type)
+		{
+		case EJson::String:
+			OutValue = JsonValue->AsString();
+			return true;
+
+		case EJson::Number:
+			OutValue = LexToString(JsonValue->AsNumber());
+			return true;
+
+		case EJson::Boolean:
+			OutValue = JsonValue->AsBool() ? TEXT("true") : TEXT("false");
+			return true;
+
+		default:
+			return false;
+		}
+	}
+
 	bool ReadStringArrayField(
 		const TSharedPtr<FJsonObject>& Payload,
 		const TCHAR* FieldName,
@@ -44,6 +76,144 @@ namespace
 		}
 
 		return true;
+	}
+
+	bool ReadStringMapField(
+		const TSharedPtr<FJsonObject>& Payload,
+		const TCHAR* FieldName,
+		TArray<TPair<FName, FString>>& OutValues,
+		FUnrealAssistantCommandError& OutError)
+	{
+		const TSharedPtr<FJsonObject>* JsonObject = nullptr;
+		if (!Payload.IsValid() || !Payload->TryGetObjectField(FieldName, JsonObject) || JsonObject == nullptr || !JsonObject->IsValid())
+		{
+			return true;
+		}
+
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*JsonObject)->Values)
+		{
+			FString Value;
+			if (!TryConvertJsonValueToString(Pair.Value, Value))
+			{
+				OutError.Code = TEXT("INVALID_REQUEST");
+				OutError.Message = FString::Printf(TEXT("Payload field '%s.%s' must be a string, number or boolean."), FieldName, *Pair.Key);
+				OutError.Path = FString::Printf(TEXT("%s.%s"), FieldName, *Pair.Key);
+				OutError.Hint = TEXT("Use a flat JSON object of tag names to scalar values.");
+				return false;
+			}
+
+			OutValues.Emplace(*Pair.Key, MoveTemp(Value));
+		}
+
+		return true;
+	}
+
+	bool TryReadRequiredStringField(
+		const TSharedPtr<FJsonObject>& Payload,
+		const TCHAR* FieldName,
+		FString& OutValue,
+		FUnrealAssistantCommandError& OutError)
+	{
+		if (!Payload.IsValid() || !Payload->TryGetStringField(FieldName, OutValue) || OutValue.IsEmpty())
+		{
+			OutError.Code = TEXT("INVALID_REQUEST");
+			OutError.Message = FString::Printf(TEXT("Payload field '%s' is required and must be a non-empty string."), FieldName);
+			OutError.Path = FieldName;
+			OutError.Hint = TEXT("Provide the asset path returned by list_assets.");
+			return false;
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> MakeTagSummary(const FAssetData& AssetData)
+	{
+		TArray<TPair<FString, FString>> SortedTags;
+		AssetData.EnumerateTags([&SortedTags](const TPair<FName, FAssetTagValueRef>& TagPair)
+		{
+			SortedTags.Emplace(TagPair.Key.ToString(), TagPair.Value.AsString());
+		});
+
+		Algo::Sort(SortedTags, [](const TPair<FString, FString>& Left, const TPair<FString, FString>& Right)
+		{
+			return Left.Key < Right.Key;
+		});
+
+		TSharedPtr<FJsonObject> TagsObject = MakeShared<FJsonObject>();
+		for (const TPair<FString, FString>& TagPair : SortedTags)
+		{
+			TagsObject->SetStringField(TagPair.Key, TagPair.Value);
+		}
+
+		return TagsObject;
+	}
+
+	void AddStringArrayField(const TSharedPtr<FJsonObject>& JsonObject, const TCHAR* FieldName, const TArray<FString>& Values)
+	{
+		TArray<TSharedPtr<FJsonValue>> JsonValues;
+		JsonValues.Reserve(Values.Num());
+		for (const FString& Value : Values)
+		{
+			JsonValues.Add(MakeShared<FJsonValueString>(Value));
+		}
+
+		JsonObject->SetArrayField(FieldName, JsonValues);
+	}
+
+	void AddAssetSummaryFields(const TSharedPtr<FJsonObject>& JsonObject, const FAssetData& AssetData)
+	{
+		JsonObject->SetStringField(TEXT("asset_path"), AssetData.PackageName.ToString());
+		JsonObject->SetStringField(TEXT("object_path"), AssetData.GetObjectPathString());
+		JsonObject->SetStringField(TEXT("asset_name"), AssetData.AssetName.ToString());
+		JsonObject->SetStringField(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		JsonObject->SetStringField(TEXT("package_path"), AssetData.PackagePath.ToString());
+		JsonObject->SetObjectField(TEXT("tags"), MakeTagSummary(AssetData));
+	}
+
+	void GetAssetCapabilities(
+		const FAssetData& AssetData,
+		bool& bOutIsSupported,
+		FString& OutAssetType,
+		TArray<FString>& OutSupportedExportModes,
+		TArray<FString>& OutSupportedPatchRoots)
+	{
+		const FString AssetClass = AssetData.AssetClassPath.ToString();
+		if (AssetClass == BlueprintAssetClass)
+		{
+			bOutIsSupported = true;
+			OutAssetType = TEXT("Blueprint");
+			OutSupportedExportModes = {
+				TEXT("metadata_only"),
+				TEXT("editable_view"),
+				TEXT("bridge_full")
+			};
+			OutSupportedPatchRoots = {
+				TEXT("/defaults"),
+				TEXT("/variables"),
+				TEXT("/components")
+			};
+			return;
+		}
+
+		if (AssetClass == AnimMontageAssetClass)
+		{
+			bOutIsSupported = true;
+			OutAssetType = TEXT("AnimMontage");
+			OutSupportedExportModes = {
+				TEXT("metadata_only"),
+				TEXT("editable_view"),
+				TEXT("bridge_full")
+			};
+			OutSupportedPatchRoots = {
+				TEXT("/defaults")
+			};
+			return;
+		}
+
+		bOutIsSupported = false;
+		OutAssetType.Reset();
+		OutSupportedExportModes.Reset();
+		OutSupportedPatchRoots.Reset();
 	}
 }
 
@@ -96,6 +266,13 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRequest(const FU
 	if (EffectiveRequest.Command.Equals(UnrealAssistant::Protocol::ListAssetsCommand, ESearchCase::IgnoreCase))
 	{
 		Response = ExecuteListAssets(EffectiveRequest);
+		RecordRequest(EffectiveRequest.Command, Response);
+		return Response;
+	}
+
+	if (EffectiveRequest.Command.Equals(UnrealAssistant::Protocol::InspectAssetCommand, ESearchCase::IgnoreCase))
+	{
+		Response = ExecuteInspectAsset(EffectiveRequest);
 		RecordRequest(EffectiveRequest.Command, Response);
 		return Response;
 	}
@@ -164,6 +341,7 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecutePing(const FUnre
 	TArray<TSharedPtr<FJsonValue>> AvailableCommands;
 	AvailableCommands.Add(MakeShared<FJsonValueString>(UnrealAssistant::Protocol::PingCommand));
 	AvailableCommands.Add(MakeShared<FJsonValueString>(UnrealAssistant::Protocol::ListAssetsCommand));
+	AvailableCommands.Add(MakeShared<FJsonValueString>(UnrealAssistant::Protocol::InspectAssetCommand));
 	Response.Result->SetArrayField(TEXT("available_commands"), AvailableCommands);
 
 	return Response;
@@ -177,8 +355,10 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteListAssets(const
 	FUnrealAssistantCommandError ValidationError;
 	TArray<FString> PackageRoots;
 	TArray<FString> ClassPaths;
+	TArray<TPair<FName, FString>> TagFilters;
 	if (!ReadStringArrayField(Request.Payload, TEXT("package_roots"), PackageRoots, ValidationError) ||
-		!ReadStringArrayField(Request.Payload, TEXT("class_paths"), ClassPaths, ValidationError))
+		!ReadStringArrayField(Request.Payload, TEXT("class_paths"), ClassPaths, ValidationError) ||
+		!ReadStringMapField(Request.Payload, TEXT("tags"), TagFilters, ValidationError))
 	{
 		Response.Summary = TEXT("list_assets payload validation failed.");
 		Response.Errors.Add(ValidationError);
@@ -231,6 +411,11 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteListAssets(const
 		Filter.ClassPaths.Add(AssetClassPath);
 	}
 
+	for (const TPair<FName, FString>& TagFilter : TagFilters)
+	{
+		Filter.TagsAndValues.Add(TagFilter.Key, TagFilter.Value);
+	}
+
 	TArray<FAssetData> Assets;
 	FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 	AssetRegistryModule.Get().GetAssets(Filter, Assets);
@@ -264,11 +449,7 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteListAssets(const
 	for (const FAssetData& AssetData : Assets)
 	{
 		TSharedPtr<FJsonObject> AssetObject = MakeShared<FJsonObject>();
-		AssetObject->SetStringField(TEXT("asset_path"), AssetData.GetSoftObjectPath().ToString());
-		AssetObject->SetStringField(TEXT("object_path"), AssetData.GetObjectPathString());
-		AssetObject->SetStringField(TEXT("asset_name"), AssetData.AssetName.ToString());
-		AssetObject->SetStringField(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
-		AssetObject->SetStringField(TEXT("package_path"), AssetData.PackagePath.ToString());
+		AddAssetSummaryFields(AssetObject, AssetData);
 		Items.Add(MakeShared<FJsonValueObject>(AssetObject));
 	}
 
@@ -282,6 +463,124 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteListAssets(const
 	Response.Result->SetArrayField(TEXT("items"), Items);
 
 	return Response;
+}
+
+FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteInspectAsset(const FUnrealAssistantCommandRequest& Request) const
+{
+	FUnrealAssistantCommandResponse Response;
+	Response.RequestId = Request.RequestId;
+
+	FString AssetPath;
+	FUnrealAssistantCommandError ValidationError;
+	if (!TryReadRequiredStringField(Request.Payload, TEXT("asset_path"), AssetPath, ValidationError))
+	{
+		Response.Summary = TEXT("inspect_asset payload validation failed.");
+		Response.Errors.Add(ValidationError);
+		return Response;
+	}
+
+	FAssetData AssetData;
+	FUnrealAssistantCommandError ResolveError;
+	if (!TryResolveAssetData(AssetPath, AssetData, ResolveError))
+	{
+		Response.Summary = TEXT("inspect_asset failed to resolve the requested asset.");
+		Response.Errors.Add(ResolveError);
+		return Response;
+	}
+
+	bool bIsSupported = false;
+	FString AssetType;
+	TArray<FString> SupportedExportModes;
+	TArray<FString> SupportedPatchRoots;
+	GetAssetCapabilities(AssetData, bIsSupported, AssetType, SupportedExportModes, SupportedPatchRoots);
+
+	Response.bSuccess = true;
+	Response.Summary = FString::Printf(TEXT("Inspected asset %s."), *AssetData.AssetName.ToString());
+	Response.Result->SetStringField(TEXT("command"), UnrealAssistant::Protocol::InspectAssetCommand);
+	AddAssetSummaryFields(Response.Result, AssetData);
+	Response.Result->SetBoolField(TEXT("is_supported"), bIsSupported);
+	if (!AssetType.IsEmpty())
+	{
+		Response.Result->SetStringField(TEXT("asset_type"), AssetType);
+	}
+
+	AddStringArrayField(Response.Result, TEXT("supported_export_modes"), SupportedExportModes);
+	AddStringArrayField(Response.Result, TEXT("supported_patch_roots"), SupportedPatchRoots);
+
+	if (bIsSupported)
+	{
+		TSharedPtr<FJsonObject> CapabilitiesObject = MakeShared<FJsonObject>();
+		CapabilitiesObject->SetBoolField(TEXT("can_export"), true);
+		CapabilitiesObject->SetBoolField(TEXT("can_patch"), true);
+		AddStringArrayField(CapabilitiesObject, TEXT("supported_export_modes"), SupportedExportModes);
+		AddStringArrayField(CapabilitiesObject, TEXT("supported_patch_roots"), SupportedPatchRoots);
+		Response.Result->SetObjectField(TEXT("capabilities"), CapabilitiesObject);
+	}
+
+	return Response;
+}
+
+bool FUnrealAssistantService::TryResolveAssetData(const FString& AssetPath, FAssetData& OutAssetData, FUnrealAssistantCommandError& OutError) const
+{
+	if (AssetPath.IsEmpty())
+	{
+		OutError.Code = TEXT("INVALID_REQUEST");
+		OutError.Message = TEXT("Asset path is required.");
+		OutError.Path = TEXT("asset_path");
+		OutError.Hint = TEXT("Use the asset_path returned by list_assets.");
+		return false;
+	}
+
+	FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+	IAssetRegistry& AssetRegistry = AssetRegistryModule.Get();
+
+	auto TryResolveObjectPath = [&AssetRegistry, &OutAssetData](const FString& ObjectPath) -> bool
+	{
+		const FSoftObjectPath SoftObjectPath(ObjectPath);
+		if (!SoftObjectPath.IsValid())
+		{
+			return false;
+		}
+
+		OutAssetData = AssetRegistry.GetAssetByObjectPath(SoftObjectPath);
+		return OutAssetData.IsValid();
+	};
+
+	if (AssetPath.Contains(TEXT(".")) && TryResolveObjectPath(AssetPath))
+	{
+		return true;
+	}
+
+	if (FPackageName::IsValidLongPackageName(AssetPath))
+	{
+		TArray<FAssetData> PackageAssets;
+		if (AssetRegistry.GetAssetsByPackageName(*AssetPath, PackageAssets) && !PackageAssets.IsEmpty())
+		{
+			Algo::Sort(PackageAssets, [](const FAssetData& Left, const FAssetData& Right)
+			{
+				return Left.GetObjectPathString() < Right.GetObjectPathString();
+			});
+			OutAssetData = PackageAssets[0];
+			return true;
+		}
+
+		const FString AssetName = FPackageName::GetLongPackageAssetName(AssetPath);
+		if (!AssetName.IsEmpty())
+		{
+			const FString ObjectPath = FString::Printf(TEXT("%s.%s"), *AssetPath, *AssetName);
+			if (TryResolveObjectPath(ObjectPath))
+			{
+				return true;
+			}
+		}
+	}
+
+	OutError.Code = TEXT("ASSET_NOT_FOUND");
+	OutError.Message = FString::Printf(TEXT("Unable to resolve asset '%s' from the Asset Registry."), *AssetPath);
+	OutError.AssetPath = AssetPath;
+	OutError.Path = TEXT("asset_path");
+	OutError.Hint = TEXT("Use a long package path like /Game/MyFolder/MyAsset or an object path like /Game/MyFolder/MyAsset.MyAsset.");
+	return false;
 }
 
 void FUnrealAssistantService::RecordRequest(const FString& Command, const FUnrealAssistantCommandResponse& Response)

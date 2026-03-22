@@ -54,8 +54,12 @@ bool FUnrealAssistantJsonSerializer::ParseCommandRequest(const FString& RequestB
 	}
 
 	RootObject->TryGetBoolField(TEXT("dry_run"), OutRequest.bDryRun);
-	OutRequest.Payload = RootObject->GetObjectField(TEXT("payload"));
-	if (!OutRequest.Payload.IsValid())
+	const TSharedPtr<FJsonObject>* PayloadObject = nullptr;
+	if (RootObject->TryGetObjectField(TEXT("payload"), PayloadObject) && PayloadObject != nullptr && PayloadObject->IsValid())
+	{
+		OutRequest.Payload = *PayloadObject;
+	}
+	else
 	{
 		OutRequest.Payload = MakeShared<FJsonObject>();
 	}

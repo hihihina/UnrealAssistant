@@ -18,6 +18,8 @@ public:
 private:
 	FUnrealAssistantCommandResponse ExecutePing(const FUnrealAssistantCommandRequest& Request) const;
 	FUnrealAssistantCommandResponse ExecuteListAssets(const FUnrealAssistantCommandRequest& Request) const;
+	FUnrealAssistantCommandResponse ExecuteInspectAsset(const FUnrealAssistantCommandRequest& Request) const;
+	bool TryResolveAssetData(const FString& AssetPath, struct FAssetData& OutAssetData, FUnrealAssistantCommandError& OutError) const;
 	void RecordRequest(const FString& Command, const FUnrealAssistantCommandResponse& Response);
 
 	double StartedAtSeconds = 0.0;
