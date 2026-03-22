@@ -46,6 +46,7 @@
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionMaterialLayer.h"
 #include "Materials/MaterialFunctionMaterialLayerBlend.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
 #include "NiagaraEmitter.h"
@@ -81,6 +82,7 @@ namespace
 	constexpr const TCHAR* MaterialFunctionAssetClass = TEXT("/Script/Engine.MaterialFunction");
 	constexpr const TCHAR* MaterialFunctionLayerAssetClass = TEXT("/Script/Engine.MaterialFunctionMaterialLayer");
 	constexpr const TCHAR* MaterialFunctionLayerBlendAssetClass = TEXT("/Script/Engine.MaterialFunctionMaterialLayerBlend");
+	constexpr const TCHAR* MaterialParameterCollectionAssetClass = TEXT("/Script/Engine.MaterialParameterCollection");
 	constexpr const TCHAR* MaterialInstanceAssetClass = TEXT("/Script/Engine.MaterialInstanceConstant");
 	constexpr const TCHAR* StaticMeshAssetClass = TEXT("/Script/Engine.StaticMesh");
 	constexpr const TCHAR* SkeletalMeshAssetClass = TEXT("/Script/Engine.SkeletalMesh");
@@ -215,6 +217,26 @@ namespace
 	{
 		FString Name;
 		FString Value;
+	};
+
+	struct FUnrealAssistantCollectionScalarParameterExport
+	{
+		int32 ArrayIndex = INDEX_NONE;
+		int32 VectorIndex = INDEX_NONE;
+		int32 ComponentIndex = INDEX_NONE;
+		FString Name;
+		FString Id;
+		double DefaultValue = 0.0;
+	};
+
+	struct FUnrealAssistantCollectionVectorParameterExport
+	{
+		int32 ArrayIndex = INDEX_NONE;
+		int32 VectorIndex = INDEX_NONE;
+		int32 ComponentIndex = INDEX_NONE;
+		FString Name;
+		FString Id;
+		FLinearColor DefaultValue = FLinearColor::Transparent;
 	};
 
 	struct FUnrealAssistantPhysicsConstraintExport
@@ -453,6 +475,15 @@ namespace
 				TEXT("/interface/inputs"),
 				TEXT("/interface/outputs"),
 				TEXT("/graph/expressions")
+			});
+		}
+
+		if (AssetClass == MaterialParameterCollectionAssetClass)
+		{
+			return MakeSupport(TEXT("MaterialParameterCollection"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/parameters/scalar"),
+				TEXT("/parameters/vector")
 			});
 		}
 
@@ -2338,6 +2369,47 @@ namespace
 		Writer->WriteObjectEnd();
 	}
 
+	void WriteCollectionScalarParameterArrayField(
+		const TCHAR* FieldName,
+		const TArray<FUnrealAssistantCollectionScalarParameterExport>& Parameters,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteArrayStart(FieldName);
+		for (const FUnrealAssistantCollectionScalarParameterExport& Parameter : Parameters)
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("array_index"), Parameter.ArrayIndex);
+			Writer->WriteValue(TEXT("vector_index"), Parameter.VectorIndex);
+			Writer->WriteValue(TEXT("component_index"), Parameter.ComponentIndex);
+			Writer->WriteValue(TEXT("name"), Parameter.Name);
+			Writer->WriteValue(TEXT("id"), Parameter.Id);
+			Writer->WriteValue(TEXT("default_value"), Parameter.DefaultValue);
+			Writer->WriteObjectEnd();
+		}
+		Writer->WriteArrayEnd();
+	}
+
+	void WriteCollectionVectorParameterArrayField(
+		const TCHAR* FieldName,
+		const TArray<FUnrealAssistantCollectionVectorParameterExport>& Parameters,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteArrayStart(FieldName);
+		for (const FUnrealAssistantCollectionVectorParameterExport& Parameter : Parameters)
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("array_index"), Parameter.ArrayIndex);
+			Writer->WriteValue(TEXT("vector_index"), Parameter.VectorIndex);
+			Writer->WriteValue(TEXT("component_index"), Parameter.ComponentIndex);
+			Writer->WriteValue(TEXT("name"), Parameter.Name);
+			Writer->WriteValue(TEXT("id"), Parameter.Id);
+			Writer->WriteIdentifierPrefix(TEXT("default_value"));
+			WriteLinearColorObject(Parameter.DefaultValue, Writer);
+			Writer->WriteObjectEnd();
+		}
+		Writer->WriteArrayEnd();
+	}
+
 	void CollectStaticMeshMaterialSlots(const UStaticMesh* StaticMesh, TArray<FUnrealAssistantMeshMaterialSlotExport>& OutSlots)
 	{
 		if (StaticMesh == nullptr)
@@ -3106,6 +3178,95 @@ namespace
 			Writer->WriteObjectStart(TEXT("editor_state"));
 			Writer->WriteValue(TEXT("is_dirty"), MaterialFunction->GetOutermost()->IsDirty());
 			Writer->WriteValue(TEXT("has_editor_only_data"), MaterialFunctionEditorData != nullptr);
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportMaterialParameterCollection(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UMaterialParameterCollection* Collection = Cast<UMaterialParameterCollection>(Asset);
+		if (Collection == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a MaterialParameterCollection.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Engine.MaterialParameterCollection and that it can load inside the editor.");
+			return false;
+		}
+
+		TArray<FUnrealAssistantCollectionScalarParameterExport> ScalarParameters;
+		TArray<FUnrealAssistantCollectionVectorParameterExport> VectorParameters;
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			ScalarParameters.Reserve(Collection->ScalarParameters.Num());
+			for (int32 ParameterIndex = 0; ParameterIndex < Collection->ScalarParameters.Num(); ++ParameterIndex)
+			{
+				const FCollectionScalarParameter& Parameter = Collection->ScalarParameters[ParameterIndex];
+				int32 VectorIndex = INDEX_NONE;
+				int32 ComponentIndex = INDEX_NONE;
+				Collection->GetParameterIndex(Parameter.Id, VectorIndex, ComponentIndex);
+				ScalarParameters.Add({
+					ParameterIndex,
+					VectorIndex,
+					ComponentIndex,
+					Parameter.ParameterName.ToString(),
+					GetGuidString(Parameter.Id),
+					Parameter.DefaultValue
+				});
+			}
+
+			VectorParameters.Reserve(Collection->VectorParameters.Num());
+			for (int32 ParameterIndex = 0; ParameterIndex < Collection->VectorParameters.Num(); ++ParameterIndex)
+			{
+				const FCollectionVectorParameter& Parameter = Collection->VectorParameters[ParameterIndex];
+				int32 VectorIndex = INDEX_NONE;
+				int32 ComponentIndex = INDEX_NONE;
+				Collection->GetParameterIndex(Parameter.Id, VectorIndex, ComponentIndex);
+				VectorParameters.Add({
+					ParameterIndex,
+					VectorIndex,
+					ComponentIndex,
+					Parameter.ParameterName.ToString(),
+					GetGuidString(Parameter.Id),
+					Parameter.DefaultValue
+				});
+			}
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("scalar_parameter_count"), Collection->ScalarParameters.Num());
+		Writer->WriteValue(TEXT("vector_parameter_count"), Collection->VectorParameters.Num());
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("state_id"), GetGuidString(Collection->StateId));
+			Writer->WriteValue(TEXT("total_parameter_count"), Collection->ScalarParameters.Num() + Collection->VectorParameters.Num());
+			Writer->WriteValue(TEXT("total_vector_storage"), Collection->GetTotalVectorStorage());
+			Writer->WriteValue(TEXT("has_valid_uniform_buffer_struct"), Collection->HasValidUniformBufferStruct());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("parameters"));
+			WriteCollectionScalarParameterArrayField(TEXT("scalar"), ScalarParameters, Writer);
+			WriteCollectionVectorParameterArrayField(TEXT("vector"), VectorParameters, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), Collection->GetOutermost()->IsDirty());
 			Writer->WriteObjectEnd();
 		}
 
@@ -4783,6 +4944,11 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (IsMaterialFunctionAssetClass(AssetClass))
 	{
 		return ExportMaterialFunction(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == MaterialParameterCollectionAssetClass)
+	{
+		return ExportMaterialParameterCollection(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == MaterialAssetClass)

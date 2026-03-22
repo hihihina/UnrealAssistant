@@ -38,7 +38,7 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 13 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 14 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
@@ -58,6 +58,7 @@
 | TC-008 | `inspect_asset + export_asset_json` | 常见资源类型深度结构化扩展烟测 | 通过 |
 | TC-009 | `inspect_asset + export_asset_json` | 验证 Material 深度结构化导出升级 | 通过 |
 | TC-010 | `list_assets + inspect_asset + export_asset_json` | 验证 MaterialFunction 深度结构化导出 | 通过 |
+| TC-011 | `list_assets + inspect_asset + export_asset_json` | 验证 MaterialParameterCollection 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -375,6 +376,7 @@ $export
 |---|---|---|---|
 | `Material` | `/Game/LevelPrototyping/Materials/M_PrototypeGrid` | `deep_structured` | 通过 |
 | `MaterialFunction` | `/Game/LevelPrototyping/Materials/MF_ProcGrid` | `deep_structured` | 通过 |
+| `MaterialParameterCollection` | `/Engine/ArtTools/RenderToTexture/Materials/MPC_R2T` | `deep_structured` | 通过 |
 | `Texture2D` | `/Game/Characters/Mannequins/Textures/Manny/T_Manny_01_BN` | `deep_structured` | 通过 |
 | `MaterialInstance` | `/Game/Characters/Mannequins/Materials/Manny/MI_Manny_01_New` | `deep_structured` | 通过 |
 | `StaticMesh` | `/Game/LevelPrototyping/Interactable/Door/Assets/Meshes/SM_Door` | `deep_structured` | 通过 |
@@ -390,7 +392,7 @@ $export
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 13 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 14 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -398,6 +400,7 @@ $export
 
 - `Material`：`/defaults`、`/usage`、`/parameters`、`/graph/root_inputs`
 - `MaterialFunction`：`/defaults`、`/parameters`、`/interface/inputs`、`/interface/outputs`、`/graph/expressions`
+- `MaterialParameterCollection`：`/defaults`、`/parameters/scalar`、`/parameters/vector`
 - `Texture2D`：`/defaults`、`/compression`、`/sampling`
 - `MaterialInstance`：`/parent`、`/defaults`、`/base_property_overrides`、`/parameter_overrides`
 - `StaticMesh`：`/defaults`、`/material_slots`、`/sockets`
@@ -414,6 +417,7 @@ $export
 
 - `Material`：`metadata`、`defaults`、`usage`、`dependencies`、`parameters`、`graph`、`editor_state`
 - `MaterialFunction`：`metadata`、`defaults`、`dependencies`、`parameters`、`interface`、`graph`、`editor_state`
+- `MaterialParameterCollection`：`metadata`、`defaults`、`parameters`、`editor_state`
 - `Texture2D`：`metadata`、`defaults`、`compression`、`sampling`
 - `MaterialInstance`：`metadata`、`parent`、`defaults`、`base_property_overrides`、`parameter_overrides`
 - `StaticMesh`：`metadata`、`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`
@@ -484,6 +488,31 @@ $export
 结论：
 - `MaterialFunction` 已可让 AI 看到函数级参数、输入口、输出口、依赖函数和表达式图，适合用于复杂材质链分析
 
+### 5.11 `list_assets + inspect_asset + export_asset_json`：MaterialParameterCollection 深度结构化验证
+
+测试时间：
+- `2026-03-23 02:46 +08:00`
+
+测试资产：
+- `/Engine/ArtTools/RenderToTexture/Materials/MPC_R2T`
+
+关键结论：
+- `list_assets` 可按 `/Script/Engine.MaterialParameterCollection` 正确列出目标资源
+- `inspect_asset.asset_type = MaterialParameterCollection`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /parameters/scalar, /parameters/vector]`
+- `export_asset_json` 返回的顶层字段包含 `defaults`、`parameters`、`editor_state`
+- `parameters` 下已稳定拆分为 `scalar`、`vector`
+
+实际抽样结果：
+- `scalar_parameter_count = 2`
+- `vector_parameter_count = 2`
+- `sample_scalar = RenderMotionVectorMultiply`
+- `sample_vector = CameraForwardAxis`
+
+结论：
+- `MaterialParameterCollection` 已可让 AI 直接读取全局材质参数表的名字、GUID、默认值和存储索引，适合做全局材质调参规划
+
 ## 6. 测试观察
 
 ### 6.1 当前实现已可支撑“读能力闭环扩展版”
@@ -535,9 +564,10 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 13 类常见资源深度结构化导出
+- 14 类常见资源深度结构化导出
 - `Material` 深度结构化导出
 - `MaterialFunction` 深度结构化导出
+- `MaterialParameterCollection` 深度结构化导出
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
 
