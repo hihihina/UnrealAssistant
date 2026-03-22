@@ -13,12 +13,12 @@
 
 ## 2. 测试环境
 
-- 测试时间：`2026-03-22 22:07:34 +08:00`
+- 测试时间：`2026-03-23 01:32:06 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`25984`
+- 编辑器 PID：`33216`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 
@@ -38,9 +38,10 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及常见资源类型的结构化或摘要 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 11 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
-- `inspect_asset` 现可返回 `export_profile`，用于区分 `deep_structured`、`summary_structured`、`generic`
+- `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
+- `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 
 ## 4. 测试用例汇总
 
@@ -53,7 +54,7 @@
 | TC-005 | `inspect_asset` | 检查 AnimMontage 资产能力摘要 | 通过 |
 | TC-006 | `export_asset_json` | 导出 Blueprint 为 `bridge_full` JSON | 通过 |
 | TC-007 | `export_asset_json` | 导出 AnimMontage 为 `bridge_full` JSON | 通过 |
-| TC-008 | `inspect_asset + export_asset_json` | 常见资源类型扩展后烟测 | 通过 |
+| TC-008 | `inspect_asset + export_asset_json` | 常见资源类型深度结构化扩展烟测 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -347,7 +348,7 @@ $export
 
 测试时间：
 
-- `2026-03-23 00:03 +08:00`
+- `2026-03-23 01:32 +08:00`
 
 本轮新增烟测覆盖：
 
@@ -367,26 +368,52 @@ $export
 
 | 资产类型 | 示例资产 | `export_profile` | 导出结果 |
 |---|---|---|---|
-| `Blueprint` | `/Game/Input/Touch/BPI_TouchInterface` | `deep_structured` | 通过 |
-| `AnimMontage` | `/Game/Characters/Mannequins/Anims/Pistol/MM_Pistol_Fire_Montage` | `deep_structured` | 通过 |
-| `Texture2D` | `/Game/Characters/Mannequins/Textures/Manny/T_Manny_01_BN` | `summary_structured` | 通过 |
-| `MaterialInstance` | `/Game/Characters/Mannequins/Materials/Manny/MI_Manny_01_New` | `summary_structured` | 通过 |
-| `StaticMesh` | `/Game/LevelPrototyping/Interactable/Door/Assets/Meshes/SM_Door` | `summary_structured` | 通过 |
-| `SkeletalMesh` | `/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple` | `summary_structured` | 通过 |
-| `Skeleton` | `/Game/Characters/Mannequins/Meshes/SK_Mannequin` | `summary_structured` | 通过 |
-| `AnimSequence` | `/Game/Characters/Mannequins/Anims/Death/MM_Death_Back_01` | `summary_structured` | 通过 |
-| `BlendSpace` | `/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run` | `summary_structured` | 通过 |
-| `World` | `/Game/ThirdPerson/Lvl_ThirdPerson` | `summary_structured` | 通过 |
-| `PhysicsAsset` | `/Game/Characters/Mannequins/Rigs/PA_Mannequin` | `summary_structured` | 通过 |
-| `WidgetBlueprint` | `/Game/Input/Touch/UI_Thumbstick` | `generic` | 通过 |
-| `NiagaraSystem` | `/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad` | `generic` | 通过 |
+| `Texture2D` | `/Game/Characters/Mannequins/Textures/Manny/T_Manny_01_BN` | `deep_structured` | 通过 |
+| `MaterialInstance` | `/Game/Characters/Mannequins/Materials/Manny/MI_Manny_01_New` | `deep_structured` | 通过 |
+| `StaticMesh` | `/Game/LevelPrototyping/Interactable/Door/Assets/Meshes/SM_Door` | `deep_structured` | 通过 |
+| `SkeletalMesh` | `/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple` | `deep_structured` | 通过 |
+| `Skeleton` | `/Game/Characters/Mannequins/Meshes/SK_Mannequin` | `deep_structured` | 通过 |
+| `AnimSequence` | `/Game/Characters/Mannequins/Anims/Death/MM_Death_Back_01` | `deep_structured` | 通过 |
+| `BlendSpace` | `/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run` | `deep_structured` | 通过 |
+| `World` | `/Game/ThirdPerson/Lvl_ThirdPerson` | `deep_structured` | 通过 |
+| `PhysicsAsset` | `/Game/Characters/Mannequins/Rigs/PA_Mannequin` | `deep_structured` | 通过 |
+| `WidgetBlueprint` | `/Game/Input/Touch/UI_Thumbstick` | `deep_structured` | 通过 |
+| `NiagaraSystem` | `/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad` | `deep_structured` | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 深度结构化导出目前仍只有 `Blueprint` 和 `AnimMontage`
-- 常见资源类型已具备类型专用摘要导出
-- 其他未专门适配的资源类型可回退到 `generic` 导出
+- 这 11 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
+- `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
+
+本轮验证到的 `supported_patch_roots`：
+
+- `Texture2D`：`/defaults`、`/compression`、`/sampling`
+- `MaterialInstance`：`/parent`、`/defaults`、`/base_property_overrides`、`/parameter_overrides`
+- `StaticMesh`：`/defaults`、`/material_slots`、`/sockets`
+- `SkeletalMesh`：`/defaults`、`/material_slots`、`/sockets`
+- `Skeleton`：`/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons`
+- `AnimSequence`：`/defaults`、`/additive`、`/root_motion`、`/notifies`、`/sync_markers`
+- `BlendSpace`：`/defaults`、`/axis_settings`、`/samples`
+- `World`：`/defaults`、`/world_settings`、`/streaming_levels`
+- `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
+- `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
+- `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
+
+本轮验证到的代表性顶层字段：
+
+- `Texture2D`：`metadata`、`defaults`、`compression`、`sampling`
+- `MaterialInstance`：`metadata`、`parent`、`defaults`、`base_property_overrides`、`parameter_overrides`
+- `StaticMesh`：`metadata`、`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`
+- `SkeletalMesh`：`metadata`、`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`morph_targets`
+- `Skeleton`：`metadata`、`defaults`、`bones`、`virtual_bones`、`sockets`、`animation_notifies`、`compatible_skeletons`
+- `AnimSequence`：`metadata`、`defaults`、`additive`、`root_motion`、`bone_tracks`、`float_curves`、`attributes`、`sync_markers`、`notifies`
+- `BlendSpace`：`metadata`、`defaults`、`axis_settings`、`samples`
+- `World`：`metadata`、`defaults`、`world_settings`、`streaming_levels`
+- `PhysicsAsset`：`metadata`、`defaults`、`bodies`、`constraints`
+- `WidgetBlueprint`：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
+- `NiagaraSystem`：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
 
 ## 6. 测试观察
 
@@ -399,7 +426,7 @@ $export
 3. `inspect_asset` 判断桥接能力
 4. `export_asset_json` 导出可供 AI 理解的稳定 JSON
 
-这说明“先看懂资源，再准备进入修改能力”的阶段已经可用，而且读取覆盖面已经从两类核心资产扩展到常见项目资源。
+这说明“先看懂资源，再形成修改计划”的阶段已经可用，而且深度结构化导出已经从两类核心资产扩展到常见项目资源。
 
 ### 6.2 `list_assets` 和 `inspect_asset` 的 `tags` 字段较大
 
@@ -427,8 +454,8 @@ $export
 2. `list_assets` 是否仍能返回有效 `asset_path`
 3. `inspect_asset` 是否仍能正确区分支持类型与 patch 根路径
 4. `export_asset_json` 是否仍能导出可再次解析的合法 JSON
-5. `summary_structured` 类型至少抽测 2 种
-6. `generic` 兜底类型至少抽测 1 种
+5. `deep_structured` 类型至少抽测 3 种，其中至少包含 1 个新增类型
+6. `summary_structured` 与 `generic` 各至少抽测 1 种
 
 ## 8. 当前测试结论
 
@@ -438,7 +465,9 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 常见资源类型摘要结构化导出
+- 11 类常见资源深度结构化导出
+- `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
+- `Material` 的摘要结构化导出
 - 未专门适配类型的通用兜底导出
 
 可以进入下一阶段开发，即：

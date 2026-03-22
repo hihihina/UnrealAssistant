@@ -133,6 +133,7 @@
 - `is_supported=true` 表示当前资源可以被桥接层导出
 - `export_profile` 决定导出深度
 - `supported_patch_roots` 为空时，表示当前仅支持读取，不应构造写入计划
+- `supported_patch_roots` 非空时，表示该类型已经具备“面向未来写回”的稳定路径设计，但不代表桥接层已经提供正式 `apply_patch` 命令
 
 ### 6.3 不推荐行为
 
@@ -215,6 +216,7 @@
 - 如果 `export_profile=deep_structured`，可以对导出结构做更深入的语义理解
 - 如果 `export_profile=summary_structured`，应把结果视为“可读摘要”，而不是可写快照
 - 如果 `export_profile=generic`，应优先消费元数据和 Asset Registry tags，不要假设存在类型专用字段
+- 即使 `capabilities.can_patch=true`，当前阶段也仍应把结果理解为“可生成修改计划的结构化快照”，而不是“桥接层已经能直接写回”
 
 ### 7.4 `export_asset_json`
 
@@ -256,12 +258,24 @@
 
 - `Blueprint`
 - `AnimMontage`
+- `Texture2D`
+- `MaterialInstance`
+- `StaticMesh`
+- `SkeletalMesh`
+- `Skeleton`
+- `AnimSequence`
+- `BlendSpace`
+- `World`
+- `PhysicsAsset`
+- `WidgetBlueprint`
+- `NiagaraSystem`
 
 特点：
 
 - 字段是为桥接层手工设计的稳定结构
 - 输出更接近“可供未来写回”的桥接快照
-- 当前只有这两类资源会返回非空 `supported_patch_roots`
+- `inspect_asset` 会返回非空 `supported_patch_roots`
+- 当前这些 patch roots 的意义是“修改意图可落在这些稳定路径上”，不代表桥接层已经具备正式写回执行命令
 
 #### Blueprint 当前可读取
 
@@ -279,20 +293,25 @@
 - `sections`
 - `notifies`
 
+#### 其他深度结构化类型当前可读取
+
+- `Texture2D`：`defaults`、`compression`、`sampling`
+- `MaterialInstance`：`parent`、`defaults`、`base_property_overrides`、`parameter_overrides`
+- `StaticMesh`：`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`
+- `SkeletalMesh`：`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`morph_targets`
+- `Skeleton`：`bones`、`virtual_bones`、`sockets`、`animation_notifies`、`compatible_skeletons`
+- `AnimSequence`：`defaults`、`additive`、`root_motion`、`bone_tracks`、`float_curves`、`attributes`、`sync_markers`、`notifies`
+- `BlendSpace`：`defaults`、`axis_settings`、`samples`
+- `World`：`defaults`、`world_settings`、`streaming_levels`
+- `PhysicsAsset`：`defaults`、`bodies`、`constraints`
+- `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
+- `NiagaraSystem`：`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
+
 ### 8.2 摘要结构化导出 `summary_structured`
 
 适用类型：
 
-- `Texture2D`
 - `Material`
-- `MaterialInstance`
-- `StaticMesh`
-- `SkeletalMesh`
-- `Skeleton`
-- `AnimSequence`
-- `BlendSpace`
-- `World`
-- `PhysicsAsset`
 
 特点：
 
@@ -302,16 +321,7 @@
 
 各类型当前大致内容：
 
-- `Texture2D`：尺寸、mip、像素格式、sRGB、纹理寻址、LOD 信息
 - `Material`：BlendMode、Domain、双面、材质属性模式、引用纹理
-- `MaterialInstance`：父材质、基础渲染属性、参数覆盖、引用纹理
-- `StaticMesh`：LOD 数、材质槽、光照贴图分辨率、Nanite 状态
-- `SkeletalMesh`：Skeleton、LOD、材质槽、Socket
-- `Skeleton`：骨骼列表、Socket、动画 Notify 名称
-- `AnimSequence`：时长、帧数、速率、Notify
-- `BlendSpace`：坐标轴定义、样本动画及采样值
-- `World`：World 类型、持久化关卡 Actor 数、流式关卡
-- `PhysicsAsset`：Body 列表、Constraint 列表
 
 ### 8.3 通用兜底导出 `generic`
 
@@ -321,10 +331,8 @@
 
 常见示例：
 
-- `WidgetBlueprint`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
-- `NiagaraSystem`
 - `InputAction`
 - `InputMappingContext`
 - `StateTree`
@@ -370,8 +378,9 @@
 
 当前注意：
 
-- 绝大多数资源当前 `can_patch=false`
-- 即使 `export_mode` 可用，也不代表该类型支持写回
+- 新增的深度结构化资源类型现在大多会返回 `can_patch=true`
+- 这些 `supported_patch_roots` 代表“修改计划可落点”，不是“桥接层已经具备正式写回命令”
+- 当前仍然没有正式 `apply_patch` / `save_asset` / `compile_asset` 命令
 
 ## 10. 错误处理建议
 
@@ -399,7 +408,7 @@
 - 总是先看 `inspect_asset.export_profile`，再决定后续理解策略
 - 对 `generic` 导出，只消费稳定元数据和 tags，不要脑补不存在的专用结构
 - 对 `summary_structured` 导出，优先用于理解资源用途、依赖和配置
-- 当前阶段默认只做读取，不做写入假设
+- 对 `deep_structured` 导出，可以形成精确到 patch root 的修改计划，但当前默认仍不做“桥接层已可直接写回”的假设
 
 ## 12. 文档维护规则
 

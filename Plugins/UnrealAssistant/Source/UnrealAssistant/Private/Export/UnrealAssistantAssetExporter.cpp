@@ -1,6 +1,7 @@
 #include "Export/UnrealAssistantAssetExporter.h"
 
 #include "Algo/Sort.h"
+#include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
@@ -9,24 +10,38 @@
 #include "Animation/AnimSequenceBase.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
+#include "Animation/WidgetAnimation.h"
 #include "AssetRegistry/AssetData.h"
+#include "Blueprint/WidgetBlueprintGeneratedClass.h"
+#include "Blueprint/WidgetTree.h"
 #include "Components/ActorComponent.h"
+#include "Components/NamedSlotInterface.h"
+#include "Components/PanelWidget.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/Widget.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Level.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSocket.h"
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/GameModeBase.h"
+#include "GameFramework/WorldSettings.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
+#include "NiagaraEmitter.h"
+#include "NiagaraSystem.h"
+#include "NiagaraUserRedirectionParameterStore.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/ConstraintInstance.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
 #include "PixelFormat.h"
 #include "Protocol/UnrealAssistantProtocolTypes.h"
 #include "Serialization/JsonWriter.h"
@@ -36,6 +51,7 @@
 #include "UObject/SoftObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
+#include "WidgetBlueprint.h"
 
 namespace
 {
@@ -51,6 +67,8 @@ namespace
 	constexpr const TCHAR* SkeletonAssetClass = TEXT("/Script/Engine.Skeleton");
 	constexpr const TCHAR* WorldAssetClass = TEXT("/Script/Engine.World");
 	constexpr const TCHAR* PhysicsAssetClass = TEXT("/Script/Engine.PhysicsAsset");
+	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
+	constexpr const TCHAR* NiagaraSystemAssetClass = TEXT("/Script/Niagara.NiagaraSystem");
 
 	enum class EUnrealAssistantExportValueType : uint8
 	{
@@ -184,6 +202,101 @@ namespace
 		FString Name;
 		FString ChildBone;
 		FString ParentBone;
+		bool bDisableCollision = false;
+		FString LinearXMotion;
+		FString LinearYMotion;
+		FString LinearZMotion;
+		FString AngularSwing1Motion;
+		FString AngularSwing2Motion;
+		FString AngularTwistMotion;
+	};
+
+	struct FUnrealAssistantStaticMeshSocketExport
+	{
+		FString Name;
+		FVector RelativeLocation = FVector::ZeroVector;
+		FRotator RelativeRotation = FRotator::ZeroRotator;
+		FVector RelativeScale = FVector::OneVector;
+		FString Tag;
+	};
+
+	struct FUnrealAssistantSkeletalSocketExport
+	{
+		FString Name;
+		FString BoneName;
+		FVector RelativeLocation = FVector::ZeroVector;
+		FRotator RelativeRotation = FRotator::ZeroRotator;
+		FVector RelativeScale = FVector::OneVector;
+		bool bForceAlwaysAnimated = false;
+	};
+
+	struct FUnrealAssistantSkeletonBoneExport
+	{
+		FString Name;
+		FString ParentName;
+	};
+
+	struct FUnrealAssistantVirtualBoneExport
+	{
+		FString Name;
+		FString SourceBone;
+		FString TargetBone;
+	};
+
+	struct FUnrealAssistantStaticMeshLodExport
+	{
+		int32 Index = 0;
+		int32 SectionCount = 0;
+		int32 VertexCount = 0;
+		int32 TriangleCount = 0;
+		int32 TexCoordCount = 0;
+	};
+
+	struct FUnrealAssistantSkeletalMeshLodExport
+	{
+		int32 Index = 0;
+		double ScreenSize = 0.0;
+	};
+
+	struct FUnrealAssistantCurveExport
+	{
+		FString Name;
+		FString Type;
+	};
+
+	struct FUnrealAssistantAnimAttributeExport
+	{
+		FString Identifier;
+		FString BoneName;
+		FString Type;
+	};
+
+	struct FUnrealAssistantPhysicsBodyExport
+	{
+		FString Name;
+		bool bConsiderForBounds = false;
+		bool bDoubleSidedGeometry = false;
+		FString SimplePhysicalMaterial;
+		int32 SphereCount = 0;
+		int32 BoxCount = 0;
+		int32 CapsuleCount = 0;
+		int32 ConvexCount = 0;
+	};
+
+	struct FUnrealAssistantWorldStreamingLevelExport
+	{
+		FString PackageName;
+		bool bShouldBeLoaded = false;
+		bool bShouldBeVisible = false;
+		bool bShouldBeVisibleInEditor = false;
+		FTransform Transform = FTransform::Identity;
+	};
+
+	struct FUnrealAssistantNiagaraParameterExport
+	{
+		FString Name;
+		FString Type;
+		FString Value;
 	};
 
 	template <typename EnumType>
@@ -261,7 +374,11 @@ namespace
 
 		if (AssetClass == Texture2DAssetClass)
 		{
-			return MakeSupport(TEXT("Texture2D"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("Texture2D"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/compression"),
+				TEXT("/sampling")
+			});
 		}
 
 		if (AssetClass == MaterialAssetClass)
@@ -271,42 +388,99 @@ namespace
 
 		if (AssetClass == MaterialInstanceAssetClass)
 		{
-			return MakeSupport(TEXT("MaterialInstance"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("MaterialInstance"), TEXT("deep_structured"), {
+				TEXT("/parent"),
+				TEXT("/defaults"),
+				TEXT("/base_property_overrides"),
+				TEXT("/parameter_overrides")
+			});
 		}
 
 		if (AssetClass == StaticMeshAssetClass)
 		{
-			return MakeSupport(TEXT("StaticMesh"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("StaticMesh"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/material_slots"),
+				TEXT("/sockets")
+			});
 		}
 
 		if (AssetClass == SkeletalMeshAssetClass)
 		{
-			return MakeSupport(TEXT("SkeletalMesh"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("SkeletalMesh"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/material_slots"),
+				TEXT("/sockets")
+			});
 		}
 
 		if (AssetClass == SkeletonAssetClass)
 		{
-			return MakeSupport(TEXT("Skeleton"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("Skeleton"), TEXT("deep_structured"), {
+				TEXT("/sockets"),
+				TEXT("/virtual_bones"),
+				TEXT("/animation_notifies"),
+				TEXT("/compatible_skeletons")
+			});
 		}
 
 		if (AssetClass == AnimSequenceAssetClass)
 		{
-			return MakeSupport(TEXT("AnimSequence"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("AnimSequence"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/additive"),
+				TEXT("/root_motion"),
+				TEXT("/notifies"),
+				TEXT("/sync_markers")
+			});
 		}
 
 		if (AssetClass == BlendSpaceAssetClass)
 		{
-			return MakeSupport(TEXT("BlendSpace"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("BlendSpace"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/axis_settings"),
+				TEXT("/samples")
+			});
 		}
 
 		if (AssetClass == WorldAssetClass)
 		{
-			return MakeSupport(TEXT("World"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("World"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/world_settings"),
+				TEXT("/streaming_levels")
+			});
 		}
 
 		if (AssetClass == PhysicsAssetClass)
 		{
-			return MakeSupport(TEXT("PhysicsAsset"), TEXT("summary_structured"), {});
+			return MakeSupport(TEXT("PhysicsAsset"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/bodies"),
+				TEXT("/constraints")
+			});
+		}
+
+		if (AssetClass == WidgetBlueprintAssetClass)
+		{
+			return MakeSupport(TEXT("WidgetBlueprint"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/variables"),
+				TEXT("/widget_tree"),
+				TEXT("/bindings"),
+				TEXT("/animations")
+			});
+		}
+
+		if (AssetClass == NiagaraSystemAssetClass)
+		{
+			return MakeSupport(TEXT("NiagaraSystem"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/fixed_bounds"),
+				TEXT("/emitters"),
+				TEXT("/user_parameters")
+			});
 		}
 
 		return MakeSupport(GetClassShortNameFromPathString(AssetClass), TEXT("generic"), {});
@@ -420,6 +594,36 @@ namespace
 		}
 	}
 
+	FString GetLinearConstraintMotionName(ELinearConstraintMotion Motion)
+	{
+		switch (Motion)
+		{
+		case LCM_Free:
+			return TEXT("Free");
+		case LCM_Limited:
+			return TEXT("Limited");
+		case LCM_Locked:
+			return TEXT("Locked");
+		default:
+			return FString::FromInt(static_cast<int32>(Motion));
+		}
+	}
+
+	FString GetAngularConstraintMotionName(EAngularConstraintMotion Motion)
+	{
+		switch (Motion)
+		{
+		case ACM_Free:
+			return TEXT("Free");
+		case ACM_Limited:
+			return TEXT("Limited");
+		case ACM_Locked:
+			return TEXT("Locked");
+		default:
+			return FString::FromInt(static_cast<int32>(Motion));
+		}
+	}
+
 	void WriteExportValue(const FUnrealAssistantExportValue& Value, const TSharedRef<TJsonWriter<>>& Writer)
 	{
 		switch (Value.Type)
@@ -473,6 +677,136 @@ namespace
 		Writer->WriteValue(TEXT("g"), Color.G);
 		Writer->WriteValue(TEXT("b"), Color.B);
 		Writer->WriteValue(TEXT("a"), Color.A);
+		Writer->WriteObjectEnd();
+	}
+
+	FString GetGuidString(const FGuid& Guid)
+	{
+		return Guid.IsValid() ? Guid.ToString(EGuidFormats::DigitsWithHyphensLower) : FString();
+	}
+
+	void WriteVectorObject(const FVector& Vector, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("x"), Vector.X);
+		Writer->WriteValue(TEXT("y"), Vector.Y);
+		Writer->WriteValue(TEXT("z"), Vector.Z);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteVector2DObject(const FVector2D& Vector, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("x"), Vector.X);
+		Writer->WriteValue(TEXT("y"), Vector.Y);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteRotatorObject(const FRotator& Rotator, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("pitch"), Rotator.Pitch);
+		Writer->WriteValue(TEXT("yaw"), Rotator.Yaw);
+		Writer->WriteValue(TEXT("roll"), Rotator.Roll);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteTransformObject(const FTransform& Transform, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("location"));
+		WriteVectorObject(Transform.GetLocation(), Writer);
+		Writer->WriteIdentifierPrefix(TEXT("rotation"));
+		WriteRotatorObject(Transform.Rotator(), Writer);
+		Writer->WriteIdentifierPrefix(TEXT("scale"));
+		WriteVectorObject(Transform.GetScale3D(), Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteBoxObject(const FBox& Box, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("min"));
+		WriteVectorObject(Box.Min, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("max"));
+		WriteVectorObject(Box.Max, Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteBoundsObject(const FBoxSphereBounds& Bounds, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("origin"));
+		WriteVectorObject(Bounds.Origin, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("box_extent"));
+		WriteVectorObject(Bounds.BoxExtent, Writer);
+		Writer->WriteValue(TEXT("sphere_radius"), Bounds.SphereRadius);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteWidgetNode(const UWidget* Widget, TSet<const UWidget*>& VisitedWidgets, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Widget == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		if (VisitedWidgets.Contains(Widget))
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("name"), Widget->GetName());
+			Writer->WriteValue(TEXT("reference_only"), true);
+			Writer->WriteObjectEnd();
+			return;
+		}
+
+		VisitedWidgets.Add(Widget);
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("name"), Widget->GetName());
+		Writer->WriteValue(TEXT("class"), Widget->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("label"), Widget->GetLabelText().ToString());
+		Writer->WriteValue(TEXT("tooltip_text"), Widget->GetToolTipText().ToString());
+		Writer->WriteValue(TEXT("accessible_text"), Widget->GetAccessibleText().ToString());
+		Writer->WriteValue(TEXT("visibility"), GetEnumValueName(Widget->GetVisibility()));
+		Writer->WriteValue(TEXT("render_opacity"), Widget->GetRenderOpacity());
+		Writer->WriteValue(TEXT("is_variable"), Widget->bIsVariable);
+
+		Writer->WriteArrayStart(TEXT("children"));
+		if (const UPanelWidget* PanelWidget = Cast<UPanelWidget>(Widget))
+		{
+			for (int32 ChildIndex = 0; ChildIndex < PanelWidget->GetChildrenCount(); ++ChildIndex)
+			{
+				WriteWidgetNode(PanelWidget->GetChildAt(ChildIndex), VisitedWidgets, Writer);
+			}
+		}
+		Writer->WriteArrayEnd();
+
+		Writer->WriteArrayStart(TEXT("named_slots"));
+		if (Widget->GetClass()->ImplementsInterface(UNamedSlotInterface::StaticClass()))
+		{
+			if (const INamedSlotInterface* NamedSlotWidget = Cast<INamedSlotInterface>(const_cast<UWidget*>(Widget)))
+			{
+				TArray<FName> SlotNames;
+				NamedSlotWidget->GetSlotNames(SlotNames);
+				Algo::Sort(SlotNames, [](const FName& Left, const FName& Right)
+				{
+					return Left.LexicalLess(Right);
+				});
+
+				for (const FName SlotName : SlotNames)
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("slot_name"), SlotName.ToString());
+					Writer->WriteIdentifierPrefix(TEXT("content"));
+					WriteWidgetNode(NamedSlotWidget->GetContentForSlot(SlotName), VisitedWidgets, Writer);
+					Writer->WriteObjectEnd();
+				}
+			}
+		}
+		Writer->WriteArrayEnd();
+
 		Writer->WriteObjectEnd();
 	}
 
@@ -921,6 +1255,240 @@ namespace
 		});
 	}
 
+	void CollectStaticMeshSockets(const UStaticMesh* StaticMesh, TArray<FUnrealAssistantStaticMeshSocketExport>& OutSockets)
+	{
+		if (StaticMesh == nullptr)
+		{
+			return;
+		}
+
+		OutSockets.Reserve(StaticMesh->Sockets.Num());
+		for (const TObjectPtr<UStaticMeshSocket>& Socket : StaticMesh->Sockets)
+		{
+			if (Socket == nullptr)
+			{
+				continue;
+			}
+
+			FUnrealAssistantStaticMeshSocketExport Export;
+			Export.Name = Socket->SocketName.ToString();
+			Export.RelativeLocation = Socket->RelativeLocation;
+			Export.RelativeRotation = Socket->RelativeRotation;
+			Export.RelativeScale = Socket->RelativeScale;
+			Export.Tag = Socket->Tag;
+			OutSockets.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutSockets, [](const FUnrealAssistantStaticMeshSocketExport& Left, const FUnrealAssistantStaticMeshSocketExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
+	void CollectStaticMeshLods(const UStaticMesh* StaticMesh, TArray<FUnrealAssistantStaticMeshLodExport>& OutLods)
+	{
+		if (StaticMesh == nullptr)
+		{
+			return;
+		}
+
+		const int32 LODCount = StaticMesh->GetNumLODs();
+		OutLods.Reserve(LODCount);
+		for (int32 LODIndex = 0; LODIndex < LODCount; ++LODIndex)
+		{
+			OutLods.Add({
+				LODIndex,
+				StaticMesh->GetNumSections(LODIndex),
+				StaticMesh->GetNumVertices(LODIndex),
+				StaticMesh->GetNumTriangles(LODIndex),
+				StaticMesh->GetNumTexCoords(LODIndex)
+			});
+		}
+	}
+
+	void AddSkeletalSocketExport(const USkeletalMeshSocket* Socket, TArray<FUnrealAssistantSkeletalSocketExport>& OutSockets)
+	{
+		if (Socket == nullptr)
+		{
+			return;
+		}
+
+		FUnrealAssistantSkeletalSocketExport Export;
+		Export.Name = Socket->SocketName.ToString();
+		Export.BoneName = Socket->BoneName.ToString();
+		Export.RelativeLocation = Socket->RelativeLocation;
+		Export.RelativeRotation = Socket->RelativeRotation;
+		Export.RelativeScale = Socket->RelativeScale;
+		Export.bForceAlwaysAnimated = Socket->bForceAlwaysAnimated;
+		OutSockets.Add(MoveTemp(Export));
+	}
+
+	void SortSkeletalSocketExports(TArray<FUnrealAssistantSkeletalSocketExport>& OutSockets)
+	{
+		Algo::Sort(OutSockets, [](const FUnrealAssistantSkeletalSocketExport& Left, const FUnrealAssistantSkeletalSocketExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
+	void CollectSkeletalMeshLods(const USkeletalMesh* SkeletalMesh, TArray<FUnrealAssistantSkeletalMeshLodExport>& OutLods)
+	{
+		if (SkeletalMesh == nullptr)
+		{
+			return;
+		}
+
+		const int32 LODCount = SkeletalMesh->GetLODNum();
+		OutLods.Reserve(LODCount);
+		for (int32 LODIndex = 0; LODIndex < LODCount; ++LODIndex)
+		{
+			const FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(LODIndex);
+			FUnrealAssistantSkeletalMeshLodExport Export;
+			Export.Index = LODIndex;
+			Export.ScreenSize = LODInfo != nullptr ? LODInfo->ScreenSize.GetValue() : 0.0;
+			OutLods.Add(MoveTemp(Export));
+		}
+	}
+
+	void CollectSkeletonBones(const USkeleton* Skeleton, TArray<FUnrealAssistantSkeletonBoneExport>& OutBones)
+	{
+		if (Skeleton == nullptr)
+		{
+			return;
+		}
+
+		const FReferenceSkeleton& ReferenceSkeleton = Skeleton->GetReferenceSkeleton();
+		OutBones.Reserve(ReferenceSkeleton.GetNum());
+		for (int32 BoneIndex = 0; BoneIndex < ReferenceSkeleton.GetNum(); ++BoneIndex)
+		{
+			const int32 ParentIndex = ReferenceSkeleton.GetParentIndex(BoneIndex);
+			OutBones.Add({
+				ReferenceSkeleton.GetBoneName(BoneIndex).ToString(),
+				ParentIndex != INDEX_NONE ? ReferenceSkeleton.GetBoneName(ParentIndex).ToString() : FString()
+			});
+		}
+	}
+
+	void CollectVirtualBones(const USkeleton* Skeleton, TArray<FUnrealAssistantVirtualBoneExport>& OutVirtualBones)
+	{
+		if (Skeleton == nullptr)
+		{
+			return;
+		}
+
+		const TArray<FVirtualBone>& VirtualBones = Skeleton->GetVirtualBones();
+		OutVirtualBones.Reserve(VirtualBones.Num());
+		for (const FVirtualBone& VirtualBone : VirtualBones)
+		{
+			OutVirtualBones.Add({
+				VirtualBone.VirtualBoneName.ToString(),
+				VirtualBone.SourceBoneName.ToString(),
+				VirtualBone.TargetBoneName.ToString()
+			});
+		}
+
+		Algo::Sort(OutVirtualBones, [](const FUnrealAssistantVirtualBoneExport& Left, const FUnrealAssistantVirtualBoneExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
+	void CollectWorldStreamingLevels(const UWorld* World, TArray<FUnrealAssistantWorldStreamingLevelExport>& OutLevels)
+	{
+		if (World == nullptr)
+		{
+			return;
+		}
+
+		OutLevels.Reserve(World->GetStreamingLevels().Num());
+		for (ULevelStreaming* StreamingLevel : World->GetStreamingLevels())
+		{
+			if (StreamingLevel == nullptr)
+			{
+				continue;
+			}
+
+			FUnrealAssistantWorldStreamingLevelExport Export;
+			Export.PackageName = StreamingLevel->GetWorldAssetPackageName();
+			Export.bShouldBeLoaded = StreamingLevel->ShouldBeLoaded();
+			Export.bShouldBeVisible = StreamingLevel->ShouldBeVisible();
+			Export.bShouldBeVisibleInEditor = StreamingLevel->GetShouldBeVisibleInEditor();
+			Export.Transform = StreamingLevel->LevelTransform;
+			OutLevels.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutLevels, [](const FUnrealAssistantWorldStreamingLevelExport& Left, const FUnrealAssistantWorldStreamingLevelExport& Right)
+		{
+			return Left.PackageName < Right.PackageName;
+		});
+	}
+
+	void CollectPhysicsBodies(const UPhysicsAsset* PhysicsAsset, TArray<FUnrealAssistantPhysicsBodyExport>& OutBodies)
+	{
+		if (PhysicsAsset == nullptr)
+		{
+			return;
+		}
+
+		TMap<int32, FString> BodyNamesByIndex;
+		for (const TPair<FName, int32>& Pair : PhysicsAsset->BodySetupIndexMap)
+		{
+			BodyNamesByIndex.Add(Pair.Value, Pair.Key.ToString());
+		}
+
+		OutBodies.Reserve(PhysicsAsset->SkeletalBodySetups.Num());
+		for (int32 BodyIndex = 0; BodyIndex < PhysicsAsset->SkeletalBodySetups.Num(); ++BodyIndex)
+		{
+			const USkeletalBodySetup* BodySetup = PhysicsAsset->SkeletalBodySetups[BodyIndex];
+			if (BodySetup == nullptr)
+			{
+				continue;
+			}
+
+			FUnrealAssistantPhysicsBodyExport Export;
+			Export.Name = BodyNamesByIndex.FindRef(BodyIndex);
+			Export.bConsiderForBounds = BodySetup->bConsiderForBounds;
+			Export.bDoubleSidedGeometry = BodySetup->bDoubleSidedGeometry;
+			Export.SimplePhysicalMaterial = GetStableAssetReference(BodySetup->PhysMaterial);
+			Export.SphereCount = BodySetup->AggGeom.SphereElems.Num();
+			Export.BoxCount = BodySetup->AggGeom.BoxElems.Num();
+			Export.CapsuleCount = BodySetup->AggGeom.SphylElems.Num();
+			Export.ConvexCount = BodySetup->AggGeom.ConvexElems.Num();
+			OutBodies.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutBodies, [](const FUnrealAssistantPhysicsBodyExport& Left, const FUnrealAssistantPhysicsBodyExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
+	void CollectNiagaraUserParameters(const FNiagaraUserRedirectionParameterStore& ParameterStore, TArray<FUnrealAssistantNiagaraParameterExport>& OutParameters)
+	{
+		TArray<FNiagaraVariable> Parameters;
+		ParameterStore.GetUserParameters(Parameters);
+
+		OutParameters.Reserve(Parameters.Num());
+		for (const FNiagaraVariable& Parameter : Parameters)
+		{
+			FUnrealAssistantNiagaraParameterExport Export;
+			Export.Name = Parameter.GetName().ToString();
+			Export.Type = Parameter.GetType().GetNameText().ToString();
+
+			if (const uint8* ValuePtr = ParameterStore.GetParameterData(Parameter))
+			{
+				Export.Value = Parameter.GetType().ToString(ValuePtr);
+			}
+
+			OutParameters.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutParameters, [](const FUnrealAssistantNiagaraParameterExport& Left, const FUnrealAssistantNiagaraParameterExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
 	int32 CountValidActors(const ULevel* Level)
 	{
 		if (Level == nullptr)
@@ -1173,10 +1741,23 @@ namespace
 			Writer->WriteValue(TEXT("pixel_format"), GetPixelFormatString(Texture->GetPixelFormat()));
 			Writer->WriteValue(TEXT("srgb"), Texture->SRGB);
 			Writer->WriteValue(TEXT("lod_group"), UTexture::GetTextureGroupString(Texture->LODGroup));
-			Writer->WriteValue(TEXT("mip_gen_settings"), UTexture::GetMipGenSettingsString(Texture->MipGenSettings));
-			Writer->WriteValue(TEXT("address_x"), FString::FromInt(static_cast<int32>(Texture->AddressX)));
-			Writer->WriteValue(TEXT("address_y"), FString::FromInt(static_cast<int32>(Texture->AddressY)));
+			Writer->WriteValue(TEXT("lod_bias"), Texture->LODBias);
 			Writer->WriteValue(TEXT("virtual_texture_streaming"), Texture->VirtualTextureStreaming);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("compression"));
+			Writer->WriteValue(TEXT("settings"), GetEnumValueName(static_cast<TextureCompressionSettings>(Texture->CompressionSettings)));
+			Writer->WriteValue(TEXT("no_alpha"), Texture->CompressionNoAlpha);
+			Writer->WriteValue(TEXT("y_co_cg"), Texture->CompressionYCoCg);
+			Writer->WriteValue(TEXT("lossy_compression_amount"), GetEnumValueName(static_cast<ETextureLossyCompressionAmount>(Texture->LossyCompressionAmount)));
+			Writer->WriteValue(TEXT("is_normal_map"), Texture->IsNormalMap());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("sampling"));
+			Writer->WriteValue(TEXT("filter"), GetEnumValueName(static_cast<TextureFilter>(Texture->Filter)));
+			Writer->WriteValue(TEXT("mip_gen_settings"), UTexture::GetMipGenSettingsString(Texture->MipGenSettings));
+			Writer->WriteValue(TEXT("address_x"), GetEnumValueName(static_cast<TextureAddress>(Texture->AddressX)));
+			Writer->WriteValue(TEXT("address_y"), GetEnumValueName(static_cast<TextureAddress>(Texture->AddressY)));
 			Writer->WriteObjectEnd();
 		}
 
@@ -1303,14 +1884,118 @@ namespace
 		Writer->WriteObjectStart(TEXT("metadata"));
 		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
 		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
-		Writer->WriteValue(TEXT("parent"), GetStableAssetReference(MaterialInstance->Parent));
 		Writer->WriteObjectEnd();
 
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
+			const FMaterialInstanceBasePropertyOverrides& BaseOverrides = MaterialInstance->BasePropertyOverrides;
+
+			Writer->WriteObjectStart(TEXT("parent"));
+			Writer->WriteValue(TEXT("asset_path"), GetStableAssetReference(MaterialInstance->Parent));
+			Writer->WriteValue(TEXT("class"), MaterialInstance->Parent != nullptr ? MaterialInstance->Parent->GetClass()->GetPathName() : FString());
+			Writer->WriteObjectEnd();
+
 			Writer->WriteObjectStart(TEXT("defaults"));
 			Writer->WriteValue(TEXT("blend_mode"), GetBlendModeName(MaterialInstance->GetBlendMode()));
 			Writer->WriteValue(TEXT("two_sided"), MaterialInstance->IsTwoSided());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("base_property_overrides"));
+			Writer->WriteValue(TEXT("override_blend_mode"), BaseOverrides.bOverride_BlendMode);
+			if (BaseOverrides.bOverride_BlendMode)
+			{
+				Writer->WriteValue(TEXT("blend_mode"), GetBlendModeName(BaseOverrides.BlendMode));
+			}
+
+			Writer->WriteValue(TEXT("override_shading_model"), BaseOverrides.bOverride_ShadingModel);
+			if (BaseOverrides.bOverride_ShadingModel)
+			{
+				Writer->WriteValue(TEXT("shading_model"), GetEnumValueName(static_cast<EMaterialShadingModel>(BaseOverrides.ShadingModel)));
+			}
+
+			Writer->WriteValue(TEXT("override_opacity_mask_clip_value"), BaseOverrides.bOverride_OpacityMaskClipValue);
+			if (BaseOverrides.bOverride_OpacityMaskClipValue)
+			{
+				Writer->WriteValue(TEXT("opacity_mask_clip_value"), BaseOverrides.OpacityMaskClipValue);
+			}
+
+			Writer->WriteValue(TEXT("override_two_sided"), BaseOverrides.bOverride_TwoSided);
+			if (BaseOverrides.bOverride_TwoSided)
+			{
+				Writer->WriteValue(TEXT("two_sided"), BaseOverrides.TwoSided);
+			}
+
+			Writer->WriteValue(TEXT("override_dithered_lod_transition"), BaseOverrides.bOverride_DitheredLODTransition);
+			if (BaseOverrides.bOverride_DitheredLODTransition)
+			{
+				Writer->WriteValue(TEXT("dithered_lod_transition"), BaseOverrides.DitheredLODTransition);
+			}
+
+			Writer->WriteValue(TEXT("override_cast_dynamic_shadow_as_masked"), BaseOverrides.bOverride_CastDynamicShadowAsMasked);
+			if (BaseOverrides.bOverride_CastDynamicShadowAsMasked)
+			{
+				Writer->WriteValue(TEXT("cast_dynamic_shadow_as_masked"), BaseOverrides.bCastDynamicShadowAsMasked);
+			}
+
+			Writer->WriteValue(TEXT("override_is_thin_surface"), BaseOverrides.bOverride_bIsThinSurface);
+			if (BaseOverrides.bOverride_bIsThinSurface)
+			{
+				Writer->WriteValue(TEXT("is_thin_surface"), BaseOverrides.bIsThinSurface);
+			}
+
+			Writer->WriteValue(TEXT("override_output_translucent_velocity"), BaseOverrides.bOverride_OutputTranslucentVelocity);
+			if (BaseOverrides.bOverride_OutputTranslucentVelocity)
+			{
+				Writer->WriteValue(TEXT("output_translucent_velocity"), BaseOverrides.bOutputTranslucentVelocity);
+			}
+
+			Writer->WriteValue(TEXT("override_has_pixel_animation"), BaseOverrides.bOverride_bHasPixelAnimation);
+			if (BaseOverrides.bOverride_bHasPixelAnimation)
+			{
+				Writer->WriteValue(TEXT("has_pixel_animation"), BaseOverrides.bHasPixelAnimation);
+			}
+
+			Writer->WriteValue(TEXT("override_enable_tessellation"), BaseOverrides.bOverride_bEnableTessellation);
+			if (BaseOverrides.bOverride_bEnableTessellation)
+			{
+				Writer->WriteValue(TEXT("enable_tessellation"), BaseOverrides.bEnableTessellation);
+			}
+
+			Writer->WriteValue(TEXT("override_displacement_scaling"), BaseOverrides.bOverride_DisplacementScaling);
+			if (BaseOverrides.bOverride_DisplacementScaling)
+			{
+				Writer->WriteObjectStart(TEXT("displacement_scaling"));
+				Writer->WriteValue(TEXT("magnitude"), BaseOverrides.DisplacementScaling.Magnitude);
+				Writer->WriteValue(TEXT("center"), BaseOverrides.DisplacementScaling.Center);
+				Writer->WriteObjectEnd();
+			}
+
+			Writer->WriteValue(TEXT("override_enable_displacement_fade"), BaseOverrides.bOverride_bEnableDisplacementFade);
+			if (BaseOverrides.bOverride_bEnableDisplacementFade)
+			{
+				Writer->WriteValue(TEXT("enable_displacement_fade"), BaseOverrides.bEnableDisplacementFade);
+			}
+
+			Writer->WriteValue(TEXT("override_displacement_fade_range"), BaseOverrides.bOverride_DisplacementFadeRange);
+			if (BaseOverrides.bOverride_DisplacementFadeRange)
+			{
+				Writer->WriteObjectStart(TEXT("displacement_fade_range"));
+				Writer->WriteValue(TEXT("start_size_pixels"), BaseOverrides.DisplacementFadeRange.StartSizePixels);
+				Writer->WriteValue(TEXT("end_size_pixels"), BaseOverrides.DisplacementFadeRange.EndSizePixels);
+				Writer->WriteObjectEnd();
+			}
+
+			Writer->WriteValue(TEXT("override_max_world_position_offset_displacement"), BaseOverrides.bOverride_MaxWorldPositionOffsetDisplacement);
+			if (BaseOverrides.bOverride_MaxWorldPositionOffsetDisplacement)
+			{
+				Writer->WriteValue(TEXT("max_world_position_offset_displacement"), BaseOverrides.MaxWorldPositionOffsetDisplacement);
+			}
+
+			Writer->WriteValue(TEXT("override_compatible_with_lumen_card_sharing"), BaseOverrides.bOverride_CompatibleWithLumenCardSharing);
+			if (BaseOverrides.bOverride_CompatibleWithLumenCardSharing)
+			{
+				Writer->WriteValue(TEXT("compatible_with_lumen_card_sharing"), BaseOverrides.bCompatibleWithLumenCardSharing);
+			}
 			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectStart(TEXT("parameter_overrides"));
@@ -1375,9 +2060,13 @@ namespace
 		}
 
 		TArray<FUnrealAssistantMeshMaterialSlotExport> MaterialSlots;
+		TArray<FUnrealAssistantStaticMeshSocketExport> Sockets;
+		TArray<FUnrealAssistantStaticMeshLodExport> Lods;
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			CollectStaticMeshMaterialSlots(StaticMesh, MaterialSlots);
+			CollectStaticMeshSockets(StaticMesh, Sockets);
+			CollectStaticMeshLods(StaticMesh, Lods);
 		}
 
 		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
@@ -1388,12 +2077,32 @@ namespace
 
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
+			const UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+
 			Writer->WriteObjectStart(TEXT("defaults"));
 			Writer->WriteValue(TEXT("lod_count"), StaticMesh->GetNumLODs());
 			Writer->WriteValue(TEXT("material_slot_count"), StaticMesh->GetStaticMaterials().Num());
+			Writer->WriteValue(TEXT("socket_count"), Sockets.Num());
 			Writer->WriteValue(TEXT("light_map_resolution"), StaticMesh->GetLightMapResolution());
+			Writer->WriteValue(TEXT("light_map_coordinate_index"), StaticMesh->GetLightMapCoordinateIndex());
 			Writer->WriteValue(TEXT("nanite_enabled"), StaticMesh->IsNaniteEnabled());
 			Writer->WriteObjectEnd();
+
+			Writer->WriteIdentifierPrefix(TEXT("bounds"));
+			WriteBoundsObject(StaticMesh->GetBounds(), Writer);
+
+			Writer->WriteArrayStart(TEXT("lods"));
+			for (const FUnrealAssistantStaticMeshLodExport& LOD : Lods)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("index"), LOD.Index);
+				Writer->WriteValue(TEXT("section_count"), LOD.SectionCount);
+				Writer->WriteValue(TEXT("vertex_count"), LOD.VertexCount);
+				Writer->WriteValue(TEXT("triangle_count"), LOD.TriangleCount);
+				Writer->WriteValue(TEXT("tex_coord_count"), LOD.TexCoordCount);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
 
 			Writer->WriteArrayStart(TEXT("material_slots"));
 			for (const FUnrealAssistantMeshMaterialSlotExport& Slot : MaterialSlots)
@@ -1405,6 +2114,38 @@ namespace
 				Writer->WriteObjectEnd();
 			}
 			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("sockets"));
+			for (const FUnrealAssistantStaticMeshSocketExport& Socket : Sockets)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Socket.Name);
+				Writer->WriteValue(TEXT("tag"), Socket.Tag);
+				Writer->WriteIdentifierPrefix(TEXT("relative_transform"));
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("location"));
+				WriteVectorObject(Socket.RelativeLocation, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("rotation"));
+				WriteRotatorObject(Socket.RelativeRotation, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("scale"));
+				WriteVectorObject(Socket.RelativeScale, Writer);
+				Writer->WriteObjectEnd();
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("collision"));
+			Writer->WriteValue(TEXT("has_body_setup"), BodySetup != nullptr);
+			if (BodySetup != nullptr)
+			{
+				Writer->WriteValue(TEXT("simple_physical_material"), GetStableAssetReference(BodySetup->PhysMaterial));
+				Writer->WriteValue(TEXT("double_sided_geometry"), BodySetup->bDoubleSidedGeometry);
+				Writer->WriteValue(TEXT("sphere_count"), BodySetup->AggGeom.SphereElems.Num());
+				Writer->WriteValue(TEXT("box_count"), BodySetup->AggGeom.BoxElems.Num());
+				Writer->WriteValue(TEXT("capsule_count"), BodySetup->AggGeom.SphylElems.Num());
+				Writer->WriteValue(TEXT("convex_count"), BodySetup->AggGeom.ConvexElems.Num());
+			}
+			Writer->WriteObjectEnd();
 		}
 
 		Writer->WriteObjectEnd();
@@ -1431,25 +2172,28 @@ namespace
 		}
 
 		TArray<FUnrealAssistantMeshMaterialSlotExport> MaterialSlots;
-		TArray<FString> SocketNames;
+		TArray<FUnrealAssistantSkeletalSocketExport> Sockets;
+		TArray<FUnrealAssistantSkeletalMeshLodExport> Lods;
+		TArray<FString> MorphTargetNames;
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			CollectSkeletalMeshMaterialSlots(SkeletalMesh, MaterialSlots);
-
-			TSet<FString> UniqueSockets;
 			for (USkeletalMeshSocket* Socket : SkeletalMesh->GetActiveSocketList())
 			{
-				if (Socket != nullptr)
+				AddSkeletalSocketExport(Socket, Sockets);
+			}
+			SortSkeletalSocketExports(Sockets);
+			CollectSkeletalMeshLods(SkeletalMesh, Lods);
+
+			MorphTargetNames.Reserve(SkeletalMesh->GetMorphTargets().Num());
+			for (const TObjectPtr<UMorphTarget>& MorphTarget : SkeletalMesh->GetMorphTargets())
+			{
+				if (MorphTarget != nullptr)
 				{
-					UniqueSockets.Add(Socket->SocketName.ToString());
+					MorphTargetNames.Add(MorphTarget->GetName());
 				}
 			}
-			SocketNames.Reserve(UniqueSockets.Num());
-			for (const FString& SocketName : UniqueSockets)
-			{
-				SocketNames.Add(SocketName);
-			}
-			Algo::Sort(SocketNames);
+			Algo::Sort(MorphTargetNames);
 		}
 
 		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
@@ -1464,9 +2208,34 @@ namespace
 			Writer->WriteObjectStart(TEXT("defaults"));
 			Writer->WriteValue(TEXT("lod_count"), SkeletalMesh->GetLODNum());
 			Writer->WriteValue(TEXT("material_slot_count"), SkeletalMesh->GetMaterials().Num());
-			Writer->WriteValue(TEXT("socket_count"), SocketNames.Num());
+			Writer->WriteValue(TEXT("socket_count"), Sockets.Num());
+			Writer->WriteValue(TEXT("bone_count"), SkeletalMesh->GetRefSkeleton().GetNum());
+			Writer->WriteValue(TEXT("morph_target_count"), MorphTargetNames.Num());
 			Writer->WriteValue(TEXT("nanite_enabled"), SkeletalMesh->IsNaniteEnabled());
 			Writer->WriteObjectEnd();
+
+			Writer->WriteIdentifierPrefix(TEXT("bounds"));
+			Writer->WriteObjectStart();
+			Writer->WriteIdentifierPrefix(TEXT("current"));
+			WriteBoundsObject(SkeletalMesh->GetBounds(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("imported"));
+			WriteBoundsObject(SkeletalMesh->GetImportedBounds(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("positive_extension"));
+			WriteVectorObject(SkeletalMesh->GetPositiveBoundsExtension(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("negative_extension"));
+			WriteVectorObject(SkeletalMesh->GetNegativeBoundsExtension(), Writer);
+			Writer->WriteValue(TEXT("physics_asset"), GetStableAssetReference(SkeletalMesh->GetPhysicsAsset()));
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("lods"));
+			for (const FUnrealAssistantSkeletalMeshLodExport& LOD : Lods)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("index"), LOD.Index);
+				Writer->WriteValue(TEXT("screen_size"), LOD.ScreenSize);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
 
 			Writer->WriteArrayStart(TEXT("material_slots"));
 			for (const FUnrealAssistantMeshMaterialSlotExport& Slot : MaterialSlots)
@@ -1479,7 +2248,27 @@ namespace
 			}
 			Writer->WriteArrayEnd();
 
-			WriteStringArrayField(TEXT("sockets"), SocketNames, Writer);
+			Writer->WriteArrayStart(TEXT("sockets"));
+			for (const FUnrealAssistantSkeletalSocketExport& Socket : Sockets)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Socket.Name);
+				Writer->WriteValue(TEXT("bone_name"), Socket.BoneName);
+				Writer->WriteValue(TEXT("force_always_animated"), Socket.bForceAlwaysAnimated);
+				Writer->WriteIdentifierPrefix(TEXT("relative_transform"));
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("location"));
+				WriteVectorObject(Socket.RelativeLocation, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("rotation"));
+				WriteRotatorObject(Socket.RelativeRotation, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("scale"));
+				WriteVectorObject(Socket.RelativeScale, Writer);
+				Writer->WriteObjectEnd();
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			WriteStringArrayField(TEXT("morph_targets"), MorphTargetNames, Writer);
 		}
 
 		Writer->WriteObjectEnd();
@@ -1505,27 +2294,33 @@ namespace
 			return false;
 		}
 
-		TArray<FString> BoneNames;
-		TArray<FString> SocketNames;
+		TArray<FUnrealAssistantSkeletonBoneExport> Bones;
+		TArray<FUnrealAssistantSkeletalSocketExport> Sockets;
+		TArray<FUnrealAssistantVirtualBoneExport> VirtualBones;
 		TArray<FString> AnimationNotifyNames;
+		TArray<FString> CompatibleSkeletons;
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
-			const FReferenceSkeleton& ReferenceSkeleton = Skeleton->GetReferenceSkeleton();
-			BoneNames.Reserve(ReferenceSkeleton.GetNum());
-			for (int32 BoneIndex = 0; BoneIndex < ReferenceSkeleton.GetNum(); ++BoneIndex)
-			{
-				BoneNames.Add(ReferenceSkeleton.GetBoneName(BoneIndex).ToString());
-			}
+			CollectSkeletonBones(Skeleton, Bones);
+			CollectVirtualBones(Skeleton, VirtualBones);
 
-			SocketNames.Reserve(Skeleton->Sockets.Num());
 			for (const TObjectPtr<USkeletalMeshSocket>& Socket : Skeleton->Sockets)
 			{
-				if (Socket != nullptr)
+				AddSkeletalSocketExport(Socket, Sockets);
+			}
+			SortSkeletalSocketExports(Sockets);
+
+			const TArray<TSoftObjectPtr<USkeleton>>& CompatibleSkeletonRefs = Skeleton->GetCompatibleSkeletons();
+			CompatibleSkeletons.Reserve(CompatibleSkeletonRefs.Num());
+			for (const TSoftObjectPtr<USkeleton>& CompatibleSkeleton : CompatibleSkeletonRefs)
+			{
+				const FSoftObjectPath SoftObjectPath = CompatibleSkeleton.ToSoftObjectPath();
+				if (SoftObjectPath.IsValid())
 				{
-					SocketNames.Add(Socket->SocketName.ToString());
+					CompatibleSkeletons.Add(SoftObjectPath.GetAssetPathString());
 				}
 			}
-			Algo::Sort(SocketNames);
+			Algo::Sort(CompatibleSkeletons);
 
 			TArray<FName> AnimationNotifies;
 			Skeleton->CollectAnimationNotifies(AnimationNotifies);
@@ -1541,19 +2336,63 @@ namespace
 		Writer->WriteObjectStart(TEXT("metadata"));
 		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
 		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("guid"), GetGuidString(Skeleton->GetGuid()));
+		Writer->WriteValue(TEXT("virtual_bone_guid"), GetGuidString(Skeleton->GetVirtualBoneGuid()));
 		Writer->WriteObjectEnd();
 
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			Writer->WriteObjectStart(TEXT("defaults"));
-			Writer->WriteValue(TEXT("bone_count"), BoneNames.Num());
-			Writer->WriteValue(TEXT("socket_count"), SocketNames.Num());
+			Writer->WriteValue(TEXT("bone_count"), Bones.Num());
+			Writer->WriteValue(TEXT("socket_count"), Sockets.Num());
+			Writer->WriteValue(TEXT("virtual_bone_count"), VirtualBones.Num());
 			Writer->WriteValue(TEXT("animation_notify_count"), AnimationNotifyNames.Num());
+			Writer->WriteValue(TEXT("compatible_skeleton_count"), CompatibleSkeletons.Num());
 			Writer->WriteObjectEnd();
 
-			WriteStringArrayField(TEXT("bones"), BoneNames, Writer);
-			WriteStringArrayField(TEXT("sockets"), SocketNames, Writer);
+			Writer->WriteArrayStart(TEXT("bones"));
+			for (const FUnrealAssistantSkeletonBoneExport& Bone : Bones)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Bone.Name);
+				Writer->WriteValue(TEXT("parent"), Bone.ParentName);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("virtual_bones"));
+			for (const FUnrealAssistantVirtualBoneExport& VirtualBone : VirtualBones)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), VirtualBone.Name);
+				Writer->WriteValue(TEXT("source_bone"), VirtualBone.SourceBone);
+				Writer->WriteValue(TEXT("target_bone"), VirtualBone.TargetBone);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("sockets"));
+			for (const FUnrealAssistantSkeletalSocketExport& Socket : Sockets)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Socket.Name);
+				Writer->WriteValue(TEXT("bone_name"), Socket.BoneName);
+				Writer->WriteValue(TEXT("force_always_animated"), Socket.bForceAlwaysAnimated);
+				Writer->WriteIdentifierPrefix(TEXT("relative_transform"));
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("location"));
+				WriteVectorObject(Socket.RelativeLocation, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("rotation"));
+				WriteRotatorObject(Socket.RelativeRotation, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("scale"));
+				WriteVectorObject(Socket.RelativeScale, Writer);
+				Writer->WriteObjectEnd();
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
 			WriteStringArrayField(TEXT("animation_notifies"), AnimationNotifyNames, Writer);
+			WriteStringArrayField(TEXT("compatible_skeletons"), CompatibleSkeletons, Writer);
 		}
 
 		Writer->WriteObjectEnd();
@@ -1580,13 +2419,74 @@ namespace
 		}
 
 		int32 NumberOfFrames = 0;
+		int32 NumberOfKeys = 0;
+		FFrameRate FrameRate(0, 1);
+		TArray<FString> BoneTracks;
+		TArray<FUnrealAssistantCurveExport> FloatCurves;
+		TArray<FUnrealAssistantAnimAttributeExport> Attributes;
+		TArray<FString> SyncMarkers;
 		TArray<FUnrealAssistantAnimNotifyExport> Notifies;
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			if (const IAnimationDataModel* DataModel = AnimSequence->GetDataModel())
 			{
 				NumberOfFrames = DataModel->GetNumberOfFrames();
+				NumberOfKeys = DataModel->GetNumberOfKeys();
+				FrameRate = DataModel->GetFrameRate();
+
+				TArray<FName> BoneTrackNames;
+				DataModel->GetBoneTrackNames(BoneTrackNames);
+				BoneTracks.Reserve(BoneTrackNames.Num());
+				for (const FName TrackName : BoneTrackNames)
+				{
+					BoneTracks.Add(TrackName.ToString());
+				}
+				Algo::Sort(BoneTracks);
+
+				const TArray<FFloatCurve>& DataCurves = DataModel->GetFloatCurves();
+				FloatCurves.Reserve(DataCurves.Num());
+				for (const FFloatCurve& Curve : DataCurves)
+				{
+					FloatCurves.Add({
+						Curve.GetName().ToString(),
+						TEXT("float")
+					});
+				}
+				Algo::Sort(FloatCurves, [](const FUnrealAssistantCurveExport& Left, const FUnrealAssistantCurveExport& Right)
+				{
+					return Left.Name < Right.Name;
+				});
+
+				TArrayView<const FAnimatedBoneAttribute> AnimatedAttributes = DataModel->GetAttributes();
+				Attributes.Reserve(AnimatedAttributes.Num());
+				for (const FAnimatedBoneAttribute& Attribute : AnimatedAttributes)
+				{
+					FUnrealAssistantAnimAttributeExport Export;
+					Export.Identifier = Attribute.Identifier.GetName().ToString();
+					Export.BoneName = Attribute.Identifier.GetBoneName().ToString();
+					Export.Type = Attribute.Identifier.GetType() != nullptr ? Attribute.Identifier.GetType()->GetName() : FString();
+					Attributes.Add(MoveTemp(Export));
+				}
+				Algo::Sort(Attributes, [](const FUnrealAssistantAnimAttributeExport& Left, const FUnrealAssistantAnimAttributeExport& Right)
+				{
+					if (Left.BoneName == Right.BoneName)
+					{
+						return Left.Identifier < Right.Identifier;
+					}
+					return Left.BoneName < Right.BoneName;
+				});
 			}
+
+			if (TArray<FName>* UniqueMarkerNames = AnimSequence->GetUniqueMarkerNames())
+			{
+				SyncMarkers.Reserve(UniqueMarkerNames->Num());
+				for (const FName MarkerName : *UniqueMarkerNames)
+				{
+					SyncMarkers.Add(MarkerName.ToString());
+				}
+				Algo::Sort(SyncMarkers);
+			}
+
 			CollectAnimNotifyExports(AnimSequence->Notifies, Notifies, true);
 		}
 
@@ -1602,9 +2502,52 @@ namespace
 			Writer->WriteObjectStart(TEXT("defaults"));
 			Writer->WriteValue(TEXT("play_length"), AnimSequence->GetPlayLength());
 			Writer->WriteValue(TEXT("number_of_frames"), NumberOfFrames);
+			Writer->WriteValue(TEXT("number_of_keys"), NumberOfKeys);
+			Writer->WriteValue(TEXT("frame_rate_numerator"), FrameRate.Numerator);
+			Writer->WriteValue(TEXT("frame_rate_denominator"), FrameRate.Denominator);
 			Writer->WriteValue(TEXT("rate_scale"), AnimSequence->RateScale);
+			Writer->WriteValue(TEXT("interpolation"), GetEnumValueName(static_cast<EAnimInterpolationType>(AnimSequence->Interpolation)));
+			Writer->WriteValue(TEXT("retarget_source"), AnimSequence->RetargetSource.ToString());
 			Writer->WriteObjectEnd();
 
+			Writer->WriteObjectStart(TEXT("additive"));
+			Writer->WriteValue(TEXT("type"), GetEnumValueName(AnimSequence->GetAdditiveAnimType()));
+			Writer->WriteValue(TEXT("ref_pose_type"), GetEnumValueName(static_cast<EAdditiveBasePoseType>(AnimSequence->RefPoseType)));
+			Writer->WriteValue(TEXT("ref_frame_index"), AnimSequence->RefFrameIndex);
+			Writer->WriteValue(TEXT("ref_pose_sequence"), GetStableAssetReference(AnimSequence->RefPoseSeq));
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("root_motion"));
+			Writer->WriteValue(TEXT("enable_root_motion"), AnimSequence->bEnableRootMotion);
+			Writer->WriteValue(TEXT("root_motion_root_lock"), GetEnumValueName(static_cast<ERootMotionRootLock::Type>(AnimSequence->RootMotionRootLock)));
+			Writer->WriteValue(TEXT("force_root_lock"), AnimSequence->bForceRootLock);
+			Writer->WriteValue(TEXT("use_normalized_root_motion_scale"), AnimSequence->bUseNormalizedRootMotionScale);
+			Writer->WriteObjectEnd();
+
+			WriteStringArrayField(TEXT("bone_tracks"), BoneTracks, Writer);
+
+			Writer->WriteArrayStart(TEXT("float_curves"));
+			for (const FUnrealAssistantCurveExport& Curve : FloatCurves)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Curve.Name);
+				Writer->WriteValue(TEXT("type"), Curve.Type);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("attributes"));
+			for (const FUnrealAssistantAnimAttributeExport& Attribute : Attributes)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Attribute.Identifier);
+				Writer->WriteValue(TEXT("bone_name"), Attribute.BoneName);
+				Writer->WriteValue(TEXT("type"), Attribute.Type);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			WriteStringArrayField(TEXT("sync_markers"), SyncMarkers, Writer);
 			WriteAnimNotifyArray(TEXT("notifies"), Notifies, true, Writer);
 		}
 
@@ -1646,7 +2589,11 @@ namespace
 			Writer->WriteObjectStart(TEXT("defaults"));
 			Writer->WriteValue(TEXT("sample_count"), BlendSpace->GetBlendSamples().Num());
 			Writer->WriteValue(TEXT("loop"), BlendSpace->bLoop);
+			Writer->WriteValue(TEXT("allow_marker_based_sync"), BlendSpace->bAllowMarkerBasedSync);
+			Writer->WriteValue(TEXT("target_weight_interpolation_speed_per_sec"), BlendSpace->TargetWeightInterpolationSpeedPerSec);
+			Writer->WriteObjectEnd();
 
+			Writer->WriteObjectStart(TEXT("axis_settings"));
 			Writer->WriteObjectStart(TEXT("axis_x"));
 			Writer->WriteValue(TEXT("name"), AxisX.DisplayName);
 			Writer->WriteValue(TEXT("min"), AxisX.Min);
@@ -1703,18 +2650,10 @@ namespace
 			return false;
 		}
 
-		TArray<FString> StreamingLevelNames;
+		TArray<FUnrealAssistantWorldStreamingLevelExport> StreamingLevels;
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
-			StreamingLevelNames.Reserve(World->GetStreamingLevels().Num());
-			for (ULevelStreaming* StreamingLevel : World->GetStreamingLevels())
-			{
-				if (StreamingLevel != nullptr)
-				{
-					StreamingLevelNames.Add(StreamingLevel->GetWorldAssetPackageName());
-				}
-			}
-			Algo::Sort(StreamingLevelNames);
+			CollectWorldStreamingLevels(World, StreamingLevels);
 		}
 
 		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
@@ -1725,13 +2664,44 @@ namespace
 
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
+			const AWorldSettings* WorldSettings = World->GetWorldSettings(false, false);
+			const ULevel* CurrentLevel = World->GetCurrentLevel();
+
 			Writer->WriteObjectStart(TEXT("defaults"));
 			Writer->WriteValue(TEXT("world_type"), GetWorldTypeName(static_cast<EWorldType::Type>(World->WorldType)));
+			Writer->WriteValue(TEXT("level_count"), World->GetNumLevels());
+			Writer->WriteValue(TEXT("is_partitioned_world"), World->IsPartitionedWorld());
 			Writer->WriteValue(TEXT("persistent_level_actor_count"), CountValidActors(World->PersistentLevel));
-			Writer->WriteValue(TEXT("streaming_level_count"), StreamingLevelNames.Num());
+			Writer->WriteValue(TEXT("streaming_level_count"), StreamingLevels.Num());
+			Writer->WriteValue(TEXT("current_level"), CurrentLevel != nullptr ? CurrentLevel->GetOutermost()->GetName() : FString());
 			Writer->WriteObjectEnd();
 
-			WriteStringArrayField(TEXT("streaming_levels"), StreamingLevelNames, Writer);
+			Writer->WriteObjectStart(TEXT("world_settings"));
+			Writer->WriteValue(TEXT("class"), WorldSettings != nullptr ? WorldSettings->GetClass()->GetPathName() : FString());
+			if (WorldSettings != nullptr)
+			{
+				Writer->WriteValue(TEXT("world_to_meters"), WorldSettings->WorldToMeters);
+				Writer->WriteValue(TEXT("enable_world_bounds_checks"), WorldSettings->AreWorldBoundsChecksEnabled());
+				Writer->WriteValue(TEXT("kill_z"), WorldSettings->KillZ);
+				Writer->WriteValue(TEXT("global_gravity_set"), WorldSettings->bGlobalGravitySet);
+				Writer->WriteValue(TEXT("world_gravity_z"), WorldSettings->WorldGravityZ);
+				Writer->WriteValue(TEXT("default_game_mode"), WorldSettings->DefaultGameMode != nullptr ? WorldSettings->DefaultGameMode->GetPathName() : FString());
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("streaming_levels"));
+			for (const FUnrealAssistantWorldStreamingLevelExport& StreamingLevel : StreamingLevels)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("package_name"), StreamingLevel.PackageName);
+				Writer->WriteValue(TEXT("should_be_loaded"), StreamingLevel.bShouldBeLoaded);
+				Writer->WriteValue(TEXT("should_be_visible"), StreamingLevel.bShouldBeVisible);
+				Writer->WriteValue(TEXT("should_be_visible_in_editor"), StreamingLevel.bShouldBeVisibleInEditor);
+				Writer->WriteIdentifierPrefix(TEXT("level_transform"));
+				WriteTransformObject(StreamingLevel.Transform, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
 		}
 
 		Writer->WriteObjectEnd();
@@ -1757,30 +2727,12 @@ namespace
 			return false;
 		}
 
-		TArray<FString> BodyNames;
+		TArray<FUnrealAssistantPhysicsBodyExport> Bodies;
 		TArray<FUnrealAssistantPhysicsConstraintExport> Constraints;
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			PhysicsAsset->UpdateBodySetupIndexMap();
-
-			TArray<TPair<FName, int32>> SortedBodyNames;
-			for (const TPair<FName, int32>& Pair : PhysicsAsset->BodySetupIndexMap)
-			{
-				SortedBodyNames.Emplace(Pair.Key, Pair.Value);
-			}
-			Algo::Sort(SortedBodyNames, [](const TPair<FName, int32>& Left, const TPair<FName, int32>& Right)
-			{
-				if (Left.Value == Right.Value)
-				{
-					return Left.Key.LexicalLess(Right.Key);
-				}
-
-				return Left.Value < Right.Value;
-			});
-			for (const TPair<FName, int32>& Pair : SortedBodyNames)
-			{
-				BodyNames.Add(Pair.Key.ToString());
-			}
+			CollectPhysicsBodies(PhysicsAsset, Bodies);
 
 			Constraints.Reserve(PhysicsAsset->ConstraintSetup.Num());
 			for (const TObjectPtr<UPhysicsConstraintTemplate>& ConstraintTemplate : PhysicsAsset->ConstraintSetup)
@@ -1793,7 +2745,14 @@ namespace
 				Constraints.Add({
 					ConstraintTemplate->DefaultInstance.JointName.ToString(),
 					ConstraintTemplate->DefaultInstance.GetChildBoneName().ToString(),
-					ConstraintTemplate->DefaultInstance.GetParentBoneName().ToString()
+					ConstraintTemplate->DefaultInstance.GetParentBoneName().ToString(),
+					ConstraintTemplate->DefaultInstance.IsCollisionDisabled(),
+					GetLinearConstraintMotionName(ConstraintTemplate->DefaultInstance.GetLinearXMotion()),
+					GetLinearConstraintMotionName(ConstraintTemplate->DefaultInstance.GetLinearYMotion()),
+					GetLinearConstraintMotionName(ConstraintTemplate->DefaultInstance.GetLinearZMotion()),
+					GetAngularConstraintMotionName(ConstraintTemplate->DefaultInstance.GetAngularSwing1Motion()),
+					GetAngularConstraintMotionName(ConstraintTemplate->DefaultInstance.GetAngularSwing2Motion()),
+					GetAngularConstraintMotionName(ConstraintTemplate->DefaultInstance.GetAngularTwistMotion())
 				});
 			}
 			Algo::Sort(Constraints, [](const FUnrealAssistantPhysicsConstraintExport& Left, const FUnrealAssistantPhysicsConstraintExport& Right)
@@ -1820,11 +2779,25 @@ namespace
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			Writer->WriteObjectStart(TEXT("defaults"));
-			Writer->WriteValue(TEXT("body_count"), BodyNames.Num());
+			Writer->WriteValue(TEXT("body_count"), Bodies.Num());
 			Writer->WriteValue(TEXT("constraint_count"), Constraints.Num());
 			Writer->WriteObjectEnd();
 
-			WriteStringArrayField(TEXT("bodies"), BodyNames, Writer);
+			Writer->WriteArrayStart(TEXT("bodies"));
+			for (const FUnrealAssistantPhysicsBodyExport& Body : Bodies)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Body.Name);
+				Writer->WriteValue(TEXT("consider_for_bounds"), Body.bConsiderForBounds);
+				Writer->WriteValue(TEXT("double_sided_geometry"), Body.bDoubleSidedGeometry);
+				Writer->WriteValue(TEXT("simple_physical_material"), Body.SimplePhysicalMaterial);
+				Writer->WriteValue(TEXT("sphere_count"), Body.SphereCount);
+				Writer->WriteValue(TEXT("box_count"), Body.BoxCount);
+				Writer->WriteValue(TEXT("capsule_count"), Body.CapsuleCount);
+				Writer->WriteValue(TEXT("convex_count"), Body.ConvexCount);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
 
 			Writer->WriteArrayStart(TEXT("constraints"));
 			for (const FUnrealAssistantPhysicsConstraintExport& Constraint : Constraints)
@@ -1833,6 +2806,331 @@ namespace
 				Writer->WriteValue(TEXT("name"), Constraint.Name);
 				Writer->WriteValue(TEXT("child_bone"), Constraint.ChildBone);
 				Writer->WriteValue(TEXT("parent_bone"), Constraint.ParentBone);
+				Writer->WriteValue(TEXT("disable_collision"), Constraint.bDisableCollision);
+				Writer->WriteValue(TEXT("linear_x_motion"), Constraint.LinearXMotion);
+				Writer->WriteValue(TEXT("linear_y_motion"), Constraint.LinearYMotion);
+				Writer->WriteValue(TEXT("linear_z_motion"), Constraint.LinearZMotion);
+				Writer->WriteValue(TEXT("angular_swing1_motion"), Constraint.AngularSwing1Motion);
+				Writer->WriteValue(TEXT("angular_swing2_motion"), Constraint.AngularSwing2Motion);
+				Writer->WriteValue(TEXT("angular_twist_motion"), Constraint.AngularTwistMotion);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportWidgetBlueprint(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UWidgetBlueprint* WidgetBlueprint = Cast<UWidgetBlueprint>(Asset);
+		if (WidgetBlueprint == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a WidgetBlueprint.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/UMGEditor.WidgetBlueprint and that it can load inside the editor.");
+			return false;
+		}
+
+		if (WidgetBlueprint->GeneratedClass == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_NOT_READY");
+			OutError.Message = TEXT("WidgetBlueprint is missing a generated class and cannot be exported.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Open or compile the WidgetBlueprint inside Unreal Editor, then retry the export.");
+			return false;
+		}
+
+		UWidgetBlueprintGeneratedClass* WidgetBlueprintClass = Cast<UWidgetBlueprintGeneratedClass>(WidgetBlueprint->GeneratedClass);
+		if (WidgetBlueprintClass == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_NOT_READY");
+			OutError.Message = TEXT("WidgetBlueprint generated class could not be resolved as a WidgetBlueprintGeneratedClass.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Compile the WidgetBlueprint and retry the export.");
+			return false;
+		}
+
+		UWidgetTree* WidgetTree = WidgetBlueprintClass->GetWidgetTreeArchetype();
+
+		TArray<FUnrealAssistantBlueprintVariableExport> Variables;
+		TArray<FDelegateEditorBinding> Bindings;
+		TArray<UWidgetAnimation*> Animations;
+		bool bHasLatentActions = false;
+		bool bHasAnimations = false;
+		bool bClassRequiresNativeTick = false;
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			CollectBlueprintVariables(WidgetBlueprint, Variables);
+			Bindings = WidgetBlueprint->Bindings;
+			Animations.Reserve(WidgetBlueprint->Animations.Num());
+			for (const TObjectPtr<UWidgetAnimation>& Animation : WidgetBlueprint->Animations)
+			{
+				if (Animation != nullptr)
+				{
+					Animations.Add(Animation);
+				}
+			}
+
+			Algo::Sort(Bindings, [](const FDelegateEditorBinding& Left, const FDelegateEditorBinding& Right)
+			{
+				if (Left.ObjectName == Right.ObjectName)
+				{
+					return Left.PropertyName.LexicalLess(Right.PropertyName);
+				}
+				return Left.ObjectName < Right.ObjectName;
+			});
+
+			Algo::Sort(Animations, [](const UWidgetAnimation* Left, const UWidgetAnimation* Right)
+			{
+				if (Left == nullptr || Right == nullptr)
+				{
+					return Left != nullptr;
+				}
+				return Left->GetName() < Right->GetName();
+			});
+
+			WidgetBlueprint->UpdateTickabilityStats(bHasLatentActions, bHasAnimations, bClassRequiresNativeTick);
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("generated_class"), WidgetBlueprint->GeneratedClass->GetPathName());
+		Writer->WriteValue(TEXT("parent_class"), WidgetBlueprint->ParentClass != nullptr ? WidgetBlueprint->ParentClass->GetPathName() : FString());
+		Writer->WriteValue(TEXT("compile_status"), GetBlueprintCompileStatusString(WidgetBlueprint));
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("palette_category"), WidgetBlueprint->PaletteCategory);
+			Writer->WriteValue(TEXT("can_call_initialized_without_player_context"), WidgetBlueprint->bCanCallInitializedWithoutPlayerContext);
+			Writer->WriteValue(TEXT("has_latent_actions"), bHasLatentActions);
+			Writer->WriteValue(TEXT("has_animations"), bHasAnimations);
+			Writer->WriteValue(TEXT("class_requires_native_tick"), bClassRequiresNativeTick);
+			Writer->WriteValue(TEXT("root_widget_name"), WidgetTree != nullptr && WidgetTree->RootWidget != nullptr ? WidgetTree->RootWidget->GetName() : FString());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("variables"));
+			for (const FUnrealAssistantBlueprintVariableExport& Variable : Variables)
+			{
+				Writer->WriteObjectStart(*Variable.Name);
+				Writer->WriteValue(TEXT("type"), Variable.Type);
+				Writer->WriteIdentifierPrefix(TEXT("default_value"));
+				WriteExportValue(Variable.DefaultValue, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("widget_tree"));
+			TSet<const UWidget*> VisitedWidgets;
+			Writer->WriteIdentifierPrefix(TEXT("root"));
+			WriteWidgetNode(WidgetTree != nullptr ? WidgetTree->RootWidget : nullptr, VisitedWidgets, Writer);
+			Writer->WriteArrayStart(TEXT("named_slot_bindings"));
+			if (WidgetTree != nullptr)
+			{
+				TArray<FName> SlotNames;
+				WidgetTree->GetSlotNames(SlotNames);
+				Algo::Sort(SlotNames, [](const FName& Left, const FName& Right)
+				{
+					return Left.LexicalLess(Right);
+				});
+
+				for (const FName SlotName : SlotNames)
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("slot_name"), SlotName.ToString());
+					Writer->WriteIdentifierPrefix(TEXT("content"));
+					WriteWidgetNode(WidgetTree->GetContentForSlot(SlotName), VisitedWidgets, Writer);
+					Writer->WriteObjectEnd();
+				}
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("bindings"));
+			for (const FDelegateEditorBinding& Binding : Bindings)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("object_name"), Binding.ObjectName);
+				Writer->WriteValue(TEXT("property_name"), Binding.PropertyName.ToString());
+				Writer->WriteValue(TEXT("function_name"), Binding.FunctionName.ToString());
+				Writer->WriteValue(TEXT("source_property"), Binding.SourceProperty.ToString());
+				Writer->WriteValue(TEXT("source_path"), Binding.SourcePath.GetDisplayText().ToString());
+				Writer->WriteValue(TEXT("member_guid"), GetGuidString(Binding.MemberGuid));
+				Writer->WriteValue(TEXT("kind"), GetEnumValueName(Binding.Kind));
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("animations"));
+			for (const UWidgetAnimation* Animation : Animations)
+			{
+				if (Animation == nullptr)
+				{
+					continue;
+				}
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Animation->GetName());
+				Writer->WriteValue(TEXT("display_label"), Animation->GetDisplayLabel());
+				Writer->WriteValue(TEXT("start_time"), Animation->GetStartTime());
+				Writer->WriteValue(TEXT("end_time"), Animation->GetEndTime());
+
+				Writer->WriteArrayStart(TEXT("bindings"));
+				for (const FWidgetAnimationBinding& Binding : Animation->GetBindings())
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("widget_name"), Binding.WidgetName.ToString());
+					Writer->WriteValue(TEXT("slot_widget_name"), Binding.SlotWidgetName.ToString());
+					Writer->WriteValue(TEXT("animation_guid"), GetGuidString(Binding.AnimationGuid));
+					Writer->WriteValue(TEXT("is_root_widget"), Binding.bIsRootWidget);
+					Writer->WriteValue(TEXT("resolver_function"), Binding.DynamicBinding.Function != nullptr ? Binding.DynamicBinding.Function->GetName() : Binding.DynamicBinding.CompiledFunctionName.ToString());
+					Writer->WriteObjectEnd();
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), WidgetBlueprint->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportNiagaraSystem(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UNiagaraSystem* NiagaraSystem = Cast<UNiagaraSystem>(Asset);
+		if (NiagaraSystem == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a NiagaraSystem.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Niagara.NiagaraSystem and that it can load inside the editor.");
+			return false;
+		}
+
+		TArray<FUnrealAssistantNiagaraParameterExport> UserParameters;
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			CollectNiagaraUserParameters(NiagaraSystem->GetExposedParameters(), UserParameters);
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			const TOptional<float> MaxDeltaTime = NiagaraSystem->GetMaxDeltaTime();
+
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("emitter_count"), NiagaraSystem->GetNumEmitters());
+			Writer->WriteValue(TEXT("user_parameter_count"), UserParameters.Num());
+			Writer->WriteValue(TEXT("determinism"), NiagaraSystem->NeedsDeterminism());
+			Writer->WriteValue(TEXT("random_seed"), NiagaraSystem->GetRandomSeed());
+			Writer->WriteValue(TEXT("warmup_time"), NiagaraSystem->GetWarmupTime());
+			Writer->WriteValue(TEXT("warmup_tick_count"), NiagaraSystem->GetWarmupTickCount());
+			Writer->WriteValue(TEXT("warmup_tick_delta"), NiagaraSystem->GetWarmupTickDelta());
+			Writer->WriteValue(TEXT("has_fixed_tick_delta"), NiagaraSystem->HasFixedTickDelta());
+			Writer->WriteValue(TEXT("fixed_tick_delta_time"), NiagaraSystem->GetFixedTickDeltaTime());
+			Writer->WriteValue(TEXT("fixed_bounds_enabled"), NiagaraSystem->bFixedBounds);
+			Writer->WriteValue(TEXT("is_valid"), NiagaraSystem->IsValid());
+			Writer->WriteValue(TEXT("is_ready_to_run"), NiagaraSystem->IsReadyToRun());
+			Writer->WriteValue(TEXT("has_max_delta_time"), MaxDeltaTime.IsSet());
+			if (MaxDeltaTime.IsSet())
+			{
+				Writer->WriteValue(TEXT("max_delta_time"), MaxDeltaTime.GetValue());
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("fixed_bounds"));
+			Writer->WriteValue(TEXT("enabled"), NiagaraSystem->bFixedBounds);
+			Writer->WriteIdentifierPrefix(TEXT("box"));
+			WriteBoxObject(NiagaraSystem->GetFixedBounds(), Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("emitters"));
+			for (const FNiagaraEmitterHandle& EmitterHandle : NiagaraSystem->GetEmitterHandles())
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), EmitterHandle.GetName().ToString());
+				Writer->WriteValue(TEXT("id"), GetGuidString(EmitterHandle.GetId()));
+				Writer->WriteValue(TEXT("id_name"), EmitterHandle.GetIdName().ToString());
+				Writer->WriteValue(TEXT("enabled"), EmitterHandle.GetIsEnabled());
+				Writer->WriteValue(TEXT("mode"), GetEnumValueName(EmitterHandle.GetEmitterMode()));
+				Writer->WriteValue(TEXT("unique_instance_name"), EmitterHandle.GetUniqueInstanceName());
+
+				const FVersionedNiagaraEmitter Instance = EmitterHandle.GetInstance();
+				Writer->WriteValue(TEXT("instance_object"), GetStableAssetReference(Instance.Emitter));
+				Writer->WriteValue(TEXT("version"), GetGuidString(Instance.Version));
+
+				if (const FVersionedNiagaraEmitterData* EmitterData = EmitterHandle.GetEmitterData())
+				{
+					int32 RendererCount = 0;
+					EmitterData->ForEachRenderer([&RendererCount](const auto&)
+					{
+						++RendererCount;
+					});
+
+					Writer->WriteValue(TEXT("local_space"), EmitterData->bLocalSpace);
+					Writer->WriteValue(TEXT("determinism"), EmitterData->bDeterminism);
+					Writer->WriteValue(TEXT("random_seed"), EmitterData->RandomSeed);
+					Writer->WriteValue(TEXT("interpolated_spawn_mode"), GetEnumValueName(EmitterData->InterpolatedSpawnMode));
+					Writer->WriteValue(TEXT("sim_target"), GetEnumValueName(EmitterData->SimTarget));
+					Writer->WriteValue(TEXT("calculate_bounds_mode"), GetEnumValueName(EmitterData->CalculateBoundsMode));
+					Writer->WriteValue(TEXT("requires_persistent_ids"), EmitterData->bRequiresPersistentIDs);
+					Writer->WriteValue(TEXT("max_gpu_particles_spawn_per_frame"), EmitterData->MaxGPUParticlesSpawnPerFrame);
+					Writer->WriteValue(TEXT("allocation_mode"), GetEnumValueName(EmitterData->AllocationMode));
+					Writer->WriteValue(TEXT("pre_allocation_count"), EmitterData->PreAllocationCount);
+					Writer->WriteValue(TEXT("dependency_count"), EmitterData->EmitterDependencies.Num());
+					Writer->WriteValue(TEXT("event_handler_count"), EmitterData->EventHandlerScriptProps.Num());
+					Writer->WriteValue(TEXT("renderer_count"), RendererCount);
+
+					Writer->WriteIdentifierPrefix(TEXT("fixed_bounds"));
+					WriteBoxObject(EmitterData->FixedBounds, Writer);
+
+#if WITH_EDITORONLY_DATA
+					Writer->WriteValue(TEXT("source_emitter"), GetStableAssetReference(EmitterData->GetParent().Emitter));
+#endif
+				}
+
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("user_parameters"));
+			for (const FUnrealAssistantNiagaraParameterExport& Parameter : UserParameters)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Parameter.Name);
+				Writer->WriteValue(TEXT("type"), Parameter.Type);
+				Writer->WriteValue(TEXT("value"), Parameter.Value);
 				Writer->WriteObjectEnd();
 			}
 			Writer->WriteArrayEnd();
@@ -1978,6 +3276,16 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == PhysicsAssetClass)
 	{
 		return ExportPhysicsAsset(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == WidgetBlueprintAssetClass)
+	{
+		return ExportWidgetBlueprint(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == NiagaraSystemAssetClass)
+	{
+		return ExportNiagaraSystem(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	return ExportGeneric(AssetData, Asset, Support, ExportMode, OutResult);

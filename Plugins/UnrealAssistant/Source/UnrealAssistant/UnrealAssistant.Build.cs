@@ -16,11 +16,15 @@ public class UnrealAssistant : ModuleRules
 				"Engine",
 				"HTTPServer",
 				"Json",
+				"MovieScene",
+				"Niagara",
 				"Projects",
 				"Slate",
 				"SlateCore",
 				"SubobjectDataInterface",
-				"ToolMenus"
+				"ToolMenus",
+				"UMG",
+				"UMGEditor"
 			});
 	}
 }
