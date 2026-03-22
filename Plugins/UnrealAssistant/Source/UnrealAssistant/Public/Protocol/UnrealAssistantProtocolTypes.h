@@ -5,6 +5,7 @@
 namespace UnrealAssistant::Protocol
 {
 	inline constexpr const TCHAR* PingCommand = TEXT("ping");
+	inline constexpr const TCHAR* ListAssetsCommand = TEXT("list_assets");
 	inline constexpr const TCHAR* PingRoute = TEXT("/api/v1/ping");
 	inline constexpr const TCHAR* CommandRoute = TEXT("/api/v1/command");
 	inline constexpr const TCHAR* JsonContentType = TEXT("application/json");

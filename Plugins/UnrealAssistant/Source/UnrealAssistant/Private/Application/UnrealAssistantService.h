@@ -17,6 +17,7 @@ public:
 
 private:
 	FUnrealAssistantCommandResponse ExecutePing(const FUnrealAssistantCommandRequest& Request) const;
+	FUnrealAssistantCommandResponse ExecuteListAssets(const FUnrealAssistantCommandRequest& Request) const;
 	void RecordRequest(const FString& Command, const FUnrealAssistantCommandResponse& Response);
 
 	double StartedAtSeconds = 0.0;
