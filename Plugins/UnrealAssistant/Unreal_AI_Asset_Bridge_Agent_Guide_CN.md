@@ -274,6 +274,8 @@
 - `BlendSpace`
 - `CurveFloat`
 - `CurveLinearColor`
+- `BehaviorTree`
+- `BlackboardData`
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
@@ -339,6 +341,8 @@
 - `BlendSpace`：`defaults`、`axis_settings`、`samples`
 - `CurveFloat`：`defaults`、`keys`、`editor_state`
 - `CurveLinearColor`：`defaults`、`adjustments`、`curves`、`editor_state`
+- `BehaviorTree`：`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`
+- `BlackboardData`：`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
@@ -399,6 +403,8 @@
 - LevelSequence：`/Script/LevelSequence.LevelSequence`
 - CurveFloat：`/Script/Engine.CurveFloat`
 - CurveLinearColor：`/Script/Engine.CurveLinearColor`
+- BehaviorTree：`/Script/AIModule.BehaviorTree`
+- BlackboardData：`/Script/AIModule.BlackboardData`
 - NiagaraEmitter：`/Script/Niagara.NiagaraEmitter`
 - NiagaraParameterCollection：`/Script/Niagara.NiagaraParameterCollection`
 - NiagaraSystem：`/Script/Niagara.NiagaraSystem`

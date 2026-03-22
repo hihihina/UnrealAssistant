@@ -9,6 +9,7 @@ public class UnrealAssistant : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"AIModule",
 				"AssetRegistry",
 				"Core",
 				"CoreUObject",

@@ -14,6 +14,12 @@
 #include "Animation/Skeleton.h"
 #include "Animation/WidgetAnimation.h"
 #include "AssetRegistry/AssetData.h"
+#include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BlackboardData.h"
+#include "BehaviorTree/BTCompositeNode.h"
+#include "BehaviorTree/BTDecorator.h"
+#include "BehaviorTree/BTService.h"
+#include "BehaviorTree/BTTaskNode.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/ActorComponent.h"
@@ -117,6 +123,8 @@ namespace
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
 	constexpr const TCHAR* CurveFloatAssetClass = TEXT("/Script/Engine.CurveFloat");
 	constexpr const TCHAR* CurveLinearColorAssetClass = TEXT("/Script/Engine.CurveLinearColor");
+	constexpr const TCHAR* BehaviorTreeAssetClass = TEXT("/Script/AIModule.BehaviorTree");
+	constexpr const TCHAR* BlackboardDataAssetClass = TEXT("/Script/AIModule.BlackboardData");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
 	constexpr const TCHAR* TextureRenderTarget2DAssetClass = TEXT("/Script/Engine.TextureRenderTarget2D");
 	constexpr const TCHAR* MaterialAssetClass = TEXT("/Script/Engine.Material");
@@ -768,6 +776,25 @@ namespace
 				TEXT("/curves/g"),
 				TEXT("/curves/b"),
 				TEXT("/curves/a")
+			});
+		}
+
+		if (AssetClass == BehaviorTreeAssetClass)
+		{
+			return MakeSupport(TEXT("BehaviorTree"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/blackboard"),
+				TEXT("/root_decorators"),
+				TEXT("/root_decorator_logic"),
+				TEXT("/tree")
+			});
+		}
+
+		if (AssetClass == BlackboardDataAssetClass)
+		{
+			return MakeSupport(TEXT("BlackboardData"), TEXT("deep_structured"), {
+				TEXT("/parent"),
+				TEXT("/keys")
 			});
 		}
 
@@ -1823,9 +1850,37 @@ namespace
 			return true;
 		}
 
+		if (const FClassProperty* ClassProperty = CastField<FClassProperty>(Property))
+		{
+			const UClass* ClassValue = Cast<UClass>(ClassProperty->GetObjectPropertyValue(ValuePtr));
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, ClassValue != nullptr ? ClassValue->GetPathName() : FString());
+			}
+			else
+			{
+				Writer->WriteValue(ClassValue != nullptr ? ClassValue->GetPathName() : FString());
+			}
+			return true;
+		}
+
 		if (const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property))
 		{
 			const FSoftObjectPath Path = SoftObjectProperty->GetPropertyValue(ValuePtr).ToSoftObjectPath();
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, Path.IsValid() ? Path.ToString() : FString());
+			}
+			else
+			{
+				Writer->WriteValue(Path.IsValid() ? Path.ToString() : FString());
+			}
+			return true;
+		}
+
+		if (const FSoftClassProperty* SoftClassProperty = CastField<FSoftClassProperty>(Property))
+		{
+			const FSoftObjectPath Path = SoftClassProperty->GetPropertyValue(ValuePtr).ToSoftObjectPath();
 			if (bWriteNamedField)
 			{
 				Writer->WriteValue(FieldName, Path.IsValid() ? Path.ToString() : FString());
@@ -2182,6 +2237,271 @@ namespace
 		{
 			Writer->WriteValue(*TagPair.Key, TagPair.Value);
 		}
+		Writer->WriteObjectEnd();
+	}
+
+	FString GetBlackboardKeyOperationName(EBlackboardKeyOperation::Type Operation)
+	{
+		switch (Operation)
+		{
+		case EBlackboardKeyOperation::Basic:
+			return TEXT("Basic");
+		case EBlackboardKeyOperation::Arithmetic:
+			return TEXT("Arithmetic");
+		case EBlackboardKeyOperation::Text:
+			return TEXT("Text");
+		default:
+			return FString::FromInt(static_cast<int32>(Operation));
+		}
+	}
+
+	FString GetBehaviorTreeNodeRole(const UBTNode* Node)
+	{
+		if (Cast<UBTCompositeNode>(Node) != nullptr)
+		{
+			return TEXT("Composite");
+		}
+
+		if (Cast<UBTTaskNode>(Node) != nullptr)
+		{
+			return TEXT("Task");
+		}
+
+		if (Cast<UBTDecorator>(Node) != nullptr)
+		{
+			return TEXT("Decorator");
+		}
+
+		if (Cast<UBTService>(Node) != nullptr)
+		{
+			return TEXT("Service");
+		}
+
+		return TEXT("Node");
+	}
+
+	void WriteBehaviorTreeDecoratorLogicObject(const FBTDecoratorLogic& Logic, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("operation"), GetEnumValueName(Logic.Operation.GetValue()));
+		Writer->WriteValue(TEXT("number"), static_cast<int32>(Logic.Number));
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteBlackboardKeyTypeObject(const UBlackboardKeyType* KeyType, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (KeyType == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("class"), KeyType->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_path"), KeyType->GetPathName());
+		Writer->WriteValue(TEXT("name"), KeyType->GetName());
+		Writer->WriteValue(TEXT("description"), KeyType->DescribeSelf());
+		Writer->WriteValue(TEXT("value_size"), static_cast<int32>(KeyType->GetValueSize()));
+		Writer->WriteValue(TEXT("supported_operation"), GetBlackboardKeyOperationName(KeyType->GetTestOperation()));
+		Writer->WriteValue(TEXT("has_instance"), KeyType->HasInstance());
+		Writer->WriteValue(TEXT("is_instanced"), KeyType->IsInstanced());
+		Writer->WriteIdentifierPrefix(TEXT("properties"));
+		WriteReflectedEditableUObjectPropertiesObject(KeyType, Writer, 3);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteBlackboardEntryObject(const FBlackboardEntry& Entry, int32 EntryIndex, int32 KeyId, bool bInherited, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("index"), EntryIndex);
+		Writer->WriteValue(TEXT("key_id"), KeyId);
+		Writer->WriteValue(TEXT("name"), Entry.EntryName.ToString());
+		Writer->WriteValue(TEXT("inherited"), bInherited);
+		Writer->WriteValue(TEXT("instance_synced"), Entry.bInstanceSynced);
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("description"), Entry.EntryDescription);
+		Writer->WriteValue(TEXT("category"), Entry.EntryCategory.ToString());
+#endif
+		Writer->WriteIdentifierPrefix(TEXT("key_type"));
+		WriteBlackboardKeyTypeObject(Entry.KeyType, Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	struct FUnrealAssistantBehaviorTreeStats
+	{
+		int32 TotalNodeCount = 0;
+		int32 CompositeCount = 0;
+		int32 TaskCount = 0;
+		int32 DecoratorCount = 0;
+		int32 ServiceCount = 0;
+		int32 MaxTreeDepth = 0;
+	};
+
+	void AccumulateBehaviorTreeNodeStats(const UBTNode* Node, FUnrealAssistantBehaviorTreeStats& Stats);
+
+	void AccumulateBehaviorTreeNodeStats(const UBTNode* Node, FUnrealAssistantBehaviorTreeStats& Stats)
+	{
+		if (Node == nullptr)
+		{
+			return;
+		}
+
+		++Stats.TotalNodeCount;
+		Stats.MaxTreeDepth = FMath::Max(Stats.MaxTreeDepth, static_cast<int32>(Node->GetTreeDepth()));
+
+		if (const UBTCompositeNode* CompositeNode = Cast<UBTCompositeNode>(Node))
+		{
+			++Stats.CompositeCount;
+
+			for (const TObjectPtr<UBTService>& Service : CompositeNode->Services)
+			{
+				AccumulateBehaviorTreeNodeStats(Service, Stats);
+			}
+
+			for (const FBTCompositeChild& Child : CompositeNode->Children)
+			{
+				for (const TObjectPtr<UBTDecorator>& Decorator : Child.Decorators)
+				{
+					AccumulateBehaviorTreeNodeStats(Decorator, Stats);
+				}
+
+				const UBTNode* ChildNode = Child.ChildComposite != nullptr
+					? static_cast<const UBTNode*>(Child.ChildComposite)
+					: static_cast<const UBTNode*>(Child.ChildTask);
+				AccumulateBehaviorTreeNodeStats(ChildNode, Stats);
+			}
+
+			return;
+		}
+
+		if (const UBTTaskNode* TaskNode = Cast<UBTTaskNode>(Node))
+		{
+			++Stats.TaskCount;
+			for (const TObjectPtr<UBTService>& Service : TaskNode->Services)
+			{
+				AccumulateBehaviorTreeNodeStats(Service, Stats);
+			}
+			return;
+		}
+
+		if (Cast<UBTDecorator>(Node) != nullptr)
+		{
+			++Stats.DecoratorCount;
+			return;
+		}
+
+		if (Cast<UBTService>(Node) != nullptr)
+		{
+			++Stats.ServiceCount;
+		}
+	}
+
+	void WriteBehaviorTreeNodeObject(const UBTNode* Node, const TSharedRef<TJsonWriter<>>& Writer);
+
+	void WriteBehaviorTreeNodeObject(const UBTNode* Node, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Node == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("role"), GetBehaviorTreeNodeRole(Node));
+		Writer->WriteValue(TEXT("class"), Node->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_path"), Node->GetPathName());
+		Writer->WriteValue(TEXT("name"), Node->GetName());
+		Writer->WriteValue(TEXT("node_name"), Node->GetNodeName());
+		Writer->WriteValue(TEXT("static_description"), Node->GetStaticDescription());
+		Writer->WriteValue(TEXT("execution_index"), static_cast<int32>(Node->GetExecutionIndex()));
+		Writer->WriteValue(TEXT("memory_offset"), static_cast<int32>(Node->GetMemoryOffset()));
+		Writer->WriteValue(TEXT("tree_depth"), static_cast<int32>(Node->GetTreeDepth()));
+		Writer->WriteValue(TEXT("instance_memory_size"), static_cast<int32>(Node->GetInstanceMemorySize()));
+		Writer->WriteValue(TEXT("special_memory_size"), static_cast<int32>(Node->GetSpecialMemorySize()));
+		Writer->WriteValue(TEXT("has_instance"), Node->HasInstance());
+		Writer->WriteValue(TEXT("is_instanced"), Node->IsInstanced());
+		Writer->WriteValue(TEXT("is_injected"), Node->IsInjected());
+		Writer->WriteValue(TEXT("blackboard_asset"), GetStableAssetReference(Node->GetBlackboardAsset()));
+		Writer->WriteValue(TEXT("parent_execution_index"), Node->GetParentNode() != nullptr ? static_cast<int32>(Node->GetParentNode()->GetExecutionIndex()) : INDEX_NONE);
+#if WITH_EDITOR
+		Writer->WriteValue(TEXT("uses_blueprint"), Node->UsesBlueprint());
+		Writer->WriteValue(TEXT("error_message"), Node->GetErrorMessage());
+#endif
+		if (const UBTAuxiliaryNode* AuxiliaryNode = Cast<UBTAuxiliaryNode>(Node))
+		{
+			const int32 ChildIndex = AuxiliaryNode->GetChildIndex() == MAX_uint8
+				? INDEX_NONE
+				: static_cast<int32>(AuxiliaryNode->GetChildIndex());
+			Writer->WriteValue(TEXT("child_index"), ChildIndex);
+		}
+		if (const UBTDecorator* DecoratorNode = Cast<UBTDecorator>(Node))
+		{
+			Writer->WriteValue(TEXT("flow_abort_mode"), GetEnumValueName(DecoratorNode->GetFlowAbortMode()));
+			Writer->WriteValue(TEXT("inverse_condition"), DecoratorNode->IsInversed());
+		}
+		if (const UBTCompositeNode* CompositeNode = Cast<UBTCompositeNode>(Node))
+		{
+			Writer->WriteValue(TEXT("apply_decorator_scope"), CompositeNode->IsApplyingDecoratorScope());
+			Writer->WriteValue(TEXT("child_count"), CompositeNode->GetChildrenNum());
+			Writer->WriteValue(TEXT("service_count"), CompositeNode->Services.Num());
+			Writer->WriteValue(TEXT("last_execution_index"), static_cast<int32>(CompositeNode->GetLastExecutionIndex()));
+
+			Writer->WriteArrayStart(TEXT("services"));
+			for (const TObjectPtr<UBTService>& Service : CompositeNode->Services)
+			{
+				WriteBehaviorTreeNodeObject(Service, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("children"));
+			for (int32 ChildIndex = 0; ChildIndex < CompositeNode->Children.Num(); ++ChildIndex)
+			{
+				const FBTCompositeChild& Child = CompositeNode->Children[ChildIndex];
+				const UBTNode* ChildNode = Child.ChildComposite != nullptr
+					? static_cast<const UBTNode*>(Child.ChildComposite)
+					: static_cast<const UBTNode*>(Child.ChildTask);
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("child_index"), ChildIndex);
+				Writer->WriteValue(TEXT("branch_type"), Child.ChildComposite != nullptr ? TEXT("Composite") : TEXT("Task"));
+				Writer->WriteValue(TEXT("decorator_count"), Child.Decorators.Num());
+				Writer->WriteValue(TEXT("decorator_logic_count"), Child.DecoratorOps.Num());
+
+				Writer->WriteArrayStart(TEXT("decorators"));
+				for (const TObjectPtr<UBTDecorator>& Decorator : Child.Decorators)
+				{
+					WriteBehaviorTreeNodeObject(Decorator, Writer);
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteArrayStart(TEXT("decorator_logic"));
+				for (const FBTDecoratorLogic& Logic : Child.DecoratorOps)
+				{
+					WriteBehaviorTreeDecoratorLogicObject(Logic, Writer);
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteIdentifierPrefix(TEXT("node"));
+				WriteBehaviorTreeNodeObject(ChildNode, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+		}
+		else if (const UBTTaskNode* TaskNode = Cast<UBTTaskNode>(Node))
+		{
+			Writer->WriteValue(TEXT("ignore_restart_self"), TaskNode->ShouldIgnoreRestartSelf());
+			Writer->WriteValue(TEXT("service_count"), TaskNode->Services.Num());
+
+			Writer->WriteArrayStart(TEXT("services"));
+			for (const TObjectPtr<UBTService>& Service : TaskNode->Services)
+			{
+				WriteBehaviorTreeNodeObject(Service, Writer);
+			}
+			Writer->WriteArrayEnd();
+		}
+
+		Writer->WriteIdentifierPrefix(TEXT("properties"));
+		WriteReflectedEditableUObjectPropertiesObject(Node, Writer, 3);
 		Writer->WriteObjectEnd();
 	}
 
@@ -5120,6 +5440,175 @@ namespace
 
 			Writer->WriteObjectStart(TEXT("editor_state"));
 			Writer->WriteValue(TEXT("is_dirty"), CurveLinearColor->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportBehaviorTree(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UBehaviorTree* BehaviorTree = Cast<UBehaviorTree>(Asset);
+		if (BehaviorTree == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a BehaviorTree.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/AIModule.BehaviorTree and that it can load inside the editor.");
+			return false;
+		}
+
+		FUnrealAssistantBehaviorTreeStats Stats;
+		AccumulateBehaviorTreeNodeStats(BehaviorTree->RootNode, Stats);
+		for (const TObjectPtr<UBTDecorator>& RootDecorator : BehaviorTree->RootDecorators)
+		{
+			AccumulateBehaviorTreeNodeStats(RootDecorator, Stats);
+		}
+
+		const UBlackboardData* BlackboardAsset = BehaviorTree->GetBlackboardAsset();
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("has_root_node"), BehaviorTree->RootNode != nullptr);
+			Writer->WriteValue(TEXT("root_node_class"), BehaviorTree->RootNode != nullptr ? BehaviorTree->RootNode->GetClass()->GetPathName() : FString());
+			Writer->WriteValue(TEXT("root_node_name"), BehaviorTree->RootNode != nullptr ? BehaviorTree->RootNode->GetNodeName() : FString());
+			Writer->WriteValue(TEXT("instance_memory_size"), static_cast<int32>(BehaviorTree->InstanceMemorySize));
+			Writer->WriteValue(TEXT("has_blackboard"), BlackboardAsset != nullptr);
+			Writer->WriteValue(TEXT("blackboard_key_count"), BlackboardAsset != nullptr ? BlackboardAsset->GetNumKeys() : 0);
+			Writer->WriteValue(TEXT("root_decorator_count"), BehaviorTree->RootDecorators.Num());
+			Writer->WriteValue(TEXT("root_decorator_logic_count"), BehaviorTree->RootDecoratorOps.Num());
+			Writer->WriteValue(TEXT("total_node_count"), Stats.TotalNodeCount);
+			Writer->WriteValue(TEXT("composite_count"), Stats.CompositeCount);
+			Writer->WriteValue(TEXT("task_count"), Stats.TaskCount);
+			Writer->WriteValue(TEXT("decorator_count"), Stats.DecoratorCount);
+			Writer->WriteValue(TEXT("service_count"), Stats.ServiceCount);
+			Writer->WriteValue(TEXT("max_tree_depth"), Stats.MaxTreeDepth);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("blackboard"));
+			Writer->WriteValue(TEXT("asset_path"), GetStableAssetReference(BlackboardAsset));
+			Writer->WriteValue(TEXT("class"), BlackboardAsset != nullptr ? BlackboardAsset->GetClass()->GetPathName() : FString());
+			Writer->WriteValue(TEXT("local_key_count"), BlackboardAsset != nullptr ? BlackboardAsset->Keys.Num() : 0);
+			Writer->WriteValue(TEXT("total_key_count"), BlackboardAsset != nullptr ? BlackboardAsset->GetNumKeys() : 0);
+			Writer->WriteValue(TEXT("first_local_key_id"), BlackboardAsset != nullptr ? static_cast<int32>(BlackboardAsset->GetFirstKeyID()) : INDEX_NONE);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("root_decorators"));
+			for (const TObjectPtr<UBTDecorator>& RootDecorator : BehaviorTree->RootDecorators)
+			{
+				WriteBehaviorTreeNodeObject(RootDecorator, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("root_decorator_logic"));
+			for (const FBTDecoratorLogic& Logic : BehaviorTree->RootDecoratorOps)
+			{
+				WriteBehaviorTreeDecoratorLogicObject(Logic, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("tree"));
+			Writer->WriteIdentifierPrefix(TEXT("root_node"));
+			WriteBehaviorTreeNodeObject(BehaviorTree->RootNode, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), BehaviorTree->GetOutermost()->IsDirty());
+#if WITH_EDITORONLY_DATA
+			Writer->WriteValue(TEXT("has_graph"), BehaviorTree->BTGraph != nullptr);
+			Writer->WriteValue(TEXT("graph_path"), BehaviorTree->BTGraph != nullptr ? BehaviorTree->BTGraph->GetPathName() : FString());
+			Writer->WriteValue(TEXT("last_edited_document_count"), BehaviorTree->LastEditedDocuments.Num());
+#endif
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportBlackboardData(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UBlackboardData* BlackboardData = Cast<UBlackboardData>(Asset);
+		if (BlackboardData == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a BlackboardData.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/AIModule.BlackboardData and that it can load inside the editor.");
+			return false;
+		}
+
+		const int32 FirstLocalKeyId = static_cast<int32>(BlackboardData->GetFirstKeyID());
+		const int32 ParentKeyCount = FirstLocalKeyId;
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("parent"));
+			Writer->WriteValue(TEXT("asset_path"), GetStableAssetReference(BlackboardData->Parent));
+			Writer->WriteValue(TEXT("local_key_count"), BlackboardData->Parent != nullptr ? BlackboardData->Parent->Keys.Num() : 0);
+			Writer->WriteValue(TEXT("total_key_count"), BlackboardData->Parent != nullptr ? BlackboardData->Parent->GetNumKeys() : 0);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("local_key_count"), BlackboardData->Keys.Num());
+			Writer->WriteValue(TEXT("inherited_key_count"), ParentKeyCount);
+			Writer->WriteValue(TEXT("total_key_count"), BlackboardData->GetNumKeys());
+			Writer->WriteValue(TEXT("first_local_key_id"), FirstLocalKeyId);
+			Writer->WriteValue(TEXT("has_parent"), BlackboardData->Parent != nullptr);
+			Writer->WriteValue(TEXT("has_synchronized_keys"), BlackboardData->HasSynchronizedKeys());
+			Writer->WriteValue(TEXT("is_valid"), BlackboardData->IsValid());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("keys"));
+			for (int32 KeyIndex = 0; KeyIndex < BlackboardData->Keys.Num(); ++KeyIndex)
+			{
+				WriteBlackboardEntryObject(BlackboardData->Keys[KeyIndex], KeyIndex, FirstLocalKeyId + KeyIndex, false, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("parent_keys"));
+			for (int32 KeyIndex = 0; KeyIndex < ParentKeyCount; ++KeyIndex)
+			{
+				const FBlackboardEntry* ParentEntry = BlackboardData->GetKey(FBlackboard::FKey(KeyIndex));
+				if (ParentEntry == nullptr)
+				{
+					continue;
+				}
+
+				WriteBlackboardEntryObject(*ParentEntry, KeyIndex, KeyIndex, true, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), BlackboardData->GetOutermost()->IsDirty());
 			Writer->WriteObjectEnd();
 		}
 
@@ -8189,6 +8678,16 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == CurveLinearColorAssetClass)
 	{
 		return ExportCurveLinearColor(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == BehaviorTreeAssetClass)
+	{
+		return ExportBehaviorTree(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == BlackboardDataAssetClass)
+	{
+		return ExportBlackboardData(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == LevelSequenceAssetClass)

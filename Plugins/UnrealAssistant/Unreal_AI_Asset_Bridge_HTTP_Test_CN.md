@@ -43,7 +43,7 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 22 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 24 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
@@ -54,6 +54,8 @@
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
 - CurveFloat 已升级为 deep_structured，并完成后台模式真实联调
 - CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
+- BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
+- BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
 
 ## 4. 测试用例汇总
 
@@ -77,6 +79,8 @@
 | TC-017 | list_assets + inspect_asset + export_asset_json | 验证 NiagaraParameterCollection 深度结构化导出 | 通过 |
 | TC-018 | list_assets + inspect_asset + export_asset_json | 验证 CurveFloat 深度结构化导出 | 通过 |
 | TC-019 | list_assets + inspect_asset + export_asset_json | 验证 CurveLinearColor 深度结构化导出 | 通过 |
+| TC-020 | list_assets + inspect_asset + export_asset_json | 验证 BehaviorTree 深度结构化导出 | 通过 |
+| TC-021 | list_assets + inspect_asset + export_asset_json | 验证 BlackboardData 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -391,6 +395,8 @@ $export
 - `NiagaraSystem`
 - `CurveFloat`
 - `CurveLinearColor`
+- `BehaviorTree`
+- `BlackboardData`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
 
@@ -417,13 +423,15 @@ $export
 | `NiagaraSystem` | `/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad` | `deep_structured` | 通过 |
 | `CurveFloat` | `/Engine/Tutorial/ContentIntroCurve` | `deep_structured` | 通过 |
 | `CurveLinearColor` | `/Engine/EngineSky/C_Sky_Cloud_Color` | `deep_structured` | 通过 |
+| `BehaviorTree` | `/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmoke` | `deep_structured` | 通过 |
+| `BlackboardData` | `/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
 | LevelSequence | /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke | deep_structured | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 22 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 24 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -448,6 +456,8 @@ $export
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
 - `CurveFloat`：`/defaults`、`/keys`
 - `CurveLinearColor`：`/defaults`、`/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`
+- `BehaviorTree`：`/defaults`、`/blackboard`、`/root_decorators`、`/root_decorator_logic`、`/tree`
+- `BlackboardData`：`/parent`、`/keys`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
 - `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
 
@@ -472,6 +482,8 @@ $export
 - `NiagaraSystem`：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
 - `CurveFloat`：`metadata`、`defaults`、`keys`、`editor_state`
 - `CurveLinearColor`：`metadata`、`defaults`、`adjustments`、`curves`、`editor_state`
+- `BehaviorTree`：`metadata`、`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`
+- `BlackboardData`：`metadata`、`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`
 - `AnimBlueprint`：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`
 - `ControlRigBlueprint`：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 
@@ -706,7 +718,7 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 22 类常见资源深度结构化导出
+- 24 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
@@ -717,6 +729,8 @@ $export
 - `NiagaraParameterCollection` 深度结构化导出
 - `CurveFloat` 深度结构化导出
 - `CurveLinearColor` 深度结构化导出
+- `BehaviorTree` 深度结构化导出
+- `BlackboardData` 深度结构化导出
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
 
@@ -887,3 +901,60 @@ PowerShell：
 结论：
 - `CurveLinearColor` 已从无专用导出升级为 `deep_structured`
 - AI 现在可以直接读取颜色曲线的 RGBA 四通道关键帧与颜色调整参数，能较准确理解它是如何随时间驱动颜色变化的
+
+### 5.20 list_assets + inspect_asset + export_asset_json：BehaviorTree 深度结构化验证
+
+测试时间：
+- `2026-03-23 05:09:30 +08:00`
+
+测试资产：
+- `/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmoke`
+
+测试方式：
+- 先通过命令行 Python 在 `/Game/UnrealAssistantSmoke` 下创建最小 `BehaviorTree` 烟测资产
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+
+关键结果：
+- `list_assets` 可正确列出 `/Script/AIModule.BehaviorTree`
+- `inspect_asset.asset_type = BehaviorTree`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /blackboard, /root_decorators, /root_decorator_logic, /tree]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`
+- `defaults.has_root_node = false`
+- `defaults.total_node_count = 0`
+- `editor_state.has_graph = false`
+
+结论：
+- `BehaviorTree` 已从无专用导出升级为 `deep_structured`
+- 即使在最小空行为树资产上，也能稳定导出树骨架、根装饰器容器、黑板引用槽位和编辑器状态
+- 当项目中存在实际节点树时，AI 可以沿同一 JSON 结构继续理解根节点、子节点、装饰器、Service 和树深度统计
+
+### 5.21 list_assets + inspect_asset + export_asset_json：BlackboardData 深度结构化验证
+
+测试时间：
+- `2026-03-23 05:09:30 +08:00`
+
+测试资产：
+- `/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke`
+
+测试方式：
+- 先通过命令行 Python 在 `/Game/UnrealAssistantSmoke` 下创建最小 `BlackboardData` 烟测资产，并写入对象类型 key
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+
+关键结果：
+- `list_assets` 可正确列出 `/Script/AIModule.BlackboardData`
+- `inspect_asset.asset_type = BlackboardData`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/parent, /keys]`
+- `export_asset_json` 顶层字段包含 `metadata`、`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`
+- `defaults.local_key_count = 2`
+- `defaults.total_key_count = 2`
+- 首个 key 为 `TargetActor`
+- 首个 key 类型为 `/Script/AIModule.BlackboardKeyType_Object`
+- 首个 key 的 `BaseClass = /Script/Engine.Actor`
+
+结论：
+- `BlackboardData` 已从无专用导出升级为 `deep_structured`
+- AI 现在可以直接读取黑板父链、key 列表、key 类型、支持的比较操作和关键类型属性，足以为行为树修改规划准备稳定上下文
