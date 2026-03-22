@@ -15,6 +15,7 @@
 
 - 测试时间：`2026-03-23 02:11:01 +08:00`
 - 最新增补测试：`2026-03-23 03:10:50 +08:00`
+- 最新增补测试：`2026-03-23 03:30:32 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -40,12 +41,13 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 16 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 17 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 - `AnimBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
+- `ControlRigBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
 
 ## 4. 测试用例汇总
 
@@ -64,6 +66,7 @@
 | TC-011 | `list_assets + inspect_asset + export_asset_json` | 验证 MaterialParameterCollection 深度结构化导出 | 通过 |
 | TC-012 | `list_assets + inspect_asset + export_asset_json` | 验证 TextureRenderTarget2D 深度结构化导出 | 通过 |
 | TC-013 | `list_assets + inspect_asset + export_asset_json` | 验证 AnimBlueprint 深度结构化导出 | 通过 |
+| TC-014 | `list_assets + inspect_asset + export_asset_json` | 验证 ControlRigBlueprint 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -375,6 +378,7 @@ $export
 - `WidgetBlueprint`
 - `NiagaraSystem`
 - `AnimBlueprint`
+- `ControlRigBlueprint`
 
 实际验证结果摘要：
 
@@ -396,11 +400,12 @@ $export
 | `WidgetBlueprint` | `/Game/Input/Touch/UI_Thumbstick` | `deep_structured` | 通过 |
 | `NiagaraSystem` | `/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
+| `ControlRigBlueprint` | `/Game/Characters/Mannequins/Rigs/CR_Mannequin_Body` | `deep_structured` | 通过 |
 
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 16 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 17 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -422,6 +427,7 @@ $export
 - `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
+- `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
 
 本轮验证到的代表性顶层字段：
 
@@ -441,6 +447,7 @@ $export
 - `WidgetBlueprint`：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
 - `NiagaraSystem`：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
 - `AnimBlueprint`：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`
+- `ControlRigBlueprint`：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 
 ### 5.9 `inspect_asset + export_asset_json`：Material 深度结构化升级验证
 
@@ -585,6 +592,43 @@ $export
 结论：
 - `AnimBlueprint` 已不再走 `generic` 兜底，而是能让 AI 直接读取动画蓝图的目标骨架、变量、同步组、父节点资产覆盖和图表清单，适合做动画状态机与资产替换规划
 
+### 5.14 `list_assets + inspect_asset + export_asset_json`：ControlRigBlueprint 深度结构化验证
+
+测试时间：
+- `2026-03-23 03:30 +08:00`
+
+测试资产：
+- `/Game/Characters/Mannequins/Rigs/CR_Mannequin_Body`
+
+测试方式：
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+
+关键结论：
+- `list_assets` 可按 `/Script/ControlRigDeveloper.ControlRigBlueprint` 正确列出目标资源
+- `inspect_asset.asset_type = ControlRigBlueprint`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /hierarchy/elements, /modules/references, /graphs/model_graphs]`
+- `export_asset_json` 返回的顶层字段包含 `metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
+- `defaults` 下已包含 Control Rig 类型、预览网格、RigVM 运行与编译设置、图表显示设置
+- `hierarchy` 下已包含层级计数、根元素列表以及每个元素的父子关系、变换与控制器摘要
+- `modules` 下已包含模块引用、模块实例、模块连接和依赖蓝图列表
+- `graphs` 下已包含 RigVM 图表清单、局部变量、输入输出参数、节点摘要和连线列表
+
+实际抽样结果：
+- `variable_count = 11`
+- `hierarchy_total_count = 524`
+- `hierarchy_control_count = 148`
+- `root_element_count = 4`
+- `model_graph_count = 95`
+- `first_graph_name = RigVMFunctionLibrary`
+- `first_graph_node_count = 35`
+- `preview_mesh = /Game/Characters/Mannequins/Meshes/SKM_Manny_Simple`
+- `control_rig_type = IndependentRig`
+
+结论：
+- `ControlRigBlueprint` 已不再只是 Asset Registry 级别可读，而是能让 AI 直接读取 RigVM 变量、层级元素、控制器摘要、模块关系和图表结构，适合做 Control Rig 规划与后续正式写回设计
+
 ## 6. 测试观察
 
 ### 6.1 当前实现已可支撑“读能力闭环扩展版”
@@ -636,8 +680,9 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 16 类常见资源深度结构化导出
+- 17 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
+- `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
 - `MaterialFunction` 深度结构化导出
 - `MaterialParameterCollection` 深度结构化导出

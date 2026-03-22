@@ -1,6 +1,7 @@
 #include "Export/UnrealAssistantAssetExporter.h"
 
 #include "Algo/Sort.h"
+#include "Algo/Unique.h"
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
@@ -20,6 +21,7 @@
 #include "Components/PanelWidget.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/Widget.h"
+#include "ControlRigBlueprint.h"
 #include "EdGraph/EdGraph.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Font.h"
@@ -63,6 +65,10 @@
 #include "PhysicalMaterials/PhysicalMaterialMask.h"
 #include "PixelFormat.h"
 #include "Protocol/UnrealAssistantProtocolTypes.h"
+#include "RigVMModel/RigVMGraph.h"
+#include "RigVMModel/RigVMLink.h"
+#include "RigVMModel/RigVMVariableDescription.h"
+#include "Rigs/RigHierarchy.h"
 #include "Serialization/JsonWriter.h"
 #include "SubobjectData.h"
 #include "SubobjectDataHandle.h"
@@ -79,6 +85,7 @@ namespace
 	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
 	constexpr const TCHAR* AnimBlueprintAssetClass = TEXT("/Script/Engine.AnimBlueprint");
 	constexpr const TCHAR* AnimMontageAssetClass = TEXT("/Script/Engine.AnimMontage");
+	constexpr const TCHAR* ControlRigBlueprintAssetClass = TEXT("/Script/ControlRigDeveloper.ControlRigBlueprint");
 	constexpr const TCHAR* AnimSequenceAssetClass = TEXT("/Script/Engine.AnimSequence");
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
@@ -207,6 +214,114 @@ namespace
 		FString ParentNodeGuid;
 		FString AnimationAsset;
 		FString AnimationAssetClass;
+	};
+
+	struct FUnrealAssistantStringPairExport
+	{
+		FString Key;
+		FString Value;
+	};
+
+	struct FUnrealAssistantRigVMVariableExport
+	{
+		FString Name;
+		FString CppType;
+		FString CppTypeObject;
+		FString DefaultValue;
+		FString Category;
+	};
+
+	struct FUnrealAssistantRigVMNodeExport
+	{
+		FString Name;
+		FString NodePath;
+		FString Title;
+		FString ClassPath;
+		FString EventName;
+		FVector2D Position = FVector2D::ZeroVector;
+		FVector2D Size = FVector2D::ZeroVector;
+		FLinearColor Color = FLinearColor::White;
+		int32 PinCount = 0;
+		int32 OrphanedPinCount = 0;
+		bool bSelected = false;
+		bool bVisibleInUi = false;
+		bool bPure = false;
+		bool bMutable = false;
+	};
+
+	struct FUnrealAssistantRigVMGraphExport
+	{
+		FString GraphName;
+		FString NodePath;
+		FString SchemaClass;
+		int32 GraphDepth = 0;
+		int32 ContainedGraphCount = 0;
+		int32 NodeCount = 0;
+		int32 LinkCount = 0;
+		bool bTopLevel = false;
+		bool bRootGraph = false;
+		TArray<FString> EventNames;
+		TArray<FUnrealAssistantRigVMVariableExport> LocalVariables;
+		TArray<FUnrealAssistantRigVMVariableExport> InputArguments;
+		TArray<FUnrealAssistantRigVMVariableExport> OutputArguments;
+		TArray<FUnrealAssistantRigVMNodeExport> Nodes;
+		TArray<FString> Links;
+	};
+
+	struct FUnrealAssistantControlRigHierarchyElementExport
+	{
+		FString Key;
+		FString Name;
+		FString DisplayName;
+		FString Type;
+		TArray<FString> ParentKeys;
+		TArray<FString> ChildKeys;
+		bool bSelected = false;
+		bool bProcedural = false;
+		bool bHasTransforms = false;
+		FTransform LocalTransform = FTransform::Identity;
+		FTransform GlobalTransform = FTransform::Identity;
+		FTransform InitialLocalTransform = FTransform::Identity;
+		FTransform InitialGlobalTransform = FTransform::Identity;
+		bool bHasControlData = false;
+		FString ControlType;
+		FString AnimationType;
+		FString ShapeName;
+		FString ControlEnum;
+		FString PreferredRotationOrder;
+		TArray<FString> DrivenControls;
+		FString CurrentValue;
+		FString InitialValue;
+		bool bShapeVisible = false;
+		bool bIsTransientControl = false;
+		bool bGroupWithParentControl = false;
+		bool bRestrictSpaceSwitching = false;
+		bool bIsAnimationChannel = false;
+		bool bCanDriveControls = false;
+		FLinearColor ShapeColor = FLinearColor::White;
+		bool bHasCurveValue = false;
+		double CurveValue = 0.0;
+	};
+
+	struct FUnrealAssistantControlRigModuleExport
+	{
+		FString Name;
+		FString ModulePath;
+		FString ParentModule;
+		FString ReferencedClass;
+		TArray<FUnrealAssistantStringPairExport> Bindings;
+	};
+
+	struct FUnrealAssistantControlRigModuleReferenceExport
+	{
+		FString ModulePath;
+		FString ReferencedModuleClass;
+	};
+
+	struct FUnrealAssistantControlRigConnectionExport
+	{
+		FString Connector;
+		TArray<FString> Targets;
 	};
 
 	struct FUnrealAssistantMontageSectionExport
@@ -478,6 +593,17 @@ namespace
 				TEXT("/variables"),
 				TEXT("/animation/groups"),
 				TEXT("/animation/asset_overrides")
+			});
+		}
+
+		if (AssetClass == ControlRigBlueprintAssetClass)
+		{
+			return MakeSupport(TEXT("ControlRigBlueprint"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/variables"),
+				TEXT("/hierarchy/elements"),
+				TEXT("/modules/references"),
+				TEXT("/graphs/model_graphs")
 			});
 		}
 
@@ -1541,6 +1667,308 @@ namespace
 		}
 
 		Algo::Sort(OutInterfaces);
+	}
+
+	FString GetRigElementTypeName(ERigElementType ElementType)
+	{
+		return GetEnumValueName(ElementType);
+	}
+
+	FString GetEulerRotationOrderName(EEulerRotationOrder RotationOrder)
+	{
+		switch (RotationOrder)
+		{
+		case EEulerRotationOrder::XYZ:
+			return TEXT("XYZ");
+		case EEulerRotationOrder::XZY:
+			return TEXT("XZY");
+		case EEulerRotationOrder::YXZ:
+			return TEXT("YXZ");
+		case EEulerRotationOrder::YZX:
+			return TEXT("YZX");
+		case EEulerRotationOrder::ZXY:
+			return TEXT("ZXY");
+		case EEulerRotationOrder::ZYX:
+			return TEXT("ZYX");
+		default:
+			return LexToString(static_cast<int32>(RotationOrder));
+		}
+	}
+
+	TArray<FString> ConvertRigElementKeysToStrings(const TArray<FRigElementKey>& Keys)
+	{
+		TArray<FString> Result;
+		Result.Reserve(Keys.Num());
+		for (const FRigElementKey& Key : Keys)
+		{
+			Result.Add(Key.ToString());
+		}
+		Algo::Sort(Result);
+		return Result;
+	}
+
+	FString GetSoftObjectPathString(const FSoftObjectPath& Path)
+	{
+		return Path.IsNull() ? FString() : Path.ToString();
+	}
+
+	FString GetSoftClassPathString(const FSoftClassPath& Path)
+	{
+		return Path.IsNull() ? FString() : Path.ToString();
+	}
+
+	void CollectRigVMVariables(const TArray<FRigVMGraphVariableDescription>& SourceVariables, TArray<FUnrealAssistantRigVMVariableExport>& OutVariables)
+	{
+		OutVariables.Reserve(SourceVariables.Num());
+		for (const FRigVMGraphVariableDescription& Variable : SourceVariables)
+		{
+			FUnrealAssistantRigVMVariableExport Export;
+			Export.Name = Variable.Name.ToString();
+			Export.CppType = Variable.CPPType;
+			Export.CppTypeObject = Variable.CPPTypeObject != nullptr
+				? Variable.CPPTypeObject->GetPathName()
+				: (Variable.CPPTypeObjectPath.IsNone() ? FString() : Variable.CPPTypeObjectPath.ToString());
+			Export.DefaultValue = Variable.DefaultValue;
+			Export.Category = Variable.Category.ToString();
+			OutVariables.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutVariables, [](const FUnrealAssistantRigVMVariableExport& Left, const FUnrealAssistantRigVMVariableExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
+	void CollectRigVMGraphs(const TArray<URigVMGraph*>& SourceGraphs, TArray<FUnrealAssistantRigVMGraphExport>& OutGraphs)
+	{
+		OutGraphs.Reserve(SourceGraphs.Num());
+		for (URigVMGraph* Graph : SourceGraphs)
+		{
+			if (Graph == nullptr)
+			{
+				continue;
+			}
+
+			FUnrealAssistantRigVMGraphExport Export;
+			Export.GraphName = Graph->GetGraphName();
+			Export.NodePath = Graph->GetNodePath();
+			Export.SchemaClass = Graph->GetSchemaClass() != nullptr ? Graph->GetSchemaClass()->GetPathName() : FString();
+			Export.GraphDepth = Graph->GetGraphDepth();
+			Export.ContainedGraphCount = Graph->GetContainedGraphs(false).Num();
+			Export.NodeCount = Graph->GetNodes().Num();
+			Export.LinkCount = Graph->GetLinks().Num();
+			Export.bTopLevel = Graph->IsTopLevelGraph();
+			Export.bRootGraph = Graph->IsRootGraph();
+
+			TArray<FName> EventNames = Graph->GetEventNames();
+			Export.EventNames.Reserve(EventNames.Num());
+			for (const FName EventName : EventNames)
+			{
+				Export.EventNames.Add(EventName.ToString());
+			}
+			Algo::Sort(Export.EventNames);
+
+			CollectRigVMVariables(Graph->GetLocalVariables(false), Export.LocalVariables);
+			CollectRigVMVariables(Graph->GetInputArguments(), Export.InputArguments);
+			CollectRigVMVariables(Graph->GetOutputArguments(), Export.OutputArguments);
+
+			Export.Nodes.Reserve(Graph->GetNodes().Num());
+			for (URigVMNode* Node : Graph->GetNodes())
+			{
+				if (Node == nullptr)
+				{
+					continue;
+				}
+
+				FUnrealAssistantRigVMNodeExport NodeExport;
+				NodeExport.Name = Node->GetName();
+				NodeExport.NodePath = Node->GetNodePath();
+				NodeExport.Title = Node->GetNodeTitle();
+				NodeExport.ClassPath = Node->GetClass()->GetPathName();
+				NodeExport.EventName = Node->IsEvent() ? Node->GetEventName().ToString() : FString();
+				NodeExport.Position = Node->GetPosition();
+				NodeExport.Size = Node->GetSize();
+				NodeExport.Color = Node->GetNodeColor();
+				NodeExport.PinCount = Node->GetPins().Num();
+				NodeExport.OrphanedPinCount = Node->GetOrphanedPins().Num();
+				NodeExport.bSelected = Node->IsSelected();
+				NodeExport.bVisibleInUi = Node->IsVisibleInUI();
+				NodeExport.bPure = Node->IsPure();
+				NodeExport.bMutable = Node->IsMutable();
+				Export.Nodes.Add(MoveTemp(NodeExport));
+			}
+
+			Algo::Sort(Export.Nodes, [](const FUnrealAssistantRigVMNodeExport& Left, const FUnrealAssistantRigVMNodeExport& Right)
+			{
+				return Left.NodePath < Right.NodePath;
+			});
+
+			Export.Links.Reserve(Graph->GetLinks().Num());
+			for (URigVMLink* Link : Graph->GetLinks())
+			{
+				if (Link != nullptr)
+				{
+					Export.Links.Add(Link->GetPinPathRepresentation());
+				}
+			}
+			Algo::Sort(Export.Links);
+
+			OutGraphs.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutGraphs, [](const FUnrealAssistantRigVMGraphExport& Left, const FUnrealAssistantRigVMGraphExport& Right)
+		{
+			if (Left.NodePath == Right.NodePath)
+			{
+				return Left.GraphName < Right.GraphName;
+			}
+			return Left.NodePath < Right.NodePath;
+		});
+	}
+
+	void CollectControlRigHierarchyElements(URigHierarchy* Hierarchy, TArray<FUnrealAssistantControlRigHierarchyElementExport>& OutElements)
+	{
+		if (Hierarchy == nullptr)
+		{
+			return;
+		}
+
+		OutElements.Reserve(Hierarchy->Num());
+		for (int32 ElementIndex = 0; ElementIndex < Hierarchy->Num(); ++ElementIndex)
+		{
+			FRigBaseElement* Element = Hierarchy->Get(ElementIndex);
+			if (Element == nullptr)
+			{
+				continue;
+			}
+
+			FUnrealAssistantControlRigHierarchyElementExport Export;
+			Export.Key = Element->GetKey().ToString();
+			Export.Name = Element->GetFName().ToString();
+			Export.DisplayName = Element->GetDisplayName().ToString();
+			Export.Type = GetRigElementTypeName(Element->GetType());
+			Export.ParentKeys = ConvertRigElementKeysToStrings(Hierarchy->GetParents(Element->GetKey(), false));
+			Export.ChildKeys = ConvertRigElementKeysToStrings(Hierarchy->GetChildren(Element->GetKey(), false));
+			Export.bSelected = Element->IsSelected();
+			Export.bProcedural = Element->IsProcedural();
+
+			if (Element->GetNumTransforms() > 0)
+			{
+				Export.bHasTransforms = true;
+				Export.LocalTransform = Hierarchy->GetLocalTransform(Element->GetKey(), false);
+				Export.GlobalTransform = Hierarchy->GetGlobalTransform(Element->GetKey(), false);
+				Export.InitialLocalTransform = Hierarchy->GetLocalTransform(Element->GetKey(), true);
+				Export.InitialGlobalTransform = Hierarchy->GetGlobalTransform(Element->GetKey(), true);
+			}
+
+			if (FRigControlElement* ControlElement = Cast<FRigControlElement>(Element))
+			{
+				Export.bHasControlData = true;
+				Export.ControlType = GetEnumValueName(ControlElement->Settings.ControlType);
+				Export.AnimationType = GetEnumValueName(ControlElement->Settings.AnimationType);
+				Export.ShapeName = ControlElement->Settings.ShapeName.ToString();
+				Export.ControlEnum = ControlElement->Settings.ControlEnum != nullptr ? ControlElement->Settings.ControlEnum->GetPathName() : FString();
+				Export.PreferredRotationOrder = GetEulerRotationOrderName(ControlElement->Settings.PreferredRotationOrder);
+				Export.bShapeVisible = ControlElement->Settings.bShapeVisible;
+				Export.bIsTransientControl = ControlElement->Settings.bIsTransientControl;
+				Export.bGroupWithParentControl = ControlElement->Settings.bGroupWithParentControl;
+				Export.bRestrictSpaceSwitching = ControlElement->Settings.bRestrictSpaceSwitching;
+				Export.bIsAnimationChannel = ControlElement->IsAnimationChannel();
+				Export.bCanDriveControls = ControlElement->CanDriveControls();
+				Export.ShapeColor = ControlElement->Settings.ShapeColor;
+				Export.DrivenControls = ConvertRigElementKeysToStrings(ControlElement->Settings.DrivenControls);
+				Export.CurrentValue = Hierarchy->GetControlPinDefaultValue(ControlElement, false, ERigControlValueType::Current);
+				Export.InitialValue = Hierarchy->GetControlPinDefaultValue(ControlElement, false, ERigControlValueType::Initial);
+			}
+			else if (FRigCurveElement* CurveElement = Cast<FRigCurveElement>(Element))
+			{
+				Export.bHasCurveValue = true;
+				Export.CurveValue = Hierarchy->GetCurveValue(CurveElement);
+			}
+
+			OutElements.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutElements, [](const FUnrealAssistantControlRigHierarchyElementExport& Left, const FUnrealAssistantControlRigHierarchyElementExport& Right)
+		{
+			return Left.Key < Right.Key;
+		});
+	}
+
+	void CollectControlRigModuleReferences(const TArray<FModuleReferenceData>& SourceReferences, TArray<FUnrealAssistantControlRigModuleReferenceExport>& OutReferences)
+	{
+		OutReferences.Reserve(SourceReferences.Num());
+		for (const FModuleReferenceData& Reference : SourceReferences)
+		{
+			FUnrealAssistantControlRigModuleReferenceExport Export;
+			Export.ModulePath = Reference.ModulePath;
+			Export.ReferencedModuleClass = GetSoftClassPathString(Reference.ReferencedModule);
+			OutReferences.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutReferences, [](const FUnrealAssistantControlRigModuleReferenceExport& Left, const FUnrealAssistantControlRigModuleReferenceExport& Right)
+		{
+			if (Left.ModulePath == Right.ModulePath)
+			{
+				return Left.ReferencedModuleClass < Right.ReferencedModuleClass;
+			}
+			return Left.ModulePath < Right.ModulePath;
+		});
+	}
+
+	void CollectControlRigModules(const TArray<FRigModuleReference>& SourceModules, TArray<FUnrealAssistantControlRigModuleExport>& OutModules)
+	{
+		OutModules.Reserve(SourceModules.Num());
+		for (const FRigModuleReference& Module : SourceModules)
+		{
+			FUnrealAssistantControlRigModuleExport Export;
+			Export.Name = Module.Name.ToString();
+			Export.ModulePath = Module.GetModulePath().GetPath();
+			Export.ParentModule = Module.ParentModuleName.ToString();
+			Export.ReferencedClass = Module.Class.ToSoftObjectPath().ToString();
+
+			Export.Bindings.Reserve(Module.Bindings.Num());
+			for (const TPair<FName, FString>& Pair : Module.Bindings)
+			{
+				Export.Bindings.Add({
+					Pair.Key.ToString(),
+					Pair.Value
+				});
+			}
+
+			Algo::Sort(Export.Bindings, [](const FUnrealAssistantStringPairExport& Left, const FUnrealAssistantStringPairExport& Right)
+			{
+				return Left.Key < Right.Key;
+			});
+
+			OutModules.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutModules, [](const FUnrealAssistantControlRigModuleExport& Left, const FUnrealAssistantControlRigModuleExport& Right)
+		{
+			if (Left.ModulePath == Right.ModulePath)
+			{
+				return Left.Name < Right.Name;
+			}
+			return Left.ModulePath < Right.ModulePath;
+		});
+	}
+
+	void CollectControlRigConnections(const FModularRigConnections& SourceConnections, TArray<FUnrealAssistantControlRigConnectionExport>& OutConnections)
+	{
+		OutConnections.Reserve(SourceConnections.Num());
+		for (const FModularRigSingleConnection& Connection : SourceConnections.GetConnectionList())
+		{
+			FUnrealAssistantControlRigConnectionExport Export;
+			Export.Connector = Connection.Connector.ToString();
+			Export.Targets = ConvertRigElementKeysToStrings(Connection.Targets);
+			OutConnections.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutConnections, [](const FUnrealAssistantControlRigConnectionExport& Left, const FUnrealAssistantControlRigConnectionExport& Right)
+		{
+			return Left.Connector < Right.Connector;
+		});
 	}
 
 	void CollectAnimNotifyExports(
@@ -3022,6 +3450,345 @@ namespace
 
 			Writer->WriteObjectStart(TEXT("editor_state"));
 			Writer->WriteValue(TEXT("is_dirty"), AnimBlueprint->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportControlRigBlueprint(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UControlRigBlueprint* ControlRigBlueprint = Cast<UControlRigBlueprint>(Asset);
+		if (ControlRigBlueprint == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a ControlRigBlueprint.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/ControlRigDeveloper.ControlRigBlueprint and that it can load inside the editor.");
+			return false;
+		}
+
+		if (ControlRigBlueprint->GeneratedClass == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_NOT_READY");
+			OutError.Message = TEXT("ControlRigBlueprint is missing a generated class and cannot be exported.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Open or compile the ControlRigBlueprint inside Unreal Editor, then retry the export.");
+			return false;
+		}
+
+		ControlRigBlueprint->InitializeModelIfRequired(false);
+
+		URigHierarchy* Hierarchy = ControlRigBlueprint->GetHierarchy();
+		TArray<FUnrealAssistantRigVMVariableExport> Variables;
+		TArray<FUnrealAssistantRigVMGraphExport> ModelGraphs;
+		TArray<FUnrealAssistantControlRigHierarchyElementExport> HierarchyElements;
+		TArray<FUnrealAssistantControlRigModuleReferenceExport> ModuleReferences;
+		TArray<FUnrealAssistantControlRigModuleExport> Modules;
+		TArray<FUnrealAssistantControlRigConnectionExport> Connections;
+		TArray<FString> ShapeLibraries;
+		TArray<FString> DependencyBlueprints;
+		TArray<FString> RootElementKeys;
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			CollectRigVMVariables(ControlRigBlueprint->GetMemberVariables(), Variables);
+			CollectRigVMGraphs(ControlRigBlueprint->GetAllModels(), ModelGraphs);
+			CollectControlRigHierarchyElements(Hierarchy, HierarchyElements);
+			CollectControlRigModuleReferences(ControlRigBlueprint->ModuleReferenceData, ModuleReferences);
+			CollectControlRigModules(ControlRigBlueprint->ModularRigModel.Modules, Modules);
+			CollectControlRigConnections(ControlRigBlueprint->ModularRigModel.Connections, Connections);
+
+			ShapeLibraries.Reserve(ControlRigBlueprint->ShapeLibraries.Num());
+			for (const TSoftObjectPtr<UControlRigShapeLibrary>& ShapeLibrary : ControlRigBlueprint->ShapeLibraries)
+			{
+				const FString ShapeLibraryPath = GetSoftObjectPathString(ShapeLibrary.ToSoftObjectPath());
+				if (!ShapeLibraryPath.IsEmpty())
+				{
+					ShapeLibraries.Add(ShapeLibraryPath);
+				}
+			}
+			Algo::Sort(ShapeLibraries);
+
+			TArray<URigVMBlueprint*> Dependencies = ControlRigBlueprint->GetDependencies(false);
+			DependencyBlueprints.Reserve(Dependencies.Num());
+			for (URigVMBlueprint* Dependency : Dependencies)
+			{
+				const FString DependencyPath = GetStableAssetReference(Dependency);
+				if (!DependencyPath.IsEmpty())
+				{
+					DependencyBlueprints.Add(DependencyPath);
+				}
+			}
+			Algo::Sort(DependencyBlueprints);
+			DependencyBlueprints.SetNum(Algo::Unique(DependencyBlueprints));
+
+			if (Hierarchy != nullptr)
+			{
+				const TArray<FRigBaseElement*> RootElements = Hierarchy->GetRootElements();
+				RootElementKeys.Reserve(RootElements.Num());
+				for (const FRigBaseElement* RootElement : RootElements)
+				{
+					if (RootElement != nullptr)
+					{
+						RootElementKeys.Add(RootElement->GetKey().ToString());
+					}
+				}
+				Algo::Sort(RootElementKeys);
+			}
+		}
+
+		const UClass* ControlRigClass = ControlRigBlueprint->GetControlRigClass();
+		const UClass* RigVMHostClass = ControlRigBlueprint->GetRigVMHostClass();
+		const USkeletalMesh* PreviewMesh = ControlRigBlueprint->GetPreviewMesh();
+		const UTexture2D* RigModuleIcon = ControlRigBlueprint->GetRigModuleIcon();
+
+		auto WriteRigVMVariableArray = [](const TCHAR* FieldName, const TArray<FUnrealAssistantRigVMVariableExport>& SourceVariables, const TSharedRef<TJsonWriter<>>& Writer)
+		{
+			Writer->WriteArrayStart(FieldName);
+			for (const FUnrealAssistantRigVMVariableExport& Variable : SourceVariables)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Variable.Name);
+				Writer->WriteValue(TEXT("cpp_type"), Variable.CppType);
+				Writer->WriteValue(TEXT("cpp_type_object"), Variable.CppTypeObject);
+				Writer->WriteValue(TEXT("default_value"), Variable.DefaultValue);
+				Writer->WriteValue(TEXT("category"), Variable.Category);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+		};
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("generated_class"), ControlRigBlueprint->GeneratedClass->GetPathName());
+		Writer->WriteValue(TEXT("parent_class"), ControlRigBlueprint->ParentClass != nullptr ? ControlRigBlueprint->ParentClass->GetPathName() : FString());
+		Writer->WriteValue(TEXT("compile_status"), GetBlueprintCompileStatusString(ControlRigBlueprint));
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("control_rig_class"), ControlRigClass != nullptr ? ControlRigClass->GetPathName() : FString());
+			Writer->WriteValue(TEXT("rig_vm_host_class"), RigVMHostClass != nullptr ? RigVMHostClass->GetPathName() : FString());
+			Writer->WriteValue(TEXT("preview_mesh"), GetStableAssetReference(PreviewMesh));
+			Writer->WriteValue(TEXT("rig_module_icon"), GetStableAssetReference(RigModuleIcon));
+			Writer->WriteValue(TEXT("control_rig_type"), GetEnumValueName(ControlRigBlueprint->ControlRigType));
+			Writer->WriteValue(TEXT("item_type_display_name"), ControlRigBlueprint->ItemTypeDisplayName.ToString());
+			Writer->WriteValue(TEXT("custom_thumbnail"), ControlRigBlueprint->CustomThumbnail);
+			Writer->WriteValue(TEXT("is_modular_rig"), ControlRigBlueprint->IsModularRig());
+			Writer->WriteValue(TEXT("is_control_rig_module"), ControlRigBlueprint->IsControlRigModule());
+			Writer->WriteValue(TEXT("hierarchy_name_hash"), Hierarchy != nullptr ? static_cast<int64>(Hierarchy->GetNameHash()) : 0);
+			Writer->WriteValue(TEXT("hierarchy_topology_hash"), Hierarchy != nullptr ? static_cast<int64>(Hierarchy->GetTopologyHash()) : 0);
+			WriteStringArrayField(TEXT("shape_libraries"), ShapeLibraries, Writer);
+
+			Writer->WriteObjectStart(TEXT("runtime_settings"));
+			Writer->WriteValue(TEXT("maximum_array_size"), ControlRigBlueprint->VMRuntimeSettings.MaximumArraySize);
+			Writer->WriteValue(TEXT("enable_profiling"), ControlRigBlueprint->VMRuntimeSettings.bEnableProfiling);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("compile_settings"));
+			Writer->WriteValue(TEXT("surpress_info_messages"), ControlRigBlueprint->VMCompileSettings.SurpressInfoMessages);
+			Writer->WriteValue(TEXT("surpress_warnings"), ControlRigBlueprint->VMCompileSettings.SurpressWarnings);
+			Writer->WriteValue(TEXT("surpress_errors"), ControlRigBlueprint->VMCompileSettings.SurpressErrors);
+			Writer->WriteValue(TEXT("enable_pin_watches"), ControlRigBlueprint->VMCompileSettings.EnablePinWatches);
+			Writer->WriteValue(TEXT("warn_about_deprecated_nodes"), ControlRigBlueprint->VMCompileSettings.bWarnAboutDeprecatedNodes);
+			Writer->WriteValue(TEXT("warn_about_duplicate_events"), ControlRigBlueprint->VMCompileSettings.bWarnAboutDuplicateEvents);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("graph_display_settings"));
+			Writer->WriteValue(TEXT("show_node_instruction_index"), ControlRigBlueprint->RigGraphDisplaySettings.bShowNodeInstructionIndex);
+			Writer->WriteValue(TEXT("show_node_run_counts"), ControlRigBlueprint->RigGraphDisplaySettings.bShowNodeRunCounts);
+			Writer->WriteValue(TEXT("node_run_lower_bound"), ControlRigBlueprint->RigGraphDisplaySettings.NodeRunLowerBound);
+			Writer->WriteValue(TEXT("node_run_limit"), ControlRigBlueprint->RigGraphDisplaySettings.NodeRunLimit);
+			Writer->WriteValue(TEXT("auto_determine_range"), ControlRigBlueprint->RigGraphDisplaySettings.bAutoDetermineRange);
+			Writer->WriteValue(TEXT("tag_display_mode"), GetEnumValueName(ControlRigBlueprint->RigGraphDisplaySettings.TagDisplayMode));
+			Writer->WriteObjectEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("variables"));
+			for (const FUnrealAssistantRigVMVariableExport& Variable : Variables)
+			{
+				Writer->WriteObjectStart(*Variable.Name);
+				Writer->WriteValue(TEXT("cpp_type"), Variable.CppType);
+				Writer->WriteValue(TEXT("cpp_type_object"), Variable.CppTypeObject);
+				Writer->WriteValue(TEXT("default_value"), Variable.DefaultValue);
+				Writer->WriteValue(TEXT("category"), Variable.Category);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("hierarchy"));
+			Writer->WriteValue(TEXT("total_count"), Hierarchy != nullptr ? Hierarchy->Num() : 0);
+			Writer->WriteValue(TEXT("bone_count"), Hierarchy != nullptr ? Hierarchy->Num(ERigElementType::Bone) : 0);
+			Writer->WriteValue(TEXT("null_count"), Hierarchy != nullptr ? Hierarchy->Num(ERigElementType::Null) : 0);
+			Writer->WriteValue(TEXT("control_count"), Hierarchy != nullptr ? Hierarchy->Num(ERigElementType::Control) : 0);
+			Writer->WriteValue(TEXT("curve_count"), Hierarchy != nullptr ? Hierarchy->Num(ERigElementType::Curve) : 0);
+			Writer->WriteValue(TEXT("reference_count"), Hierarchy != nullptr ? Hierarchy->Num(ERigElementType::Reference) : 0);
+			Writer->WriteValue(TEXT("connector_count"), Hierarchy != nullptr ? Hierarchy->Num(ERigElementType::Connector) : 0);
+			Writer->WriteValue(TEXT("socket_count"), Hierarchy != nullptr ? Hierarchy->Num(ERigElementType::Socket) : 0);
+			WriteStringArrayField(TEXT("root_elements"), RootElementKeys, Writer);
+
+			Writer->WriteArrayStart(TEXT("elements"));
+			for (const FUnrealAssistantControlRigHierarchyElementExport& Element : HierarchyElements)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("key"), Element.Key);
+				Writer->WriteValue(TEXT("name"), Element.Name);
+				Writer->WriteValue(TEXT("display_name"), Element.DisplayName);
+				Writer->WriteValue(TEXT("type"), Element.Type);
+				WriteStringArrayField(TEXT("parents"), Element.ParentKeys, Writer);
+				WriteStringArrayField(TEXT("children"), Element.ChildKeys, Writer);
+				Writer->WriteValue(TEXT("selected"), Element.bSelected);
+				Writer->WriteValue(TEXT("procedural"), Element.bProcedural);
+
+				if (Element.bHasTransforms)
+				{
+					Writer->WriteIdentifierPrefix(TEXT("local_transform"));
+					WriteTransformObject(Element.LocalTransform, Writer);
+					Writer->WriteIdentifierPrefix(TEXT("global_transform"));
+					WriteTransformObject(Element.GlobalTransform, Writer);
+					Writer->WriteIdentifierPrefix(TEXT("initial_local_transform"));
+					WriteTransformObject(Element.InitialLocalTransform, Writer);
+					Writer->WriteIdentifierPrefix(TEXT("initial_global_transform"));
+					WriteTransformObject(Element.InitialGlobalTransform, Writer);
+				}
+
+				if (Element.bHasControlData)
+				{
+					Writer->WriteObjectStart(TEXT("control"));
+					Writer->WriteValue(TEXT("control_type"), Element.ControlType);
+					Writer->WriteValue(TEXT("animation_type"), Element.AnimationType);
+					Writer->WriteValue(TEXT("shape_name"), Element.ShapeName);
+					Writer->WriteValue(TEXT("shape_visible"), Element.bShapeVisible);
+					Writer->WriteIdentifierPrefix(TEXT("shape_color"));
+					WriteLinearColorObject(Element.ShapeColor, Writer);
+					Writer->WriteValue(TEXT("is_transient_control"), Element.bIsTransientControl);
+					Writer->WriteValue(TEXT("group_with_parent_control"), Element.bGroupWithParentControl);
+					Writer->WriteValue(TEXT("restrict_space_switching"), Element.bRestrictSpaceSwitching);
+					Writer->WriteValue(TEXT("is_animation_channel"), Element.bIsAnimationChannel);
+					Writer->WriteValue(TEXT("can_drive_controls"), Element.bCanDriveControls);
+					Writer->WriteValue(TEXT("control_enum"), Element.ControlEnum);
+					Writer->WriteValue(TEXT("preferred_rotation_order"), Element.PreferredRotationOrder);
+					WriteStringArrayField(TEXT("driven_controls"), Element.DrivenControls, Writer);
+					Writer->WriteValue(TEXT("current_value"), Element.CurrentValue);
+					Writer->WriteValue(TEXT("initial_value"), Element.InitialValue);
+					Writer->WriteObjectEnd();
+				}
+
+				if (Element.bHasCurveValue)
+				{
+					Writer->WriteValue(TEXT("curve_value"), Element.CurveValue);
+				}
+
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("modules"));
+			Writer->WriteArrayStart(TEXT("references"));
+			for (const FUnrealAssistantControlRigModuleReferenceExport& ModuleReference : ModuleReferences)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("module_path"), ModuleReference.ModulePath);
+				Writer->WriteValue(TEXT("referenced_module_class"), ModuleReference.ReferencedModuleClass);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("instances"));
+			for (const FUnrealAssistantControlRigModuleExport& Module : Modules)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Module.Name);
+				Writer->WriteValue(TEXT("module_path"), Module.ModulePath);
+				Writer->WriteValue(TEXT("parent_module"), Module.ParentModule);
+				Writer->WriteValue(TEXT("referenced_class"), Module.ReferencedClass);
+				Writer->WriteObjectStart(TEXT("bindings"));
+				for (const FUnrealAssistantStringPairExport& Binding : Module.Bindings)
+				{
+					Writer->WriteValue(*Binding.Key, Binding.Value);
+				}
+				Writer->WriteObjectEnd();
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("connections"));
+			for (const FUnrealAssistantControlRigConnectionExport& Connection : Connections)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("connector"), Connection.Connector);
+				WriteStringArrayField(TEXT("targets"), Connection.Targets, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			WriteStringArrayField(TEXT("dependencies"), DependencyBlueprints, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("graphs"));
+			Writer->WriteArrayStart(TEXT("model_graphs"));
+			for (const FUnrealAssistantRigVMGraphExport& Graph : ModelGraphs)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("graph_name"), Graph.GraphName);
+				Writer->WriteValue(TEXT("node_path"), Graph.NodePath);
+				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
+				Writer->WriteValue(TEXT("graph_depth"), Graph.GraphDepth);
+				Writer->WriteValue(TEXT("contained_graph_count"), Graph.ContainedGraphCount);
+				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
+				Writer->WriteValue(TEXT("link_count"), Graph.LinkCount);
+				Writer->WriteValue(TEXT("top_level"), Graph.bTopLevel);
+				Writer->WriteValue(TEXT("root_graph"), Graph.bRootGraph);
+				WriteStringArrayField(TEXT("event_names"), Graph.EventNames, Writer);
+				WriteRigVMVariableArray(TEXT("local_variables"), Graph.LocalVariables, Writer);
+				WriteRigVMVariableArray(TEXT("input_arguments"), Graph.InputArguments, Writer);
+				WriteRigVMVariableArray(TEXT("output_arguments"), Graph.OutputArguments, Writer);
+
+				Writer->WriteArrayStart(TEXT("nodes"));
+				for (const FUnrealAssistantRigVMNodeExport& Node : Graph.Nodes)
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("name"), Node.Name);
+					Writer->WriteValue(TEXT("node_path"), Node.NodePath);
+					Writer->WriteValue(TEXT("title"), Node.Title);
+					Writer->WriteValue(TEXT("class"), Node.ClassPath);
+					Writer->WriteValue(TEXT("event_name"), Node.EventName);
+					Writer->WriteIdentifierPrefix(TEXT("position"));
+					WriteVector2DObject(Node.Position, Writer);
+					Writer->WriteIdentifierPrefix(TEXT("size"));
+					WriteVector2DObject(Node.Size, Writer);
+					Writer->WriteIdentifierPrefix(TEXT("color"));
+					WriteLinearColorObject(Node.Color, Writer);
+					Writer->WriteValue(TEXT("pin_count"), Node.PinCount);
+					Writer->WriteValue(TEXT("orphaned_pin_count"), Node.OrphanedPinCount);
+					Writer->WriteValue(TEXT("selected"), Node.bSelected);
+					Writer->WriteValue(TEXT("visible_in_ui"), Node.bVisibleInUi);
+					Writer->WriteValue(TEXT("pure"), Node.bPure);
+					Writer->WriteValue(TEXT("mutable"), Node.bMutable);
+					Writer->WriteObjectEnd();
+				}
+				Writer->WriteArrayEnd();
+
+				WriteStringArrayField(TEXT("links"), Graph.Links, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), ControlRigBlueprint->GetOutermost()->IsDirty());
 			Writer->WriteObjectEnd();
 		}
 
@@ -5316,6 +6083,11 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == AnimBlueprintAssetClass)
 	{
 		return ExportAnimBlueprint(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == ControlRigBlueprintAssetClass)
+	{
+		return ExportControlRigBlueprint(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == AnimMontageAssetClass)

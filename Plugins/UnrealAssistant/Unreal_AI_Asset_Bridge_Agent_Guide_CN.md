@@ -259,6 +259,7 @@
 - `Blueprint`
 - `AnimMontage`
 - `AnimBlueprint`
+- `ControlRigBlueprint`
 - `Texture2D`
 - `TextureRenderTarget2D`
 - `Material`
@@ -307,6 +308,16 @@
 - 图表清单与接口信息 `graphs`
 - 编辑器状态 `editor_state`
 
+#### ControlRigBlueprint 当前可读取
+
+- 基础元数据
+- 默认值 `defaults`
+- RigVM 成员变量 `variables`
+- 层级元素与变换快照 `hierarchy`
+- 模块引用与模块连接信息 `modules`
+- RigVM 图表、节点、连线与局部变量摘要 `graphs`
+- 编辑器状态 `editor_state`
+
 #### 其他深度结构化类型当前可读取
 
 - `Texture2D`：`defaults`、`compression`、`sampling`
@@ -343,7 +354,6 @@
 
 常见示例：
 
-- `ControlRigBlueprint`
 - `InputAction`
 - `InputMappingContext`
 - `StateTree`
@@ -374,6 +384,7 @@
 - Blueprint：`/Script/Engine.Blueprint`
 - AnimMontage：`/Script/Engine.AnimMontage`
 - AnimBlueprint：`/Script/Engine.AnimBlueprint`
+- ControlRigBlueprint：`/Script/ControlRigDeveloper.ControlRigBlueprint`
 - Texture2D：`/Script/Engine.Texture2D`
 - TextureRenderTarget2D：`/Script/Engine.TextureRenderTarget2D`
 - MaterialFunction：`/Script/Engine.MaterialFunction`
