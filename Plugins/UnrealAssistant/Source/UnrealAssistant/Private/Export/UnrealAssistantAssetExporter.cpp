@@ -1,6 +1,7 @@
 #include "Export/UnrealAssistantAssetExporter.h"
 
 #include "Algo/Sort.h"
+#include "Animation/AnimBlueprint.h"
 #include "Animation/AnimCurveTypes.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Animation/AnimMontage.h"
@@ -19,6 +20,7 @@
 #include "Components/PanelWidget.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/Widget.h"
+#include "EdGraph/EdGraph.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Font.h"
 #include "Engine/Level.h"
@@ -75,6 +77,7 @@
 namespace
 {
 	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
+	constexpr const TCHAR* AnimBlueprintAssetClass = TEXT("/Script/Engine.AnimBlueprint");
 	constexpr const TCHAR* AnimMontageAssetClass = TEXT("/Script/Engine.AnimMontage");
 	constexpr const TCHAR* AnimSequenceAssetClass = TEXT("/Script/Engine.AnimSequence");
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
@@ -179,6 +182,31 @@ namespace
 		FString ClassPath;
 		FString Origin;
 		TArray<FUnrealAssistantBlueprintComponentPropertyExport> Properties;
+	};
+
+	struct FUnrealAssistantBlueprintGraphExport
+	{
+		FString Name;
+		FString SchemaClass;
+		FString GraphGuid;
+		int32 NodeCount = 0;
+		int32 SubgraphCount = 0;
+		bool bEditable = false;
+		bool bAllowDeletion = false;
+		bool bAllowRenaming = false;
+	};
+
+	struct FUnrealAssistantAnimBlueprintGroupExport
+	{
+		FString Name;
+		FLinearColor Color = FLinearColor::White;
+	};
+
+	struct FUnrealAssistantAnimBlueprintAssetOverrideExport
+	{
+		FString ParentNodeGuid;
+		FString AnimationAsset;
+		FString AnimationAssetClass;
 	};
 
 	struct FUnrealAssistantMontageSectionExport
@@ -440,6 +468,16 @@ namespace
 				TEXT("/defaults"),
 				TEXT("/variables"),
 				TEXT("/components")
+			});
+		}
+
+		if (AssetClass == AnimBlueprintAssetClass)
+		{
+			return MakeSupport(TEXT("AnimBlueprint"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/variables"),
+				TEXT("/animation/groups"),
+				TEXT("/animation/asset_overrides")
 			});
 		}
 
@@ -1453,6 +1491,56 @@ namespace
 		{
 			return Left.Id < Right.Id;
 		});
+	}
+
+	void CollectBlueprintGraphs(const TArray<TObjectPtr<UEdGraph>>& SourceGraphs, TArray<FUnrealAssistantBlueprintGraphExport>& OutGraphs)
+	{
+		OutGraphs.Reserve(SourceGraphs.Num());
+		for (const TObjectPtr<UEdGraph>& Graph : SourceGraphs)
+		{
+			if (Graph == nullptr)
+			{
+				continue;
+			}
+
+			FUnrealAssistantBlueprintGraphExport Export;
+			Export.Name = Graph->GetName();
+			Export.SchemaClass = Graph->GetSchema() != nullptr ? Graph->GetSchema()->GetClass()->GetPathName() : FString();
+			Export.GraphGuid = GetGuidString(Graph->GraphGuid);
+			Export.NodeCount = Graph->Nodes.Num();
+			Export.SubgraphCount = Graph->SubGraphs.Num();
+			Export.bEditable = Graph->bEditable;
+			Export.bAllowDeletion = Graph->bAllowDeletion;
+			Export.bAllowRenaming = Graph->bAllowRenaming;
+			OutGraphs.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutGraphs, [](const FUnrealAssistantBlueprintGraphExport& Left, const FUnrealAssistantBlueprintGraphExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
+	void CollectBlueprintImplementedInterfaces(UBlueprint* Blueprint, TArray<FString>& OutInterfaces)
+	{
+		if (Blueprint == nullptr)
+		{
+			return;
+		}
+
+		OutInterfaces.Reserve(Blueprint->ImplementedInterfaces.Num());
+		for (const FBPInterfaceDescription& InterfaceDescription : Blueprint->ImplementedInterfaces)
+		{
+			const UClass* InterfaceClass = InterfaceDescription.Interface.Get();
+			if (InterfaceClass == nullptr)
+			{
+				continue;
+			}
+
+			OutInterfaces.Add(InterfaceClass->GetPathName());
+		}
+
+		Algo::Sort(OutInterfaces);
 	}
 
 	void CollectAnimNotifyExports(
@@ -2718,6 +2806,228 @@ namespace
 			}
 		}
 		return Count;
+	}
+
+	bool ExportAnimBlueprint(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UAnimBlueprint* AnimBlueprint = Cast<UAnimBlueprint>(Asset);
+		if (AnimBlueprint == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as an AnimBlueprint.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Engine.AnimBlueprint and that it can load inside the editor.");
+			return false;
+		}
+
+		if (AnimBlueprint->GeneratedClass == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_NOT_READY");
+			OutError.Message = TEXT("AnimBlueprint is missing a generated class and cannot be exported.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Open or compile the AnimBlueprint inside Unreal Editor, then retry the export.");
+			return false;
+		}
+
+		TArray<FUnrealAssistantBlueprintVariableExport> Variables;
+		TArray<FUnrealAssistantAnimBlueprintGroupExport> Groups;
+		TArray<FUnrealAssistantAnimBlueprintAssetOverrideExport> AssetOverrides;
+		TArray<FUnrealAssistantBlueprintGraphExport> UbergraphPages;
+		TArray<FUnrealAssistantBlueprintGraphExport> FunctionGraphs;
+		TArray<FUnrealAssistantBlueprintGraphExport> DelegateSignatureGraphs;
+		TArray<FUnrealAssistantBlueprintGraphExport> MacroGraphs;
+		TArray<FString> ImplementedInterfaces;
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			CollectBlueprintVariables(AnimBlueprint, Variables);
+
+			Groups.Reserve(AnimBlueprint->Groups.Num());
+			for (const FAnimGroupInfo& Group : AnimBlueprint->Groups)
+			{
+				Groups.Add({
+					Group.Name.ToString(),
+					Group.Color
+				});
+			}
+
+			Algo::Sort(Groups, [](const FUnrealAssistantAnimBlueprintGroupExport& Left, const FUnrealAssistantAnimBlueprintGroupExport& Right)
+			{
+				return Left.Name < Right.Name;
+			});
+
+			AssetOverrides.Reserve(AnimBlueprint->ParentAssetOverrides.Num());
+			for (const FAnimParentNodeAssetOverride& Override : AnimBlueprint->ParentAssetOverrides)
+			{
+				FUnrealAssistantAnimBlueprintAssetOverrideExport Export;
+				Export.ParentNodeGuid = GetGuidString(Override.ParentNodeGuid);
+				Export.AnimationAsset = GetStableAssetReference(Override.NewAsset);
+				Export.AnimationAssetClass = Override.NewAsset != nullptr ? Override.NewAsset->GetClass()->GetPathName() : FString();
+				AssetOverrides.Add(MoveTemp(Export));
+			}
+
+			Algo::Sort(AssetOverrides, [](const FUnrealAssistantAnimBlueprintAssetOverrideExport& Left, const FUnrealAssistantAnimBlueprintAssetOverrideExport& Right)
+			{
+				if (Left.ParentNodeGuid == Right.ParentNodeGuid)
+				{
+					return Left.AnimationAsset < Right.AnimationAsset;
+				}
+				return Left.ParentNodeGuid < Right.ParentNodeGuid;
+			});
+
+			CollectBlueprintGraphs(AnimBlueprint->UbergraphPages, UbergraphPages);
+			CollectBlueprintGraphs(AnimBlueprint->FunctionGraphs, FunctionGraphs);
+			CollectBlueprintGraphs(AnimBlueprint->DelegateSignatureGraphs, DelegateSignatureGraphs);
+			CollectBlueprintGraphs(AnimBlueprint->MacroGraphs, MacroGraphs);
+			CollectBlueprintImplementedInterfaces(AnimBlueprint, ImplementedInterfaces);
+		}
+
+		const UAnimBlueprint* ParentAnimBlueprint = UAnimBlueprint::GetParentAnimBlueprint(AnimBlueprint);
+		const UAnimBlueprint* RootAnimBlueprint = UAnimBlueprint::FindRootAnimBlueprint(AnimBlueprint);
+		const USkeletalMesh* PreviewMesh = AnimBlueprint->GetPreviewMesh();
+		const UAnimBlueprint* PreviewAnimationBlueprint = AnimBlueprint->GetPreviewAnimationBlueprint();
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("generated_class"), AnimBlueprint->GeneratedClass->GetPathName());
+		Writer->WriteValue(TEXT("parent_class"), AnimBlueprint->ParentClass != nullptr ? AnimBlueprint->ParentClass->GetPathName() : FString());
+		Writer->WriteValue(TEXT("compile_status"), GetBlueprintCompileStatusString(AnimBlueprint));
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("target_skeleton"), GetStableAssetReference(AnimBlueprint->TargetSkeleton));
+			Writer->WriteValue(TEXT("preview_mesh"), GetStableAssetReference(PreviewMesh));
+			Writer->WriteValue(TEXT("preview_animation_blueprint"), GetStableAssetReference(PreviewAnimationBlueprint));
+			Writer->WriteValue(TEXT("preview_animation_blueprint_application_method"), GetEnumValueName(AnimBlueprint->GetPreviewAnimationBlueprintApplicationMethod()));
+			Writer->WriteValue(TEXT("preview_animation_blueprint_tag"), AnimBlueprint->GetPreviewAnimationBlueprintTag().ToString());
+			Writer->WriteValue(TEXT("is_template"), AnimBlueprint->bIsTemplate);
+			Writer->WriteValue(TEXT("use_multi_threaded_animation_update"), AnimBlueprint->bUseMultiThreadedAnimationUpdate);
+			Writer->WriteValue(TEXT("warn_about_blueprint_usage"), AnimBlueprint->bWarnAboutBlueprintUsage);
+			Writer->WriteValue(TEXT("enable_linked_anim_layer_instance_sharing"), AnimBlueprint->bEnableLinkedAnimLayerInstanceSharing);
+			Writer->WriteValue(TEXT("parent_anim_blueprint"), GetStableAssetReference(ParentAnimBlueprint));
+			Writer->WriteValue(TEXT("root_anim_blueprint"), GetStableAssetReference(RootAnimBlueprint));
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("variables"));
+			for (const FUnrealAssistantBlueprintVariableExport& Variable : Variables)
+			{
+				Writer->WriteObjectStart(*Variable.Name);
+				Writer->WriteValue(TEXT("type"), Variable.Type);
+				Writer->WriteIdentifierPrefix(TEXT("default_value"));
+				WriteExportValue(Variable.DefaultValue, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("animation"));
+			Writer->WriteArrayStart(TEXT("groups"));
+			for (const FUnrealAssistantAnimBlueprintGroupExport& Group : Groups)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Group.Name);
+				Writer->WriteIdentifierPrefix(TEXT("color"));
+				WriteLinearColorObject(Group.Color, Writer);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("asset_overrides"));
+			for (const FUnrealAssistantAnimBlueprintAssetOverrideExport& AssetOverride : AssetOverrides)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("parent_node_guid"), AssetOverride.ParentNodeGuid);
+				Writer->WriteValue(TEXT("animation_asset"), AssetOverride.AnimationAsset);
+				Writer->WriteValue(TEXT("animation_asset_class"), AssetOverride.AnimationAssetClass);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("graphs"));
+			Writer->WriteArrayStart(TEXT("ubergraph_pages"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : UbergraphPages)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Graph.Name);
+				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
+				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
+				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
+				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
+				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
+				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
+				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("function_graphs"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : FunctionGraphs)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Graph.Name);
+				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
+				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
+				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
+				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
+				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
+				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
+				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("delegate_signature_graphs"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : DelegateSignatureGraphs)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Graph.Name);
+				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
+				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
+				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
+				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
+				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
+				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
+				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("macro_graphs"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : MacroGraphs)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("name"), Graph.Name);
+				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
+				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
+				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
+				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
+				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
+				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
+				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			WriteStringArrayField(TEXT("implemented_interfaces"), ImplementedInterfaces, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), AnimBlueprint->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
 	}
 
 	bool ExportBlueprint(
@@ -5001,6 +5311,11 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == BlueprintAssetClass)
 	{
 		return ExportBlueprint(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == AnimBlueprintAssetClass)
+	{
+		return ExportAnimBlueprint(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == AnimMontageAssetClass)

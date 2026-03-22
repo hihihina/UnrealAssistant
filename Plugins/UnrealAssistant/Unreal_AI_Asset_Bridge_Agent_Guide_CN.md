@@ -258,6 +258,7 @@
 
 - `Blueprint`
 - `AnimMontage`
+- `AnimBlueprint`
 - `Texture2D`
 - `TextureRenderTarget2D`
 - `Material`
@@ -297,6 +298,15 @@
 - `sections`
 - `notifies`
 
+#### AnimBlueprint 当前可读取
+
+- 基础元数据
+- 默认值 `defaults`
+- Blueprint 变量默认值 `variables`
+- 动画蓝图同步组与父节点资产覆盖 `animation`
+- 图表清单与接口信息 `graphs`
+- 编辑器状态 `editor_state`
+
 #### 其他深度结构化类型当前可读取
 
 - `Texture2D`：`defaults`、`compression`、`sampling`
@@ -333,7 +343,6 @@
 
 常见示例：
 
-- `AnimBlueprint`
 - `ControlRigBlueprint`
 - `InputAction`
 - `InputMappingContext`
@@ -364,6 +373,7 @@
 
 - Blueprint：`/Script/Engine.Blueprint`
 - AnimMontage：`/Script/Engine.AnimMontage`
+- AnimBlueprint：`/Script/Engine.AnimBlueprint`
 - Texture2D：`/Script/Engine.Texture2D`
 - TextureRenderTarget2D：`/Script/Engine.TextureRenderTarget2D`
 - MaterialFunction：`/Script/Engine.MaterialFunction`
