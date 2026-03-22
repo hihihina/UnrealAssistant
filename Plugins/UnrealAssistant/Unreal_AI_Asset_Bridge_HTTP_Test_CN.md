@@ -1,0 +1,399 @@
+# Unreal AI Asset Bridge HTTP 命令测试文档
+
+## 1. 文档目的
+
+本文档记录当前插件 HTTP 接口的实际联调结果，确认以下命令已经可以在 PowerShell 中调用：
+
+- `ping`
+- `list_assets`
+- `inspect_asset`
+- `export_asset_json`
+
+本文档同时给出可复现的 PowerShell 示例，便于后续回归测试。
+
+## 2. 测试环境
+
+- 测试时间：`2026-03-22 22:07:34 +08:00`
+- 宿主项目：`Pluging_Test_Project`
+- Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
+- 编辑器进程：`UnrealEditor.exe`
+- 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
+- 编辑器 PID：`25984`
+- HTTP 地址：`http://127.0.0.1:31337`
+- 鉴权方式：未启用 Token
+
+测试前确认：
+
+- 编辑器进程已启动
+- `127.0.0.1:31337` 端口可连通
+- 插件 HTTP 服务状态为 `editor_http`
+
+## 3. 总体结论
+
+本轮测试结果：通过。
+
+已确认：
+
+- 插件 HTTP 服务可正常响应请求
+- `ping` 可返回基础状态信息
+- `list_assets` 可按资产类型列出资源
+- `inspect_asset` 可返回单资产摘要和桥接能力
+- `export_asset_json` 可导出 Blueprint 和 AnimMontage 的结构化 JSON
+- `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
+
+## 4. 测试用例汇总
+
+| 用例 ID | 命令 | 测试目标 | 结果 |
+|---|---|---|---|
+| TC-001 | `ping` | 验证服务在线和可用命令列表 | 通过 |
+| TC-002 | `list_assets` | 列出 `/Game` 下 Blueprint 资源 | 通过 |
+| TC-003 | `list_assets` | 列出 `/Game` 下 AnimMontage 资源 | 通过 |
+| TC-004 | `inspect_asset` | 检查 Blueprint 资产能力摘要 | 通过 |
+| TC-005 | `inspect_asset` | 检查 AnimMontage 资产能力摘要 | 通过 |
+| TC-006 | `export_asset_json` | 导出 Blueprint 为 `bridge_full` JSON | 通过 |
+| TC-007 | `export_asset_json` | 导出 AnimMontage 为 `bridge_full` JSON | 通过 |
+
+## 5. 详细测试记录
+
+### 5.1 `ping`
+
+PowerShell：
+
+```powershell
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:31337/api/v1/ping"
+```
+
+关键结果：
+
+- `success = true`
+- `project_name = Pluging_Test_Project`
+- `service_mode = editor_http`
+- `server_running = true`
+- `http_port = 31337`
+- `bind_address = 127.0.0.1`
+- `available_commands = [ping, list_assets, inspect_asset, export_asset_json]`
+
+结论：
+
+- 插件服务已正常启动
+- 当前读能力闭环对应的 4 个命令都已注册
+
+### 5.2 `list_assets`：Blueprint 列表
+
+PowerShell：
+
+```powershell
+$body = @{
+  command = "list_assets"
+  payload = @{
+    package_roots = @("/Game")
+    class_paths = @("/Script/Engine.Blueprint")
+    recursive = $true
+    limit = 10
+  }
+} | ConvertTo-Json -Depth 20
+
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+关键结果：
+
+- `success = true`
+- `summary = Listed 10 assets.`
+- `truncated = true`
+- 返回了多个 Blueprint 资源
+
+实际命中示例：
+
+- `/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame`
+- `/Game/Variant_Combat/Blueprints/AI/BP_CombatEnemy`
+- `/Game/Variant_Combat/Blueprints/AI/BP_CombatEnemySpawner`
+
+结论：
+
+- Blueprint 资产列表功能可正常使用
+- `class_paths`、`package_roots`、`recursive`、`limit` 参数生效
+
+### 5.3 `list_assets`：AnimMontage 列表
+
+PowerShell：
+
+```powershell
+$body = @{
+  command = "list_assets"
+  payload = @{
+    package_roots = @("/Game")
+    class_paths = @("/Script/Engine.AnimMontage")
+    recursive = $true
+    limit = 10
+  }
+} | ConvertTo-Json -Depth 20
+
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+关键结果：
+
+- `success = true`
+- `summary = Listed 4 assets.`
+- `truncated = false`
+
+实际命中示例：
+
+- `/Game/Variant_Platforming/Anims/AM_Dash`
+- `/Game/Variant_Combat/Anims/AM_ChargedAttack`
+- `/Game/Variant_Combat/Anims/AM_ComboAttack`
+
+结论：
+
+- AnimMontage 资源可正常被发现
+
+### 5.4 `inspect_asset`：Blueprint
+
+测试资产：
+
+- `/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame`
+
+PowerShell：
+
+```powershell
+$body = @{
+  command = "inspect_asset"
+  payload = @{
+    asset_path = "/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame"
+  }
+} | ConvertTo-Json -Depth 20
+
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+关键结果：
+
+- `success = true`
+- `asset_class = /Script/Engine.Blueprint`
+- `is_supported = true`
+- `asset_type = Blueprint`
+- `supported_export_modes = [metadata_only, editable_view, bridge_full]`
+- `supported_patch_roots = [/defaults, /variables, /components]`
+
+结论：
+
+- Blueprint 能被正确识别为支持类型
+- 桥接层能力摘要与技术设计一致
+
+### 5.5 `inspect_asset`：AnimMontage
+
+测试资产：
+
+- `/Game/Variant_Platforming/Anims/AM_Dash`
+
+PowerShell：
+
+```powershell
+$body = @{
+  command = "inspect_asset"
+  payload = @{
+    asset_path = "/Game/Variant_Platforming/Anims/AM_Dash"
+  }
+} | ConvertTo-Json -Depth 20
+
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+关键结果：
+
+- `success = true`
+- `asset_class = /Script/Engine.AnimMontage`
+- `is_supported = true`
+- `asset_type = AnimMontage`
+- `supported_export_modes = [metadata_only, editable_view, bridge_full]`
+- `supported_patch_roots = [/defaults]`
+
+结论：
+
+- AnimMontage 能被正确识别为支持类型
+- 可写根路径限制与技术设计一致
+
+### 5.6 `export_asset_json`：Blueprint 导出
+
+测试资产：
+
+- `/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame`
+
+PowerShell：
+
+```powershell
+$body = @{
+  command = "export_asset_json"
+  payload = @{
+    asset_path = "/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame"
+    export_mode = "bridge_full"
+  }
+} | ConvertTo-Json -Depth 20
+
+$resp = Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $body
+
+$export = $resp.result.export_json | ConvertFrom-Json
+$export
+```
+
+关键结果：
+
+- `success = true`
+- `summary = Exported BP_DoorFrame as bridge_full.`
+- `asset_type = Blueprint`
+- `export_mode = bridge_full`
+- `export_json` 可成功再次解析
+
+解析后的导出 JSON 顶层字段：
+
+- `asset_path`
+- `asset_type`
+- `package_path`
+- `asset_name`
+- `metadata`
+- `defaults`
+- `variables`
+- `components`
+- `editor_state`
+
+本次导出摘要：
+
+- `variable_count = 8`
+- `component_count = 2`
+- `first_component_id = Box`
+
+结论：
+
+- Blueprint 已可按设计导出为结构化 JSON
+- 导出结果包含默认值、变量、组件和编辑器状态
+- 导出结果格式稳定，适合作为后续 patch 输入参考
+
+### 5.7 `export_asset_json`：AnimMontage 导出
+
+测试资产：
+
+- `/Game/Variant_Platforming/Anims/AM_Dash`
+
+PowerShell：
+
+```powershell
+$body = @{
+  command = "export_asset_json"
+  payload = @{
+    asset_path = "/Game/Variant_Platforming/Anims/AM_Dash"
+    export_mode = "bridge_full"
+  }
+} | ConvertTo-Json -Depth 20
+
+$resp = Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $body
+
+$export = $resp.result.export_json | ConvertFrom-Json
+$export
+```
+
+关键结果：
+
+- `success = true`
+- `summary = Exported AM_Dash as bridge_full.`
+- `asset_type = AnimMontage`
+- `export_mode = bridge_full`
+- `export_json` 可成功再次解析
+
+解析后的导出 JSON 顶层字段：
+
+- `asset_path`
+- `asset_type`
+- `package_path`
+- `asset_name`
+- `metadata`
+- `defaults`
+- `sections`
+- `notifies`
+
+本次导出摘要：
+
+- `section_count = 1`
+- `notify_count = 2`
+- `rate_scale = 1`
+- `blend_in_time = 0.25`
+
+结论：
+
+- AnimMontage 已可按设计导出结构化 JSON
+- 基础属性、Section、Notify 均已进入导出结果
+
+## 6. 测试观察
+
+### 6.1 当前实现已可支撑“读能力闭环”
+
+当前插件已经具备以下完整链路：
+
+1. `ping` 确认服务在线
+2. `list_assets` 找到候选资源
+3. `inspect_asset` 判断桥接能力
+4. `export_asset_json` 导出可供 AI 理解的稳定 JSON
+
+这说明“先看懂资源，再准备进入修改能力”的阶段已经可用。
+
+### 6.2 `list_assets` 和 `inspect_asset` 的 `tags` 字段较大
+
+实际测试中发现，部分 Blueprint 资产的 `tags` 中包含较大的注册表字段，例如：
+
+- `FiBData`
+- `ActorMetaData`
+
+这不会导致命令失败，但会带来两个影响：
+
+- 返回体较大，不利于终端直接阅读
+- 后续 AI 调用时会增加无效上下文
+
+建议后续将其作为优化项处理，例如：
+
+- 增加 `include_tags` 开关
+- 默认过滤噪声较大的 tags
+- 仅保留对桥接判断有价值的摘要字段
+
+## 7. 回归测试建议
+
+后续每次新增功能或修改协议层后，建议至少回归以下内容：
+
+1. `ping` 是否仍能返回正确命令列表
+2. `list_assets` 是否仍能返回有效 `asset_path`
+3. `inspect_asset` 是否仍能正确区分支持类型与 patch 根路径
+4. `export_asset_json` 是否仍能导出可再次解析的合法 JSON
+5. Blueprint 与 AnimMontage 两条导出链路都要至少各测 1 次
+
+## 8. 当前测试结论
+
+截至本次测试，插件当前版本已经可以稳定完成：
+
+- 服务探活
+- 资源发现
+- 资源能力检查
+- Blueprint / AnimMontage 结构化导出
+
+可以进入下一阶段开发，即：
+
+- `create_asset`
+- `duplicate_asset`
+- `apply_patch`
+- 编译、保存、审计与回滚能力
