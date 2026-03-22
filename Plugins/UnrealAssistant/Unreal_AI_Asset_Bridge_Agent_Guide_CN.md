@@ -260,6 +260,7 @@
 - `AnimMontage`
 - `Texture2D`
 - `Material`
+- `MaterialFunction`
 - `MaterialInstance`
 - `StaticMesh`
 - `SkeletalMesh`
@@ -298,6 +299,7 @@
 
 - `Texture2D`：`defaults`、`compression`、`sampling`
 - `Material`：`defaults`、`usage`、`dependencies`、`parameters`、`graph`、`editor_state`
+- `MaterialFunction`：`defaults`、`dependencies`、`parameters`、`interface`、`graph`、`editor_state`
 - `MaterialInstance`：`parent`、`defaults`、`base_property_overrides`、`parameter_overrides`
 - `StaticMesh`：`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`
 - `SkeletalMesh`：`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`morph_targets`
@@ -359,6 +361,7 @@
 - Blueprint：`/Script/Engine.Blueprint`
 - AnimMontage：`/Script/Engine.AnimMontage`
 - Texture2D：`/Script/Engine.Texture2D`
+- MaterialFunction：`/Script/Engine.MaterialFunction`
 - StaticMesh：`/Script/Engine.StaticMesh`
 - SkeletalMesh：`/Script/Engine.SkeletalMesh`
 - World：`/Script/Engine.World`

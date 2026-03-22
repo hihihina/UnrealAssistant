@@ -43,6 +43,9 @@
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
+#include "Materials/MaterialFunction.h"
+#include "Materials/MaterialFunctionMaterialLayer.h"
+#include "Materials/MaterialFunctionMaterialLayerBlend.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
 #include "NiagaraEmitter.h"
@@ -75,6 +78,9 @@ namespace
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
 	constexpr const TCHAR* MaterialAssetClass = TEXT("/Script/Engine.Material");
+	constexpr const TCHAR* MaterialFunctionAssetClass = TEXT("/Script/Engine.MaterialFunction");
+	constexpr const TCHAR* MaterialFunctionLayerAssetClass = TEXT("/Script/Engine.MaterialFunctionMaterialLayer");
+	constexpr const TCHAR* MaterialFunctionLayerBlendAssetClass = TEXT("/Script/Engine.MaterialFunctionMaterialLayerBlend");
 	constexpr const TCHAR* MaterialInstanceAssetClass = TEXT("/Script/Engine.MaterialInstanceConstant");
 	constexpr const TCHAR* StaticMeshAssetClass = TEXT("/Script/Engine.StaticMesh");
 	constexpr const TCHAR* SkeletalMeshAssetClass = TEXT("/Script/Engine.SkeletalMesh");
@@ -328,6 +334,18 @@ namespace
 		int32 SortPriority = 0;
 	};
 
+	struct FUnrealAssistantMaterialFunctionParameterExport
+	{
+		FString ExpressionId;
+		FString ObjectName;
+		FString ObjectPath;
+		FString Class;
+		FString Caption;
+		FString Name;
+		bool bHasMetadata = false;
+		FMaterialParameterMetadata Metadata;
+	};
+
 	template <typename EnumType>
 	FString GetEnumValueName(EnumType Value)
 	{
@@ -378,6 +396,13 @@ namespace
 		return Support;
 	}
 
+	bool IsMaterialFunctionAssetClass(const FString& AssetClass)
+	{
+		return AssetClass == MaterialFunctionAssetClass
+			|| AssetClass == MaterialFunctionLayerAssetClass
+			|| AssetClass == MaterialFunctionLayerBlendAssetClass;
+	}
+
 	FUnrealAssistantAssetSupport DescribeSupportFromAssetClass(const FString& AssetClass)
 	{
 		if (AssetClass.IsEmpty())
@@ -417,6 +442,17 @@ namespace
 				TEXT("/usage"),
 				TEXT("/parameters"),
 				TEXT("/graph/root_inputs")
+			});
+		}
+
+		if (IsMaterialFunctionAssetClass(AssetClass))
+		{
+			return MakeSupport(TEXT("MaterialFunction"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/parameters"),
+				TEXT("/interface/inputs"),
+				TEXT("/interface/outputs"),
+				TEXT("/graph/expressions")
 			});
 		}
 
@@ -1462,6 +1498,60 @@ namespace
 		Algo::Sort(OutReferences);
 	}
 
+	void CollectMaterialFunctionReferences(const UMaterialFunctionInterface* MaterialFunction, TArray<FString>& OutReferences)
+	{
+		if (MaterialFunction == nullptr)
+		{
+			return;
+		}
+
+		TArray<UMaterialFunctionInterface*> DependentFunctions;
+		MaterialFunction->GetDependentFunctions(DependentFunctions);
+
+		TSet<FString> UniqueReferences;
+		for (UMaterialFunctionInterface* DependentFunction : DependentFunctions)
+		{
+			if (DependentFunction != nullptr && DependentFunction != MaterialFunction)
+			{
+				UniqueReferences.Add(GetStableAssetReference(DependentFunction));
+			}
+		}
+
+		OutReferences.Reserve(UniqueReferences.Num());
+		for (const FString& Reference : UniqueReferences)
+		{
+			OutReferences.Add(Reference);
+		}
+		Algo::Sort(OutReferences);
+	}
+
+	void CollectMaterialExpressionTextureReferences(const TArray<const UMaterialExpression*>& Expressions, TArray<FString>& OutReferences)
+	{
+		TSet<FString> UniqueReferences;
+		for (const UMaterialExpression* Expression : Expressions)
+		{
+			if (Expression == nullptr)
+			{
+				continue;
+			}
+
+			for (UObject* ReferencedObject : Expression->GetReferencedTextures())
+			{
+				if (ReferencedObject != nullptr)
+				{
+					UniqueReferences.Add(GetStableAssetReference(ReferencedObject));
+				}
+			}
+		}
+
+		OutReferences.Reserve(UniqueReferences.Num());
+		for (const FString& Reference : UniqueReferences)
+		{
+			OutReferences.Add(Reference);
+		}
+		Algo::Sort(OutReferences);
+	}
+
 	void CollectMaterialParameters(
 		const UMaterialInterface* MaterialInterface,
 		EMaterialParameterType ParameterType,
@@ -1518,6 +1608,97 @@ namespace
 				return Left.Name < Right.Name;
 			}
 			return Left.SortPriority < Right.SortPriority;
+		});
+	}
+
+	void CollectMaterialFunctionParameters(
+		const TArray<const UMaterialExpression*>& Expressions,
+		const TMap<const UMaterialExpression*, FString>& ExpressionIds,
+		EMaterialParameterType ParameterType,
+		TArray<FUnrealAssistantMaterialFunctionParameterExport>& OutParameters)
+	{
+		for (const UMaterialExpression* Expression : Expressions)
+		{
+			if (Expression == nullptr
+				|| !Expression->HasAParameterName()
+				|| Expression->GetParameterType() != ParameterType)
+			{
+				continue;
+			}
+
+			FUnrealAssistantMaterialFunctionParameterExport Export;
+			Export.ExpressionId = ExpressionIds.FindRef(Expression);
+			Export.ObjectName = Expression->GetName();
+			Export.ObjectPath = Expression->GetPathName();
+			Export.Class = Expression->GetClass()->GetPathName();
+			Export.Caption = GetMaterialExpressionCaption(Expression);
+			Export.Name = Expression->GetParameterName().ToString();
+			Export.bHasMetadata = Expression->GetParameterValue(Export.Metadata);
+			OutParameters.Add(MoveTemp(Export));
+		}
+
+		Algo::Sort(OutParameters, [](const FUnrealAssistantMaterialFunctionParameterExport& Left, const FUnrealAssistantMaterialFunctionParameterExport& Right)
+		{
+			if (Left.Name == Right.Name)
+			{
+				return Left.ExpressionId < Right.ExpressionId;
+			}
+			return Left.Name < Right.Name;
+		});
+	}
+
+	void CollectMaterialFunctionInterfaceNodes(
+		const TArray<const UMaterialExpression*>& Expressions,
+		TArray<const UMaterialExpressionFunctionInput*>& OutInputs,
+		TArray<const UMaterialExpressionFunctionOutput*>& OutOutputs)
+	{
+		for (const UMaterialExpression* Expression : Expressions)
+		{
+			if (Expression == nullptr)
+			{
+				continue;
+			}
+
+			if (Expression->IsA<UMaterialExpressionFunctionInput>())
+			{
+				OutInputs.Add(static_cast<const UMaterialExpressionFunctionInput*>(Expression));
+				continue;
+			}
+
+			if (Expression->IsA<UMaterialExpressionFunctionOutput>())
+			{
+				OutOutputs.Add(static_cast<const UMaterialExpressionFunctionOutput*>(Expression));
+			}
+		}
+
+		Algo::Sort(OutInputs, [](const UMaterialExpressionFunctionInput* Left, const UMaterialExpressionFunctionInput* Right)
+		{
+			if (Left->SortPriority == Right->SortPriority)
+			{
+				const FString LeftName = Left->InputName.ToString();
+				const FString RightName = Right->InputName.ToString();
+				if (LeftName == RightName)
+				{
+					return GetGuidString(Left->Id) < GetGuidString(Right->Id);
+				}
+				return LeftName < RightName;
+			}
+			return Left->SortPriority < Right->SortPriority;
+		});
+
+		Algo::Sort(OutOutputs, [](const UMaterialExpressionFunctionOutput* Left, const UMaterialExpressionFunctionOutput* Right)
+		{
+			if (Left->SortPriority == Right->SortPriority)
+			{
+				const FString LeftName = Left->OutputName.ToString();
+				const FString RightName = Right->OutputName.ToString();
+				if (LeftName == RightName)
+				{
+					return GetGuidString(Left->Id) < GetGuidString(Right->Id);
+				}
+				return LeftName < RightName;
+			}
+			return Left->SortPriority < Right->SortPriority;
 		});
 	}
 
@@ -1769,6 +1950,128 @@ namespace
 		Writer->WriteArrayEnd();
 	}
 
+	void CollectMaterialValueTypeMaskNames(uint64 Mask, TArray<FString>& OutTypes)
+	{
+		static const EMaterialValueType KnownTypes[] = {
+			MCT_Float1,
+			MCT_Float2,
+			MCT_Float3,
+			MCT_Float4,
+			MCT_Texture2D,
+			MCT_TextureCube,
+			MCT_Texture2DArray,
+			MCT_TextureCubeArray,
+			MCT_VolumeTexture,
+			MCT_StaticBool,
+			MCT_Unknown,
+			MCT_MaterialAttributes,
+			MCT_TextureExternal,
+			MCT_TextureVirtual,
+			MCT_SparseVolumeTexture,
+			MCT_VTPageTableResult,
+			MCT_ShadingModel,
+			MCT_Substrate,
+			MCT_LWCScalar,
+			MCT_LWCVector2,
+			MCT_LWCVector3,
+			MCT_LWCVector4,
+			MCT_Execution,
+			MCT_VoidStatement,
+			MCT_Bool,
+			MCT_UInt1,
+			MCT_UInt2,
+			MCT_UInt3,
+			MCT_UInt4,
+			MCT_TextureCollection,
+			MCT_TextureMeshPaint,
+			MCT_TextureMaterialCache
+		};
+
+		for (EMaterialValueType KnownType : KnownTypes)
+		{
+			const uint64 KnownTypeMask = static_cast<uint64>(KnownType);
+			if ((Mask & KnownTypeMask) != 0)
+			{
+				OutTypes.Add(GetMaterialValueTypeName(KnownType));
+			}
+		}
+	}
+
+	void WriteMaterialValueTypeMaskObject(const TCHAR* FieldName, uint64 Mask, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		TArray<FString> TypeNames;
+		CollectMaterialValueTypeMaskNames(Mask, TypeNames);
+
+		Writer->WriteObjectStart(FieldName);
+		Writer->WriteValue(TEXT("raw_mask"), static_cast<int64>(Mask));
+		WriteStringArrayField(TEXT("types"), TypeNames, Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteMaterialFunctionParameterArrayField(
+		const TCHAR* FieldName,
+		EMaterialParameterType ParameterType,
+		const TArray<FUnrealAssistantMaterialFunctionParameterExport>& Parameters,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteArrayStart(FieldName);
+		for (const FUnrealAssistantMaterialFunctionParameterExport& Parameter : Parameters)
+		{
+			Writer->WriteObjectStart();
+			Writer->WriteValue(TEXT("expression_id"), Parameter.ExpressionId);
+			Writer->WriteValue(TEXT("object_name"), Parameter.ObjectName);
+			Writer->WriteValue(TEXT("object_path"), Parameter.ObjectPath);
+			Writer->WriteValue(TEXT("class"), Parameter.Class);
+			Writer->WriteValue(TEXT("caption"), Parameter.Caption);
+			Writer->WriteValue(TEXT("name"), Parameter.Name);
+			Writer->WriteValue(TEXT("type"), MaterialParameterTypeToString(ParameterType));
+			Writer->WriteValue(TEXT("has_metadata"), Parameter.bHasMetadata);
+
+			if (Parameter.bHasMetadata)
+			{
+				Writer->WriteValue(TEXT("group"), Parameter.Metadata.Group.ToString());
+				Writer->WriteValue(TEXT("sort_priority"), Parameter.Metadata.SortPriority);
+				Writer->WriteValue(TEXT("description"), Parameter.Metadata.Description);
+				Writer->WriteValue(TEXT("asset_path"), Parameter.Metadata.AssetPath);
+				Writer->WriteValue(TEXT("expression_guid"), GetGuidString(Parameter.Metadata.ExpressionGuid));
+				Writer->WriteValue(TEXT("override"), Parameter.Metadata.bOverride);
+
+				if (ParameterType == EMaterialParameterType::Scalar)
+				{
+					Writer->WriteValue(TEXT("scalar_min"), Parameter.Metadata.ScalarMin);
+					Writer->WriteValue(TEXT("scalar_max"), Parameter.Metadata.ScalarMax);
+					Writer->WriteValue(TEXT("uses_curve_atlas"), Parameter.Metadata.bUsedAsAtlasPosition);
+					Writer->WriteValue(TEXT("scalar_curve"), Parameter.Metadata.ScalarCurve.ToSoftObjectPath().GetAssetPathString());
+					Writer->WriteValue(TEXT("scalar_atlas"), Parameter.Metadata.ScalarAtlas.ToSoftObjectPath().GetAssetPathString());
+				}
+
+				if (ParameterType == EMaterialParameterType::Vector
+					|| ParameterType == EMaterialParameterType::DoubleVector
+					|| ParameterType == EMaterialParameterType::Texture)
+				{
+					Writer->WriteIdentifierPrefix(TEXT("channel_names"));
+					WriteParameterChannelNamesObject(Parameter.Metadata.ChannelNames, Writer);
+				}
+
+				if (ParameterType == EMaterialParameterType::Vector)
+				{
+					Writer->WriteValue(TEXT("used_as_channel_mask"), Parameter.Metadata.bUsedAsChannelMask);
+				}
+
+				if (ParameterType == EMaterialParameterType::StaticSwitch)
+				{
+					Writer->WriteValue(TEXT("dynamic_switch"), Parameter.Metadata.bDynamicSwitchParameter);
+				}
+
+				Writer->WriteIdentifierPrefix(TEXT("default_value"));
+				WriteMaterialParameterDefaultValue(ParameterType, Parameter.Metadata, Writer);
+			}
+
+			Writer->WriteObjectEnd();
+		}
+		Writer->WriteArrayEnd();
+	}
+
 	void WriteMaterialFunctionCallDetails(
 		const UMaterialExpressionMaterialFunctionCall* FunctionCall,
 		const TMap<const UMaterialExpression*, FString>& ExpressionIds,
@@ -1973,6 +2276,65 @@ namespace
 		Writer->WriteValue(TEXT("used_with_volumetric_cloud"), Material->bUsedWithVolumetricCloud);
 		Writer->WriteValue(TEXT("used_with_heterogeneous_volumes"), Material->bUsedWithHeterogeneousVolumes);
 		Writer->WriteValue(TEXT("used_with_neural_networks"), Material->bUsedWithNeuralNetworks);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteMaterialFunctionInterfaceInput(
+		const UMaterialExpressionFunctionInput* Input,
+		const TMap<const UMaterialExpression*, FString>& ExpressionIds,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Input == nullptr)
+		{
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("id"), GetGuidString(Input->Id));
+		Writer->WriteValue(TEXT("expression_id"), ExpressionIds.FindRef(Input));
+		Writer->WriteValue(TEXT("object_name"), Input->GetName());
+		Writer->WriteValue(TEXT("object_path"), Input->GetPathName());
+		Writer->WriteValue(TEXT("class"), Input->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("caption"), GetMaterialExpressionCaption(Input));
+		Writer->WriteValue(TEXT("name"), Input->InputName.ToString());
+		Writer->WriteValue(TEXT("description"), Input->Description);
+		Writer->WriteValue(TEXT("type"), GetFunctionInputTypeName(Input->InputType));
+		Writer->WriteValue(TEXT("sort_priority"), Input->SortPriority);
+		Writer->WriteValue(TEXT("use_preview_value_as_default"), Input->bUsePreviewValueAsDefault);
+		Writer->WriteValue(TEXT("output_value_type"), GetMaterialValueTypeName(const_cast<UMaterialExpressionFunctionInput*>(Input)->GetOutputValueType(0)));
+		Writer->WriteIdentifierPrefix(TEXT("preview_value"));
+		WriteVector4dObject(FVector4d(Input->PreviewValue.X, Input->PreviewValue.Y, Input->PreviewValue.Z, Input->PreviewValue.W), Writer);
+		Writer->WriteObjectStart(TEXT("preview"));
+		WriteMaterialConnectionFields(Input->Preview, ExpressionIds, Writer);
+		Writer->WriteObjectEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteMaterialFunctionInterfaceOutput(
+		const UMaterialExpressionFunctionOutput* Output,
+		const TMap<const UMaterialExpression*, FString>& ExpressionIds,
+		const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Output == nullptr)
+		{
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("id"), GetGuidString(Output->Id));
+		Writer->WriteValue(TEXT("expression_id"), ExpressionIds.FindRef(Output));
+		Writer->WriteValue(TEXT("object_name"), Output->GetName());
+		Writer->WriteValue(TEXT("object_path"), Output->GetPathName());
+		Writer->WriteValue(TEXT("class"), Output->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("caption"), GetMaterialExpressionCaption(Output));
+		Writer->WriteValue(TEXT("name"), Output->OutputName.ToString());
+		Writer->WriteValue(TEXT("description"), Output->Description);
+		Writer->WriteValue(TEXT("sort_priority"), Output->SortPriority);
+		Writer->WriteValue(TEXT("last_previewed"), Output->bLastPreviewed);
+		Writer->WriteValue(TEXT("input_value_type"), GetMaterialValueTypeName(const_cast<UMaterialExpressionFunctionOutput*>(Output)->GetInputValueType(0)));
+		Writer->WriteObjectStart(TEXT("source"));
+		WriteMaterialConnectionFields(Output->A, ExpressionIds, Writer);
+		Writer->WriteObjectEnd();
 		Writer->WriteObjectEnd();
 	}
 
@@ -2527,6 +2889,223 @@ namespace
 			Writer->WriteValue(TEXT("mip_gen_settings"), UTexture::GetMipGenSettingsString(Texture->MipGenSettings));
 			Writer->WriteValue(TEXT("address_x"), GetEnumValueName(static_cast<TextureAddress>(Texture->AddressX)));
 			Writer->WriteValue(TEXT("address_y"), GetEnumValueName(static_cast<TextureAddress>(Texture->AddressY)));
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportMaterialFunction(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UMaterialFunction* MaterialFunction = Cast<UMaterialFunction>(Asset);
+		if (MaterialFunction == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a MaterialFunction.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Engine.MaterialFunction, /Script/Engine.MaterialFunctionMaterialLayer, or /Script/Engine.MaterialFunctionMaterialLayerBlend and that it can load inside the editor.");
+			return false;
+		}
+
+		TArray<FString> LibraryCategories;
+		LibraryCategories.Reserve(MaterialFunction->LibraryCategoriesText.Num());
+		for (const FText& Category : MaterialFunction->LibraryCategoriesText)
+		{
+			LibraryCategories.Add(Category.ToString());
+		}
+
+		TArray<FString> ReferencedTextures;
+		TArray<FString> DependentFunctions;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> ScalarParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> VectorParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> DoubleVectorParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> TextureParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> TextureCollectionParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> RuntimeVirtualTextureParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> SparseVolumeTextureParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> FontParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> StaticSwitchParameters;
+		TArray<FUnrealAssistantMaterialFunctionParameterExport> StaticComponentMaskParameters;
+		TArray<const UMaterialExpression*> Expressions;
+		TArray<const UMaterialExpressionComment*> Comments;
+		TMap<const UMaterialExpression*, FString> ExpressionIds;
+		TArray<const UMaterialExpressionFunctionInput*> InterfaceInputs;
+		TArray<const UMaterialExpressionFunctionOutput*> InterfaceOutputs;
+		const UMaterialFunctionEditorOnlyData* MaterialFunctionEditorData = MaterialFunction->GetEditorOnlyData();
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			CollectMaterialFunctionReferences(MaterialFunction, DependentFunctions);
+
+			if (MaterialFunctionEditorData != nullptr)
+			{
+				const TConstArrayView<TObjectPtr<UMaterialExpression>> RawExpressions = MaterialFunction->GetExpressions();
+				Expressions.Reserve(RawExpressions.Num());
+				for (const TObjectPtr<UMaterialExpression>& Expression : RawExpressions)
+				{
+					if (Expression == nullptr)
+					{
+						continue;
+					}
+
+					Expressions.Add(Expression);
+					ExpressionIds.Add(Expression, GetMaterialExpressionId(Expression));
+				}
+
+				const TConstArrayView<TObjectPtr<UMaterialExpressionComment>> RawComments = MaterialFunction->GetEditorComments();
+				Comments.Reserve(RawComments.Num());
+				for (const TObjectPtr<UMaterialExpressionComment>& Comment : RawComments)
+				{
+					if (Comment == nullptr)
+					{
+						continue;
+					}
+
+					Comments.Add(Comment);
+					ExpressionIds.Add(Comment, GetMaterialExpressionId(Comment));
+				}
+
+				Algo::Sort(Expressions, [&ExpressionIds](const UMaterialExpression* Left, const UMaterialExpression* Right)
+				{
+					return ExpressionIds.FindRef(Left) < ExpressionIds.FindRef(Right);
+				});
+				Algo::Sort(Comments, [&ExpressionIds](const UMaterialExpressionComment* Left, const UMaterialExpressionComment* Right)
+				{
+					return ExpressionIds.FindRef(Left) < ExpressionIds.FindRef(Right);
+				});
+
+				CollectMaterialExpressionTextureReferences(Expressions, ReferencedTextures);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::Scalar, ScalarParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::Vector, VectorParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::DoubleVector, DoubleVectorParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::Texture, TextureParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::TextureCollection, TextureCollectionParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::RuntimeVirtualTexture, RuntimeVirtualTextureParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::SparseVolumeTexture, SparseVolumeTextureParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::Font, FontParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::StaticSwitch, StaticSwitchParameters);
+				CollectMaterialFunctionParameters(Expressions, ExpressionIds, EMaterialParameterType::StaticComponentMask, StaticComponentMaskParameters);
+				CollectMaterialFunctionInterfaceNodes(Expressions, InterfaceInputs, InterfaceOutputs);
+			}
+		}
+
+		const int32 ParameterCount =
+			ScalarParameters.Num()
+			+ VectorParameters.Num()
+			+ DoubleVectorParameters.Num()
+			+ TextureParameters.Num()
+			+ TextureCollectionParameters.Num()
+			+ RuntimeVirtualTextureParameters.Num()
+			+ SparseVolumeTextureParameters.Num()
+			+ FontParameters.Num()
+			+ StaticSwitchParameters.Num()
+			+ StaticComponentMaskParameters.Num();
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("function_usage"), GetEnumValueName(MaterialFunction->GetMaterialFunctionUsage()));
+		Writer->WriteValue(TEXT("expression_count"), Expressions.Num());
+		Writer->WriteValue(TEXT("comment_count"), Comments.Num());
+		Writer->WriteValue(TEXT("parameter_count"), ParameterCount);
+		Writer->WriteValue(TEXT("input_count"), InterfaceInputs.Num());
+		Writer->WriteValue(TEXT("output_count"), InterfaceOutputs.Num());
+		Writer->WriteValue(TEXT("dependent_function_count"), DependentFunctions.Num());
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("description"), MaterialFunction->Description);
+			Writer->WriteValue(TEXT("user_exposed_caption"), MaterialFunction->GetUserExposedCaption());
+			Writer->WriteValue(TEXT("expose_to_library"), MaterialFunction->bExposeToLibrary);
+			Writer->WriteValue(TEXT("enable_new_hlsl_generator"), MaterialFunction->bEnableNewHLSLGenerator);
+			Writer->WriteValue(TEXT("state_id"), GetGuidString(MaterialFunction->StateId));
+			Writer->WriteValue(TEXT("material_function_usage"), GetEnumValueName(MaterialFunction->GetMaterialFunctionUsage()));
+			Writer->WriteValue(TEXT("preview_blend_mode"), GetBlendModeName(MaterialFunction->PreviewBlendMode));
+			Writer->WriteValue(TEXT("preview_material_domain"), GetEnumValueName(static_cast<EMaterialDomain>(MaterialFunction->PreviewMaterialDomain)));
+			WriteMaterialValueTypeMaskObject(TEXT("combined_input_types"), static_cast<uint64>(MaterialFunction->CombinedInputTypes), Writer);
+			WriteMaterialValueTypeMaskObject(TEXT("combined_output_types"), static_cast<uint64>(MaterialFunction->CombinedOutputTypes), Writer);
+			WriteStringArrayField(TEXT("library_categories"), LibraryCategories, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("dependencies"));
+			WriteStringArrayField(TEXT("referenced_textures"), ReferencedTextures, Writer);
+			WriteStringArrayField(TEXT("dependent_functions"), DependentFunctions, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("parameters"));
+			WriteMaterialFunctionParameterArrayField(TEXT("scalar"), EMaterialParameterType::Scalar, ScalarParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("vector"), EMaterialParameterType::Vector, VectorParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("double_vector"), EMaterialParameterType::DoubleVector, DoubleVectorParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("texture"), EMaterialParameterType::Texture, TextureParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("texture_collection"), EMaterialParameterType::TextureCollection, TextureCollectionParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("runtime_virtual_texture"), EMaterialParameterType::RuntimeVirtualTexture, RuntimeVirtualTextureParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("sparse_volume_texture"), EMaterialParameterType::SparseVolumeTexture, SparseVolumeTextureParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("font"), EMaterialParameterType::Font, FontParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("static_switch"), EMaterialParameterType::StaticSwitch, StaticSwitchParameters, Writer);
+			WriteMaterialFunctionParameterArrayField(TEXT("static_component_mask"), EMaterialParameterType::StaticComponentMask, StaticComponentMaskParameters, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("interface"));
+			Writer->WriteArrayStart(TEXT("inputs"));
+			for (const UMaterialExpressionFunctionInput* Input : InterfaceInputs)
+			{
+				WriteMaterialFunctionInterfaceInput(Input, ExpressionIds, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("outputs"));
+			for (const UMaterialExpressionFunctionOutput* Output : InterfaceOutputs)
+			{
+				WriteMaterialFunctionInterfaceOutput(Output, ExpressionIds, Writer);
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("graph"));
+			Writer->WriteArrayStart(TEXT("expressions"));
+			for (const UMaterialExpression* Expression : Expressions)
+			{
+				WriteMaterialExpressionNode(Expression, ExpressionIds, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("comments"));
+			for (const UMaterialExpressionComment* Comment : Comments)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("id"), ExpressionIds.FindRef(Comment));
+				Writer->WriteValue(TEXT("object_name"), Comment->GetName());
+				Writer->WriteValue(TEXT("object_path"), Comment->GetPathName());
+				Writer->WriteValue(TEXT("guid"), GetGuidString(Comment->MaterialExpressionGuid));
+				Writer->WriteValue(TEXT("text"), Comment->Text);
+				Writer->WriteValue(TEXT("editor_x"), Comment->MaterialExpressionEditorX);
+				Writer->WriteValue(TEXT("editor_y"), Comment->MaterialExpressionEditorY);
+				Writer->WriteValue(TEXT("size_x"), Comment->SizeX);
+				Writer->WriteValue(TEXT("size_y"), Comment->SizeY);
+				Writer->WriteIdentifierPrefix(TEXT("color"));
+				WriteLinearColorObject(Comment->CommentColor, Writer);
+				Writer->WriteValue(TEXT("font_size"), Comment->FontSize);
+				Writer->WriteValue(TEXT("show_bubble_when_zoomed"), Comment->bCommentBubbleVisible_InDetailsPanel);
+				Writer->WriteValue(TEXT("color_bubble"), Comment->bColorCommentBubble);
+				Writer->WriteValue(TEXT("group_mode"), Comment->bGroupMode);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), MaterialFunction->GetOutermost()->IsDirty());
+			Writer->WriteValue(TEXT("has_editor_only_data"), MaterialFunctionEditorData != nullptr);
 			Writer->WriteObjectEnd();
 		}
 
@@ -4199,6 +4778,11 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == Texture2DAssetClass)
 	{
 		return ExportTexture2D(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (IsMaterialFunctionAssetClass(AssetClass))
+	{
+		return ExportMaterialFunction(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == MaterialAssetClass)
