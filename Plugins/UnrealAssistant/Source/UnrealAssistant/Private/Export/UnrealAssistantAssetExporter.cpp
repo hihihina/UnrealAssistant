@@ -73,6 +73,13 @@
 #include "Channels/MovieSceneIntegerChannel.h"
 #include "Channels/MovieSceneObjectPathChannel.h"
 #include "NiagaraEmitter.h"
+#include "NiagaraParameterBinding.h"
+#include "NiagaraParameterCollection.h"
+#include "NiagaraParameterStore.h"
+#include "NiagaraRendererProperties.h"
+#include "NiagaraScratchPadContainer.h"
+#include "NiagaraScriptSourceBase.h"
+#include "NiagaraSimulationStageBase.h"
 #include "NiagaraSystem.h"
 #include "NiagaraUserRedirectionParameterStore.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -121,6 +128,8 @@ namespace
 	constexpr const TCHAR* WorldAssetClass = TEXT("/Script/Engine.World");
 	constexpr const TCHAR* PhysicsAssetClass = TEXT("/Script/Engine.PhysicsAsset");
 	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
+	constexpr const TCHAR* NiagaraEmitterAssetClass = TEXT("/Script/Niagara.NiagaraEmitter");
+	constexpr const TCHAR* NiagaraParameterCollectionAssetClass = TEXT("/Script/Niagara.NiagaraParameterCollection");
 	constexpr const TCHAR* NiagaraSystemAssetClass = TEXT("/Script/Niagara.NiagaraSystem");
 
 	enum class EUnrealAssistantExportValueType : uint8
@@ -778,6 +787,28 @@ namespace
 			});
 		}
 
+		if (AssetClass == NiagaraEmitterAssetClass)
+		{
+			return MakeSupport(TEXT("NiagaraEmitter"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/fixed_bounds"),
+				TEXT("/scripts"),
+				TEXT("/dependencies"),
+				TEXT("/renderers"),
+				TEXT("/event_handlers"),
+				TEXT("/simulation_stages")
+			});
+		}
+
+		if (AssetClass == NiagaraParameterCollectionAssetClass)
+		{
+			return MakeSupport(TEXT("NiagaraParameterCollection"), TEXT("deep_structured"), {
+				TEXT("/defaults"),
+				TEXT("/parameters"),
+				TEXT("/default_instance")
+			});
+		}
+
 		if (AssetClass == NiagaraSystemAssetClass)
 		{
 			return MakeSupport(TEXT("NiagaraSystem"), TEXT("deep_structured"), {
@@ -1241,6 +1272,691 @@ namespace
 		WriteVectorObject(Bounds.BoxExtent, Writer);
 		Writer->WriteValue(TEXT("sphere_radius"), Bounds.SphereRadius);
 		Writer->WriteObjectEnd();
+	}
+
+	void WriteColorObject(const FColor& Color, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("r"), static_cast<int32>(Color.R));
+		Writer->WriteValue(TEXT("g"), static_cast<int32>(Color.G));
+		Writer->WriteValue(TEXT("b"), static_cast<int32>(Color.B));
+		Writer->WriteValue(TEXT("a"), static_cast<int32>(Color.A));
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteIntPointObject(const FIntPoint& Value, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("x"), Value.X);
+		Writer->WriteValue(TEXT("y"), Value.Y);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteIntVectorObject(const FIntVector& Value, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("x"), Value.X);
+		Writer->WriteValue(TEXT("y"), Value.Y);
+		Writer->WriteValue(TEXT("z"), Value.Z);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraVariableBaseObject(const FNiagaraVariableBase& Variable, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("name"), Variable.GetName().ToString());
+		Writer->WriteValue(TEXT("type"), Variable.GetType().GetNameText().ToString());
+		Writer->WriteValue(TEXT("size_bytes"), Variable.GetSizeInBytes());
+		Writer->WriteValue(TEXT("is_data_interface"), Variable.IsDataInterface());
+		Writer->WriteValue(TEXT("is_uobject"), Variable.IsUObject());
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraVariableObject(const FNiagaraVariable& Variable, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("name"), Variable.GetName().ToString());
+		Writer->WriteValue(TEXT("type"), Variable.GetType().GetNameText().ToString());
+		Writer->WriteValue(TEXT("size_bytes"), Variable.GetSizeInBytes());
+		Writer->WriteValue(TEXT("is_data_interface"), Variable.IsDataInterface());
+		Writer->WriteValue(TEXT("is_uobject"), Variable.IsUObject());
+		Writer->WriteValue(TEXT("has_allocated_data"), Variable.IsDataAllocated());
+		if (Variable.IsDataAllocated())
+		{
+			Writer->WriteValue(TEXT("value"), Variable.GetType().ToString(Variable.GetData()));
+		}
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraAssetVersionObject(const FNiagaraAssetVersion& Version, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("major"), Version.MajorVersion);
+		Writer->WriteValue(TEXT("minor"), Version.MinorVersion);
+		Writer->WriteValue(TEXT("guid"), GetGuidString(Version.VersionGuid));
+		Writer->WriteValue(TEXT("visible_in_selector"), Version.bIsVisibleInVersionSelector);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraParameterObject(const FNiagaraVariable& Parameter, const FNiagaraParameterStore* Store, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("name"), Parameter.GetName().ToString());
+		Writer->WriteValue(TEXT("type"), Parameter.GetType().GetNameText().ToString());
+		Writer->WriteValue(TEXT("size_bytes"), Parameter.GetSizeInBytes());
+		Writer->WriteValue(TEXT("is_data_interface"), Parameter.IsDataInterface());
+		Writer->WriteValue(TEXT("is_uobject"), Parameter.IsUObject());
+
+		if (Store != nullptr)
+		{
+			if (Parameter.IsDataInterface())
+			{
+				const UObject* DataInterface = Store->GetDataInterface(Parameter);
+				Writer->WriteValue(TEXT("value"), GetStableAssetReference(DataInterface));
+				Writer->WriteValue(TEXT("object_class"), DataInterface != nullptr ? DataInterface->GetClass()->GetPathName() : FString());
+			}
+			else if (Parameter.IsUObject())
+			{
+				const UObject* ObjectValue = Store->GetUObject(Parameter);
+				Writer->WriteValue(TEXT("value"), GetStableAssetReference(ObjectValue));
+				Writer->WriteValue(TEXT("object_class"), ObjectValue != nullptr ? ObjectValue->GetClass()->GetPathName() : FString());
+			}
+			else if (const uint8* ValuePtr = Store->GetParameterData(Parameter))
+			{
+				Writer->WriteValue(TEXT("value"), Parameter.GetType().ToString(ValuePtr));
+			}
+		}
+		else if (Parameter.IsDataAllocated())
+		{
+			Writer->WriteValue(TEXT("value"), Parameter.GetType().ToString(Parameter.GetData()));
+		}
+
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraParameterStoreArray(const FNiagaraParameterStore& Store, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		TArray<FNiagaraVariable> Parameters;
+		Store.GetParameters(Parameters);
+		Algo::Sort(Parameters, [](const FNiagaraVariable& Left, const FNiagaraVariable& Right)
+		{
+			return Left.GetName().LexicalLess(Right.GetName());
+		});
+
+		for (const FNiagaraVariable& Parameter : Parameters)
+		{
+			WriteNiagaraParameterObject(Parameter, &Store, Writer);
+		}
+	}
+
+	void WriteNiagaraDataInterfaceEmitterBindingObject(const FNiagaraDataInterfaceEmitterBinding& Binding, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("binding_mode"), GetEnumValueName(Binding.BindingMode));
+		Writer->WriteValue(TEXT("emitter_name"), Binding.EmitterName.ToString());
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraParameterBindingObject(const FNiagaraParameterBinding& Binding, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("resolved_parameter"));
+		WriteNiagaraVariableBaseObject(Binding.ResolvedParameter, Writer);
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("binding"), Binding.ToString());
+#endif
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraParameterBindingWithValueObject(const FNiagaraParameterBindingWithValue& Binding, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("resolved_parameter"));
+		WriteNiagaraVariableBaseObject(Binding.ResolvedParameter, Writer);
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("binding"), Binding.ToString());
+		Writer->WriteValue(TEXT("has_default_value"), Binding.HasDefaultValueEditorOnly());
+		const TConstArrayView<uint8> DefaultValue = Binding.GetDefaultValueArray();
+		if (Binding.ResolvedParameter.IsValid() && DefaultValue.Num() == Binding.ResolvedParameter.GetSizeInBytes() && DefaultValue.Num() > 0)
+		{
+			Writer->WriteValue(TEXT("default_value"), Binding.ResolvedParameter.GetType().ToString(DefaultValue.GetData()));
+		}
+#endif
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraVariableDataInterfaceBindingObject(const FNiagaraVariableDataInterfaceBinding& Binding, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("bound_variable"));
+		WriteNiagaraVariableObject(Binding.BoundVariable, Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraVariableAttributeBindingObject(const FNiagaraVariableAttributeBinding& Binding, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("root_variable"));
+		WriteNiagaraVariableObject(Binding.GetDefaultValueString().IsEmpty() ? FNiagaraVariable(Binding.GetType(), Binding.GetParamMapBindableVariable().GetName()) : FNiagaraVariable(Binding.GetType(), Binding.GetParamMapBindableVariable().GetName()), Writer);
+		Writer->WriteIdentifierPrefix(TEXT("param_map_variable"));
+		WriteNiagaraVariableBaseObject(Binding.GetParamMapBindableVariable(), Writer);
+		const FNiagaraVariableBase DataSetBindableVariable = Binding.GetDataSetBindableVariable();
+		Writer->WriteIdentifierPrefix(TEXT("data_set_variable"));
+		WriteNiagaraVariableBaseObject(DataSetBindableVariable, Writer);
+		Writer->WriteValue(TEXT("binding_source_mode"), GetEnumValueName(Binding.GetBindingSourceMode()));
+		Writer->WriteValue(TEXT("binding_exists_on_source"), Binding.DoesBindingExistOnSource());
+		Writer->WriteValue(TEXT("is_particle_binding"), Binding.IsParticleBinding());
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("default_value"), Binding.GetDefaultValueString());
+#endif
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraMaterialAttributeBindingObject(const FNiagaraMaterialAttributeBinding& Binding, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("material_parameter_name"), Binding.MaterialParameterName.ToString());
+		Writer->WriteIdentifierPrefix(TEXT("niagara_variable"));
+		WriteNiagaraVariableBaseObject(Binding.NiagaraVariable, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("resolved_niagara_variable"));
+		WriteNiagaraVariableBaseObject(Binding.ResolvedNiagaraVariable, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("niagara_child_variable"));
+		WriteNiagaraVariableBaseObject(Binding.NiagaraChildVariable, Writer);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraScriptObject(const UNiagaraScript* Script, const TSharedRef<TJsonWriter<>>& Writer, const FGuid* VersionGuid = nullptr)
+	{
+		if (Script == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("asset_path"), GetStableAssetReference(Script));
+		Writer->WriteValue(TEXT("object_path"), Script->GetPathName());
+		Writer->WriteValue(TEXT("name"), Script->GetName());
+		Writer->WriteValue(TEXT("usage"), GetEnumValueName(Script->GetUsage()));
+		Writer->WriteValue(TEXT("usage_id"), GetGuidString(Script->GetUsageId()));
+
+		TArray<FNiagaraVariable> RapidIterationParameters;
+		Script->RapidIterationParameters.GetParameters(RapidIterationParameters);
+		Writer->WriteValue(TEXT("rapid_iteration_parameter_count"), RapidIterationParameters.Num());
+
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("versioning_enabled"), Script->IsVersioningEnabled());
+		const FNiagaraAssetVersion ExposedVersion = Script->GetExposedVersion();
+		Writer->WriteObjectStart(TEXT("exposed_version"));
+		Writer->WriteValue(TEXT("major"), ExposedVersion.MajorVersion);
+		Writer->WriteValue(TEXT("minor"), ExposedVersion.MinorVersion);
+		Writer->WriteValue(TEXT("guid"), GetGuidString(ExposedVersion.VersionGuid));
+		Writer->WriteValue(TEXT("visible_in_selector"), ExposedVersion.bIsVisibleInVersionSelector);
+		Writer->WriteObjectEnd();
+
+		const UNiagaraScriptSourceBase* Source = VersionGuid != nullptr && VersionGuid->IsValid()
+			? Script->GetSource(*VersionGuid)
+			: Script->GetLatestSource();
+		Writer->WriteValue(TEXT("source"), GetStableAssetReference(Source));
+#endif
+
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraEventReceiverObject(const FNiagaraEventReceiverProperties& Receiver, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("name"), Receiver.Name.ToString());
+		Writer->WriteValue(TEXT("source_event_generator"), Receiver.SourceEventGenerator.ToString());
+		Writer->WriteValue(TEXT("source_emitter"), Receiver.SourceEmitter.ToString());
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteNiagaraEventGeneratorObject(const FNiagaraEventGeneratorProperties& Generator, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("id"), Generator.ID.ToString());
+		Writer->WriteValue(TEXT("max_events_per_frame"), Generator.MaxEventsPerFrame);
+		Writer->WriteArrayStart(TEXT("variables"));
+		for (const FNiagaraVariable& Variable : Generator.DataSetCompiledData.Variables)
+		{
+			WriteNiagaraVariableObject(Variable, Writer);
+		}
+		Writer->WriteArrayEnd();
+		Writer->WriteObjectEnd();
+	}
+
+	bool ShouldWriteReflectedProperty(const FProperty* Property)
+	{
+		return Property != nullptr
+			&& Property->HasAnyPropertyFlags(CPF_Edit)
+			&& !Property->HasAnyPropertyFlags(CPF_Deprecated | CPF_Transient | CPF_Parm | CPF_ReturnParm);
+	}
+
+	bool WriteReflectedValue(const FProperty* Property, const void* ValuePtr, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth, bool bWriteNamedField = true);
+
+	bool WriteReflectedStructPropertiesObject(const UStruct* Struct, const void* Container, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth)
+	{
+		if (Struct == nullptr || Container == nullptr || Depth < 0)
+		{
+			return false;
+		}
+
+		Writer->WriteObjectStart();
+		bool bWroteAny = false;
+		for (TFieldIterator<FProperty> PropertyIt(Struct, EFieldIterationFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+		{
+			const FProperty* Property = *PropertyIt;
+			if (!ShouldWriteReflectedProperty(Property))
+			{
+				continue;
+			}
+
+			const void* PropertyValue = Property->ContainerPtrToValuePtr<void>(const_cast<void*>(Container));
+			if (!WriteReflectedValue(Property, PropertyValue, Writer, Depth - 1, true))
+			{
+				continue;
+			}
+
+			bWroteAny = true;
+		}
+		Writer->WriteObjectEnd();
+		return bWroteAny;
+	}
+
+	bool WriteReflectedValue(const FProperty* Property, const void* ValuePtr, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth, bool bWriteNamedField)
+	{
+		if (Property == nullptr || ValuePtr == nullptr)
+		{
+			return false;
+		}
+
+		const FString FieldName = Property->GetName();
+
+		if (const FBoolProperty* BoolProperty = CastField<FBoolProperty>(Property))
+		{
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, BoolProperty->GetPropertyValue(ValuePtr));
+			}
+			else
+			{
+				Writer->WriteValue(BoolProperty->GetPropertyValue(ValuePtr));
+			}
+			return true;
+		}
+
+		if (const FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
+		{
+			const UEnum* Enum = EnumProperty->GetEnum();
+			const int64 EnumValue = EnumProperty->GetUnderlyingProperty()->GetSignedIntPropertyValue(ValuePtr);
+				if (bWriteNamedField)
+				{
+					Writer->WriteValue(FieldName, Enum != nullptr ? Enum->GetNameStringByValue(EnumValue) : LexToString(EnumValue));
+				}
+				else
+				{
+					Writer->WriteValue(Enum != nullptr ? Enum->GetNameStringByValue(EnumValue) : LexToString(EnumValue));
+				}
+			return true;
+		}
+
+		if (const FByteProperty* ByteProperty = CastField<FByteProperty>(Property))
+		{
+			const uint8 ByteValue = ByteProperty->GetPropertyValue(ValuePtr);
+			if (const UEnum* Enum = ByteProperty->Enum)
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteValue(FieldName, Enum->GetNameStringByValue(ByteValue));
+				}
+				else
+				{
+					Writer->WriteValue(Enum->GetNameStringByValue(ByteValue));
+				}
+			}
+			else
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteValue(FieldName, static_cast<int32>(ByteValue));
+				}
+				else
+				{
+					Writer->WriteValue(static_cast<int32>(ByteValue));
+				}
+			}
+			return true;
+		}
+
+		if (const FNumericProperty* NumericProperty = CastField<FNumericProperty>(Property))
+		{
+			if (NumericProperty->IsFloatingPoint())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteValue(FieldName, NumericProperty->GetFloatingPointPropertyValue(ValuePtr));
+				}
+				else
+				{
+					Writer->WriteValue(NumericProperty->GetFloatingPointPropertyValue(ValuePtr));
+				}
+			}
+			else if (CastField<const FUInt16Property>(Property) != nullptr
+				|| CastField<const FUInt32Property>(Property) != nullptr
+				|| CastField<const FUInt64Property>(Property) != nullptr)
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteValue(FieldName, static_cast<int64>(NumericProperty->GetUnsignedIntPropertyValue(ValuePtr)));
+				}
+				else
+				{
+					Writer->WriteValue(static_cast<int64>(NumericProperty->GetUnsignedIntPropertyValue(ValuePtr)));
+				}
+			}
+			else
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteValue(FieldName, NumericProperty->GetSignedIntPropertyValue(ValuePtr));
+				}
+				else
+				{
+					Writer->WriteValue(NumericProperty->GetSignedIntPropertyValue(ValuePtr));
+				}
+			}
+			return true;
+		}
+
+		if (const FNameProperty* NameProperty = CastField<FNameProperty>(Property))
+		{
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, NameProperty->GetPropertyValue(ValuePtr).ToString());
+			}
+			else
+			{
+				Writer->WriteValue(NameProperty->GetPropertyValue(ValuePtr).ToString());
+			}
+			return true;
+		}
+
+		if (const FStrProperty* StrProperty = CastField<FStrProperty>(Property))
+		{
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, StrProperty->GetPropertyValue(ValuePtr));
+			}
+			else
+			{
+				Writer->WriteValue(StrProperty->GetPropertyValue(ValuePtr));
+			}
+			return true;
+		}
+
+		if (const FTextProperty* TextProperty = CastField<FTextProperty>(Property))
+		{
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, TextProperty->GetPropertyValue(ValuePtr).ToString());
+			}
+			else
+			{
+				Writer->WriteValue(TextProperty->GetPropertyValue(ValuePtr).ToString());
+			}
+			return true;
+		}
+
+		if (const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property))
+		{
+			const FSoftObjectPath Path = SoftObjectProperty->GetPropertyValue(ValuePtr).ToSoftObjectPath();
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, Path.IsValid() ? Path.ToString() : FString());
+			}
+			else
+			{
+				Writer->WriteValue(Path.IsValid() ? Path.ToString() : FString());
+			}
+			return true;
+		}
+
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			const UObject* ObjectValue = ObjectProperty->GetObjectPropertyValue(ValuePtr);
+			if (bWriteNamedField)
+			{
+				Writer->WriteValue(FieldName, GetStableAssetReference(ObjectValue));
+			}
+			else
+			{
+				Writer->WriteValue(GetStableAssetReference(ObjectValue));
+			}
+			return true;
+		}
+
+		if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+		{
+			if (Depth < 0)
+			{
+				return false;
+			}
+
+			FScriptArrayHelper ArrayHelper(ArrayProperty, ValuePtr);
+			if (bWriteNamedField)
+			{
+				Writer->WriteArrayStart(FieldName);
+			}
+			else
+			{
+				Writer->WriteArrayStart();
+			}
+			for (int32 Index = 0; Index < ArrayHelper.Num(); ++Index)
+			{
+				if (!WriteReflectedValue(ArrayProperty->Inner, ArrayHelper.GetRawPtr(Index), Writer, Depth, false))
+				{
+					Writer->WriteNull();
+				}
+			}
+			Writer->WriteArrayEnd();
+			return true;
+		}
+
+		if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
+		{
+			const UScriptStruct* Struct = StructProperty->Struct;
+			const void* StructValuePtr = ValuePtr;
+			if (Struct == TBaseStructure<FVector>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteVectorObject(*static_cast<const FVector*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FVector2D>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteVector2DObject(*static_cast<const FVector2D*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FRotator>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteRotatorObject(*static_cast<const FRotator*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FTransform>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteTransformObject(*static_cast<const FTransform*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FLinearColor>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteLinearColorObject(*static_cast<const FLinearColor*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FColor>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteColorObject(*static_cast<const FColor*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FIntPoint>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteIntPointObject(*static_cast<const FIntPoint*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FIntVector>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteIntVectorObject(*static_cast<const FIntVector*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == TBaseStructure<FGuid>::Get())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteValue(FieldName, GetGuidString(*static_cast<const FGuid*>(StructValuePtr)));
+				}
+				else
+				{
+					Writer->WriteValue(GetGuidString(*static_cast<const FGuid*>(StructValuePtr)));
+				}
+				return true;
+			}
+			if (Struct == FNiagaraVariableBase::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraVariableBaseObject(*static_cast<const FNiagaraVariableBase*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraVariable::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraVariableObject(*static_cast<const FNiagaraVariable*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraDataInterfaceEmitterBinding::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraDataInterfaceEmitterBindingObject(*static_cast<const FNiagaraDataInterfaceEmitterBinding*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraParameterBinding::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraParameterBindingObject(*static_cast<const FNiagaraParameterBinding*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraParameterBindingWithValue::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraParameterBindingWithValueObject(*static_cast<const FNiagaraParameterBindingWithValue*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraVariableAttributeBinding::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraVariableAttributeBindingObject(*static_cast<const FNiagaraVariableAttributeBinding*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraMaterialAttributeBinding::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraMaterialAttributeBindingObject(*static_cast<const FNiagaraMaterialAttributeBinding*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraVariableDataInterfaceBinding::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraVariableDataInterfaceBindingObject(*static_cast<const FNiagaraVariableDataInterfaceBinding*>(StructValuePtr), Writer);
+				return true;
+			}
+			if (Struct == FNiagaraAssetVersion::StaticStruct())
+			{
+				if (bWriteNamedField)
+				{
+					Writer->WriteIdentifierPrefix(FieldName);
+				}
+				WriteNiagaraAssetVersionObject(*static_cast<const FNiagaraAssetVersion*>(StructValuePtr), Writer);
+				return true;
+			}
+
+			if (Depth < 0)
+			{
+				return false;
+			}
+
+			if (bWriteNamedField)
+			{
+				Writer->WriteIdentifierPrefix(FieldName);
+			}
+			return WriteReflectedStructPropertiesObject(Struct, StructValuePtr, Writer, Depth);
+		}
+
+		return false;
+	}
+
+	void WriteReflectedEditableUObjectPropertiesObject(const UObject* Object, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth)
+	{
+		if (Object == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		WriteReflectedStructPropertiesObject(Object->GetClass(), Object, Writer, Depth);
 	}
 
 	void WriteWidgetNode(const UWidget* Widget, TSet<const UWidget*>& VisitedWidgets, const TSharedRef<TJsonWriter<>>& Writer)
@@ -6663,6 +7379,392 @@ namespace
 		return true;
 	}
 
+	bool ExportNiagaraEmitter(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UNiagaraEmitter* NiagaraEmitter = Cast<UNiagaraEmitter>(Asset);
+		if (NiagaraEmitter == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a NiagaraEmitter.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Niagara.NiagaraEmitter and that it can load inside the editor.");
+			return false;
+		}
+
+		const FVersionedNiagaraEmitterData* EmitterData = NiagaraEmitter->GetLatestEmitterData();
+		if (EmitterData == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_NOT_READY");
+			OutError.Message = TEXT("NiagaraEmitter is missing exposed version data and cannot be exported.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Open the NiagaraEmitter in Unreal Editor and save it, then retry the export.");
+			return false;
+		}
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteValue(TEXT("unique_emitter_name"), NiagaraEmitter->GetUniqueEmitterName());
+#if WITH_EDITORONLY_DATA
+		Writer->WriteValue(TEXT("versioning_enabled"), NiagaraEmitter->IsVersioningEnabled());
+		Writer->WriteValue(TEXT("is_inheritable"), NiagaraEmitter->bIsInheritable);
+		Writer->WriteValue(TEXT("category"), NiagaraEmitter->Category.ToString());
+		Writer->WriteValue(TEXT("library_visibility"), GetEnumValueName(NiagaraEmitter->LibraryVisibility));
+		Writer->WriteValue(TEXT("template_asset_description"), NiagaraEmitter->TemplateAssetDescription.ToString());
+		Writer->WriteValue(TEXT("thumbnail"), GetStableAssetReference(NiagaraEmitter->ThumbnailImage));
+#endif
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+#if WITH_EDITORONLY_DATA
+			const FNiagaraAssetVersion ExposedVersion = NiagaraEmitter->GetExposedVersion();
+			TArray<FNiagaraAssetVersion> AvailableVersions = NiagaraEmitter->GetAllAvailableVersions();
+			Algo::Sort(AvailableVersions);
+#endif
+			const FVersionedNiagaraEmitter ParentEmitter = EmitterData->GetParent();
+			const FVersionedNiagaraEmitter ParentAtLastMerge = EmitterData->GetParentAtLastMerge();
+
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("local_space"), EmitterData->bLocalSpace);
+			Writer->WriteValue(TEXT("determinism"), EmitterData->bDeterminism);
+			Writer->WriteValue(TEXT("random_seed"), EmitterData->RandomSeed);
+			Writer->WriteValue(TEXT("interpolated_spawn_mode"), GetEnumValueName(EmitterData->InterpolatedSpawnMode));
+			Writer->WriteValue(TEXT("sim_target"), GetEnumValueName(EmitterData->SimTarget));
+			Writer->WriteValue(TEXT("calculate_bounds_mode"), GetEnumValueName(EmitterData->CalculateBoundsMode));
+			Writer->WriteValue(TEXT("requires_persistent_ids"), EmitterData->bRequiresPersistentIDs);
+			Writer->WriteValue(TEXT("max_gpu_particles_spawn_per_frame"), EmitterData->MaxGPUParticlesSpawnPerFrame);
+			Writer->WriteValue(TEXT("allocation_mode"), GetEnumValueName(EmitterData->AllocationMode));
+			Writer->WriteValue(TEXT("pre_allocation_count"), EmitterData->PreAllocationCount);
+			Writer->WriteValue(TEXT("renderer_count"), EmitterData->GetRenderers().Num());
+			Writer->WriteValue(TEXT("event_handler_count"), EmitterData->GetEventHandlers().Num());
+			Writer->WriteValue(TEXT("simulation_stage_count"), EmitterData->GetSimulationStages().Num());
+			Writer->WriteValue(TEXT("dependency_count"), EmitterData->EmitterDependencies.Num());
+#if WITH_EDITORONLY_DATA
+			Writer->WriteValue(TEXT("attributes_to_preserve_count"), EmitterData->AttributesToPreserve.Num());
+			Writer->WriteValue(TEXT("version_count"), AvailableVersions.Num());
+			Writer->WriteValue(TEXT("exposed_version_guid"), GetGuidString(ExposedVersion.VersionGuid));
+#endif
+			Writer->WriteValue(TEXT("is_valid"), EmitterData->IsValid());
+			Writer->WriteValue(TEXT("is_ready_to_run"), EmitterData->IsReadyToRun());
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("fixed_bounds"));
+			Writer->WriteIdentifierPrefix(TEXT("box"));
+			WriteBoxObject(EmitterData->FixedBounds, Writer);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("versioning"));
+#if WITH_EDITORONLY_DATA
+			Writer->WriteValue(TEXT("enabled"), NiagaraEmitter->IsVersioningEnabled());
+			Writer->WriteObjectStart(TEXT("exposed_version"));
+			Writer->WriteValue(TEXT("major"), ExposedVersion.MajorVersion);
+			Writer->WriteValue(TEXT("minor"), ExposedVersion.MinorVersion);
+			Writer->WriteValue(TEXT("guid"), GetGuidString(ExposedVersion.VersionGuid));
+			Writer->WriteValue(TEXT("visible_in_selector"), ExposedVersion.bIsVisibleInVersionSelector);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("available_versions"));
+			for (const FNiagaraAssetVersion& Version : AvailableVersions)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("major"), Version.MajorVersion);
+				Writer->WriteValue(TEXT("minor"), Version.MinorVersion);
+				Writer->WriteValue(TEXT("guid"), GetGuidString(Version.VersionGuid));
+				Writer->WriteValue(TEXT("visible_in_selector"), Version.bIsVisibleInVersionSelector);
+
+				if (const FVersionedNiagaraEmitterData* VersionData = NiagaraEmitter->GetEmitterData(Version.VersionGuid))
+				{
+					Writer->WriteValue(TEXT("deprecated"), VersionData->bDeprecated);
+					Writer->WriteValue(TEXT("version_change_description"), VersionData->VersionChangeDescription.ToString());
+					Writer->WriteValue(TEXT("deprecation_message"), VersionData->DeprecationMessage.ToString());
+				}
+
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+#else
+			Writer->WriteValue(TEXT("enabled"), false);
+#endif
+			Writer->WriteObjectStart(TEXT("parent_emitter"));
+			Writer->WriteValue(TEXT("asset_path"), GetStableAssetReference(ParentEmitter.Emitter));
+			Writer->WriteValue(TEXT("version_guid"), GetGuidString(ParentEmitter.Version));
+			Writer->WriteObjectEnd();
+			Writer->WriteObjectStart(TEXT("parent_at_last_merge"));
+			Writer->WriteValue(TEXT("asset_path"), GetStableAssetReference(ParentAtLastMerge.Emitter));
+			Writer->WriteValue(TEXT("version_guid"), GetGuidString(ParentAtLastMerge.Version));
+			Writer->WriteObjectEnd();
+#if WITH_EDITORONLY_DATA
+			Writer->WriteValue(TEXT("graph_source"), GetStableAssetReference(EmitterData->GraphSource));
+			Writer->WriteValue(TEXT("scratch_pad_container"), GetStableAssetReference(EmitterData->ScratchPads));
+			Writer->WriteValue(TEXT("parent_scratch_pad_container"), GetStableAssetReference(EmitterData->ParentScratchPads));
+			Writer->WriteArrayStart(TEXT("scratch_pad_scripts"));
+			if (EmitterData->ScratchPads != nullptr)
+			{
+				for (const TObjectPtr<UNiagaraScript>& ScratchPadScript : EmitterData->ScratchPads->Scripts)
+				{
+					WriteNiagaraScriptObject(ScratchPadScript, Writer);
+				}
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteArrayStart(TEXT("parent_scratch_pad_scripts"));
+			if (EmitterData->ParentScratchPads != nullptr)
+			{
+				for (const TObjectPtr<UNiagaraScript>& ScratchPadScript : EmitterData->ParentScratchPads->Scripts)
+				{
+					WriteNiagaraScriptObject(ScratchPadScript, Writer);
+				}
+			}
+			Writer->WriteArrayEnd();
+			WriteStringArrayField(TEXT("attributes_to_preserve"), EmitterData->AttributesToPreserve, Writer);
+#endif
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("scripts"));
+			Writer->WriteIdentifierPrefix(TEXT("particle_spawn"));
+			WriteNiagaraScriptObject(EmitterData->SpawnScriptProps.Script, Writer, &EmitterData->Version.VersionGuid);
+			Writer->WriteIdentifierPrefix(TEXT("particle_update"));
+			WriteNiagaraScriptObject(EmitterData->UpdateScriptProps.Script, Writer, &EmitterData->Version.VersionGuid);
+#if WITH_EDITORONLY_DATA
+			Writer->WriteIdentifierPrefix(TEXT("emitter_spawn"));
+			WriteNiagaraScriptObject(EmitterData->EmitterSpawnScriptProps.Script, Writer, &EmitterData->Version.VersionGuid);
+			Writer->WriteIdentifierPrefix(TEXT("emitter_update"));
+			WriteNiagaraScriptObject(EmitterData->EmitterUpdateScriptProps.Script, Writer, &EmitterData->Version.VersionGuid);
+#endif
+			Writer->WriteIdentifierPrefix(TEXT("gpu_compute"));
+			WriteNiagaraScriptObject(EmitterData->GetGPUComputeScript(), Writer, &EmitterData->Version.VersionGuid);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("dependencies"));
+			for (const FNiagaraDataInterfaceEmitterBinding& Dependency : EmitterData->EmitterDependencies)
+			{
+				WriteNiagaraDataInterfaceEmitterBindingObject(Dependency, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("renderers"));
+			for (int32 RendererIndex = 0; RendererIndex < EmitterData->GetRenderers().Num(); ++RendererIndex)
+			{
+				const UNiagaraRendererProperties* Renderer = EmitterData->GetRenderers()[RendererIndex];
+				if (Renderer == nullptr)
+				{
+					continue;
+				}
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("index"), RendererIndex);
+				Writer->WriteValue(TEXT("name"), Renderer->GetName());
+				Writer->WriteValue(TEXT("class"), Renderer->GetClass()->GetPathName());
+				Writer->WriteValue(TEXT("object_path"), Renderer->GetPathName());
+				Writer->WriteValue(TEXT("enabled"), Renderer->GetIsEnabled());
+				Writer->WriteValue(TEXT("active"), Renderer->GetIsActive());
+				Writer->WriteValue(TEXT("source_mode"), GetEnumValueName(Renderer->GetCurrentSourceMode()));
+				Writer->WriteValue(TEXT("sort_order_hint"), Renderer->SortOrderHint);
+				Writer->WriteValue(TEXT("motion_vector_setting"), GetEnumValueName(Renderer->MotionVectorSetting));
+				Writer->WriteValue(TEXT("allow_in_cull_proxies"), Renderer->bAllowInCullProxies);
+				Writer->WriteValue(TEXT("outer_emitter_version"), GetGuidString(Renderer->OuterEmitterVersion));
+
+				Writer->WriteIdentifierPrefix(TEXT("renderer_enabled_binding"));
+				WriteNiagaraVariableAttributeBindingObject(Renderer->RendererEnabledBinding, Writer);
+
+				Writer->WriteArrayStart(TEXT("bound_attributes"));
+				for (const FNiagaraVariable& BoundAttribute : Renderer->GetBoundAttributes())
+				{
+					WriteNiagaraVariableObject(BoundAttribute, Writer);
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteIdentifierPrefix(TEXT("properties"));
+				WriteReflectedEditableUObjectPropertiesObject(Renderer, Writer, 3);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("event_handlers"));
+			for (int32 EventHandlerIndex = 0; EventHandlerIndex < EmitterData->GetEventHandlers().Num(); ++EventHandlerIndex)
+			{
+				const FNiagaraEventScriptProperties& EventHandler = EmitterData->GetEventHandlers()[EventHandlerIndex];
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("index"), EventHandlerIndex);
+				Writer->WriteValue(TEXT("execution_mode"), GetEnumValueName(EventHandler.ExecutionMode));
+				Writer->WriteValue(TEXT("spawn_number"), static_cast<uint32>(EventHandler.SpawnNumber));
+				Writer->WriteValue(TEXT("max_events_per_frame"), static_cast<uint32>(EventHandler.MaxEventsPerFrame));
+				Writer->WriteValue(TEXT("source_emitter_id"), GetGuidString(EventHandler.SourceEmitterID));
+				Writer->WriteValue(TEXT("source_event_name"), EventHandler.SourceEventName.ToString());
+				Writer->WriteValue(TEXT("random_spawn_number"), EventHandler.bRandomSpawnNumber);
+				Writer->WriteValue(TEXT("min_spawn_number"), static_cast<uint32>(EventHandler.MinSpawnNumber));
+				Writer->WriteValue(TEXT("update_attribute_initial_values"), EventHandler.UpdateAttributeInitialValues);
+
+				Writer->WriteIdentifierPrefix(TEXT("script"));
+				WriteNiagaraScriptObject(EventHandler.Script, Writer, &EmitterData->Version.VersionGuid);
+
+				Writer->WriteArrayStart(TEXT("event_receivers"));
+				for (const FNiagaraEventReceiverProperties& Receiver : EventHandler.EventReceivers)
+				{
+					WriteNiagaraEventReceiverObject(Receiver, Writer);
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteArrayStart(TEXT("event_generators"));
+				for (const FNiagaraEventGeneratorProperties& Generator : EventHandler.EventGenerators)
+				{
+					WriteNiagaraEventGeneratorObject(Generator, Writer);
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("simulation_stages"));
+			for (int32 StageIndex = 0; StageIndex < EmitterData->GetSimulationStages().Num(); ++StageIndex)
+			{
+				const UNiagaraSimulationStageBase* Stage = EmitterData->GetSimulationStages()[StageIndex];
+				if (Stage == nullptr)
+				{
+					continue;
+				}
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("index"), StageIndex);
+				Writer->WriteValue(TEXT("name"), Stage->SimulationStageName.ToString());
+				Writer->WriteValue(TEXT("class"), Stage->GetClass()->GetPathName());
+				Writer->WriteValue(TEXT("object_path"), Stage->GetPathName());
+				Writer->WriteValue(TEXT("enabled"), Stage->bEnabled);
+				Writer->WriteIdentifierPrefix(TEXT("script"));
+				WriteNiagaraScriptObject(Stage->Script, Writer, &EmitterData->Version.VersionGuid);
+				Writer->WriteIdentifierPrefix(TEXT("properties"));
+				WriteReflectedEditableUObjectPropertiesObject(Stage, Writer, 3);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("renderer_bindings"));
+			WriteNiagaraParameterStoreArray(EmitterData->RendererBindings, Writer);
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), NiagaraEmitter->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
+	bool ExportNiagaraParameterCollection(
+		const FAssetData& AssetData,
+		UObject* Asset,
+		const FUnrealAssistantAssetSupport& Support,
+		const FString& ExportMode,
+		FUnrealAssistantAssetExportResult& OutResult,
+		FUnrealAssistantCommandError& OutError)
+	{
+		UNiagaraParameterCollection* ParameterCollection = Cast<UNiagaraParameterCollection>(Asset);
+		if (ParameterCollection == nullptr)
+		{
+			OutError.Code = TEXT("ASSET_LOAD_FAILED");
+			OutError.Message = TEXT("The requested asset could not be loaded as a NiagaraParameterCollection.");
+			OutError.AssetPath = AssetData.PackageName.ToString();
+			OutError.Hint = TEXT("Confirm the asset class is /Script/Niagara.NiagaraParameterCollection and that it can load inside the editor.");
+			return false;
+		}
+
+		const UNiagaraParameterCollectionInstance* DefaultInstance = ParameterCollection->GetDefaultInstance();
+		const FNiagaraParameterStore* DefaultParameterStore = DefaultInstance != nullptr ? &DefaultInstance->GetParameterStore() : nullptr;
+
+		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
+		Writer->WriteObjectStart(TEXT("metadata"));
+		Writer->WriteValue(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		Writer->WriteValue(TEXT("export_profile"), Support.ExportProfile);
+		Writer->WriteObjectEnd();
+
+		if (!IsMetadataOnlyMode(ExportMode))
+		{
+			const TArray<FNiagaraVariable>& Parameters = ParameterCollection->GetParameters();
+
+			Writer->WriteObjectStart(TEXT("defaults"));
+			Writer->WriteValue(TEXT("namespace"), ParameterCollection->GetNamespace().ToString());
+			Writer->WriteValue(TEXT("full_namespace"), ParameterCollection->GetFullNamespaceName().ToString());
+			Writer->WriteValue(TEXT("parameter_count"), Parameters.Num());
+			Writer->WriteValue(TEXT("source_material_collection"), GetStableAssetReference(ParameterCollection->GetSourceCollection()));
+			Writer->WriteValue(TEXT("has_default_instance"), DefaultInstance != nullptr);
+			Writer->WriteObjectEnd();
+
+			Writer->WriteArrayStart(TEXT("parameters"));
+			for (const FNiagaraVariable& Parameter : Parameters)
+			{
+				const FNiagaraVariable FriendlyParameter = ParameterCollection->FriendlyParameterFromCollectionParameter(Parameter);
+
+				Writer->WriteObjectStart();
+				Writer->WriteValue(TEXT("full_name"), Parameter.GetName().ToString());
+				Writer->WriteValue(TEXT("friendly_name"), FriendlyParameter.GetName().ToString());
+				Writer->WriteValue(TEXT("type"), Parameter.GetType().GetNameText().ToString());
+				if (DefaultParameterStore != nullptr)
+				{
+					if (Parameter.IsDataInterface())
+					{
+						Writer->WriteValue(TEXT("default_value"), GetStableAssetReference(DefaultParameterStore->GetDataInterface(Parameter)));
+					}
+					else if (Parameter.IsUObject())
+					{
+						Writer->WriteValue(TEXT("default_value"), GetStableAssetReference(DefaultParameterStore->GetUObject(Parameter)));
+					}
+					else if (const uint8* ValuePtr = DefaultParameterStore->GetParameterData(Parameter))
+					{
+						Writer->WriteValue(TEXT("default_value"), Parameter.GetType().ToString(ValuePtr));
+					}
+				}
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("default_instance"));
+			Writer->WriteValue(TEXT("object_path"), DefaultInstance != nullptr ? DefaultInstance->GetPathName() : FString());
+			Writer->WriteValue(TEXT("is_default_instance"), DefaultInstance != nullptr ? DefaultInstance->IsDefaultInstance() : false);
+			Writer->WriteValue(TEXT("overridden_parameter_count"), DefaultInstance != nullptr ? DefaultInstance->OverridenParameters.Num() : 0);
+
+			Writer->WriteArrayStart(TEXT("overridden_parameters"));
+			if (DefaultInstance != nullptr)
+			{
+				for (const FNiagaraVariable& OverriddenParameter : DefaultInstance->OverridenParameters)
+				{
+					const FNiagaraVariable FriendlyParameter = ParameterCollection->FriendlyParameterFromCollectionParameter(OverriddenParameter);
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("full_name"), OverriddenParameter.GetName().ToString());
+					Writer->WriteValue(TEXT("friendly_name"), FriendlyParameter.GetName().ToString());
+					Writer->WriteValue(TEXT("type"), OverriddenParameter.GetType().GetNameText().ToString());
+					Writer->WriteObjectEnd();
+				}
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("parameters"));
+			if (DefaultParameterStore != nullptr)
+			{
+				WriteNiagaraParameterStoreArray(*DefaultParameterStore, Writer);
+			}
+			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
+
+			Writer->WriteObjectStart(TEXT("editor_state"));
+			Writer->WriteValue(TEXT("is_dirty"), ParameterCollection->GetOutermost()->IsDirty());
+			Writer->WriteObjectEnd();
+		}
+
+		Writer->WriteObjectEnd();
+		Writer->Close();
+		return true;
+	}
+
 	bool ExportGeneric(
 		const FAssetData& AssetData,
 		UObject* Asset,
@@ -6833,6 +7935,16 @@ bool FUnrealAssistantAssetExporter::Export(
 	if (AssetClass == WidgetBlueprintAssetClass)
 	{
 		return ExportWidgetBlueprint(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == NiagaraEmitterAssetClass)
+	{
+		return ExportNiagaraEmitter(AssetData, Asset, Support, ExportMode, OutResult, OutError);
+	}
+
+	if (AssetClass == NiagaraParameterCollectionAssetClass)
+	{
+		return ExportNiagaraParameterCollection(AssetData, Asset, Support, ExportMode, OutResult, OutError);
 	}
 
 	if (AssetClass == NiagaraSystemAssetClass)

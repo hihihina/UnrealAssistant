@@ -16,11 +16,12 @@
 - 测试时间：`2026-03-23 02:11:01 +08:00`
 - 最新增补测试：`2026-03-23 03:10:50 +08:00`
 - 最新增补测试：2026-03-23 04:04:17 +08:00 
+- 最新增补测试：`2026-03-23 04:33:44 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`36692`
+- 编辑器 PID：`32080`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -41,13 +42,15 @@
 - `ping` 可返回基础状态信息
 - `list_assets` 可按资产类型列出资源
 - `inspect_asset` 可返回单资产摘要和桥接能力
-- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 18 类常见资源的深度结构化 JSON
+- `export_asset_json` 可导出 Blueprint、AnimMontage 以及 20 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 - `AnimBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
+- NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
+- NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
 
 ## 4. 测试用例汇总
 
@@ -67,6 +70,8 @@
 | TC-012 | `list_assets + inspect_asset + export_asset_json` | 验证 TextureRenderTarget2D 深度结构化导出 | 通过 |
 | TC-013 | `list_assets + inspect_asset + export_asset_json` | 验证 AnimBlueprint 深度结构化导出 | 通过 |
 | TC-015 | list_assets + inspect_asset + export_asset_json | 验证 LevelSequence 深度结构化导出 | 通过 |
+| TC-016 | list_assets + inspect_asset + export_asset_json | 验证 NiagaraEmitter 深度结构化导出 | 通过 |
+| TC-017 | list_assets + inspect_asset + export_asset_json | 验证 NiagaraParameterCollection 深度结构化导出 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -376,6 +381,8 @@ $export
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
+- `NiagaraEmitter`
+- `NiagaraParameterCollection`
 - `NiagaraSystem`
 - `AnimBlueprint`
 - `ControlRigBlueprint`
@@ -398,6 +405,8 @@ $export
 | `World` | `/Game/ThirdPerson/Lvl_ThirdPerson` | `deep_structured` | 通过 |
 | `PhysicsAsset` | `/Game/Characters/Mannequins/Rigs/PA_Mannequin` | `deep_structured` | 通过 |
 | `WidgetBlueprint` | `/Game/Input/Touch/UI_Thumbstick` | `deep_structured` | 通过 |
+| `NiagaraEmitter` | `/Niagara/DefaultAssets/Templates/Emitters/SimpleSpriteBurst` | `deep_structured` | 通过 |
+| `NiagaraParameterCollection` | `/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke` | `deep_structured` | 通过 |
 | `NiagaraSystem` | `/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad` | `deep_structured` | 通过 |
 | `AnimBlueprint` | `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` | `deep_structured` | 通过 |
 | LevelSequence | /Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke | deep_structured | 通过 |
@@ -405,7 +414,7 @@ $export
 观察：
 
 - `inspect_asset` 已能稳定返回 `export_profile`
-- 这 18 类资源已全部从摘要或通用导出升级为 `deep_structured`
+- 这 20 类资源已全部从摘要或通用导出升级为 `deep_structured`
 - `inspect_asset` 已为每类资源返回非空 `supported_patch_roots`
 - `export_asset_json` 返回的顶层字段已按类型拆分为稳定对象/数组
 
@@ -425,6 +434,8 @@ $export
 - `World`：`/defaults`、`/world_settings`、`/streaming_levels`
 - `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
 - `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
+- `NiagaraEmitter`：`/defaults`、`/fixed_bounds`、`/scripts`、`/dependencies`、`/renderers`、`/event_handlers`、`/simulation_stages`
+- `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
 - `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
@@ -445,6 +456,8 @@ $export
 - `World`：`metadata`、`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`metadata`、`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
+- `NiagaraEmitter`：`metadata`、`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
+- `NiagaraParameterCollection`：`metadata`、`defaults`、`parameters`、`default_instance`、`editor_state`
 - `NiagaraSystem`：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
 - `AnimBlueprint`：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`
 - `ControlRigBlueprint`：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
@@ -680,13 +693,15 @@ $export
 - 资源发现
 - 资源能力检查
 - Blueprint / AnimMontage 深度结构化导出
-- 18 类常见资源深度结构化导出
+- 20 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
 - `Material` 深度结构化导出
 - `MaterialFunction` 深度结构化导出
 - `MaterialParameterCollection` 深度结构化导出
 - `TextureRenderTarget2D` 深度结构化导出
+- `NiagaraEmitter` 深度结构化导出
+- `NiagaraParameterCollection` 深度结构化导出
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
 
@@ -736,3 +751,57 @@ PowerShell：
 - LevelSequence 已从无专用导出升级为 deep_structured
 - 即使在最小空序列上，也能稳定导出播放配置、绑定容器、轨道容器、文件夹容器、标记帧容器和编辑器状态
 - 后续继续补 NiagaraEmitter 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
+
+### 5.16 list_assets + inspect_asset + export_asset_json：NiagaraEmitter 深度结构化验证
+
+测试时间：
+- `2026-03-23 04:33:44 +08:00`
+
+测试资产：
+- `/Niagara/DefaultAssets/Templates/Emitters/SimpleSpriteBurst`
+- 补充抽样：`/Niagara/VectorFields/VectorFieldArrowEmitter`
+
+关键结果：
+- `inspect_asset.asset_type = NiagaraEmitter`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /fixed_bounds, /scripts, /dependencies, /renderers, /event_handlers, /simulation_stages]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
+- `SimpleSpriteBurst.defaults.renderer_count = 1`
+- `SimpleSpriteBurst.renderers[0].class = /Script/Niagara.NiagaraSpriteRendererProperties`
+- `SimpleSpriteBurst.scripts` 已稳定拆分为 `particle_spawn`、`particle_update`、`emitter_spawn`、`emitter_update`、`gpu_compute`
+- `VectorFieldArrowEmitter.metadata.versioning_enabled = true`
+- `VectorFieldArrowEmitter.versioning.available_versions.Count = 2`
+
+结论：
+- `NiagaraEmitter` 已从无专用导出升级为 deep_structured
+- AI 现在可以直接读取 Niagara 发射器的默认参数、版本信息、脚本引用、渲染器配置、事件处理器、Simulation Stage 和渲染器绑定
+- 对于启用了版本控制的发射器，JSON 已可稳定暴露 exposed version 与 available_versions
+
+### 5.17 list_assets + inspect_asset + export_asset_json：NiagaraParameterCollection 深度结构化验证
+
+测试时间：
+- `2026-03-23 04:33:44 +08:00`
+
+测试资产：
+- `/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke`
+
+测试方式：
+- 先通过命令行 Python 在 `/Game/UnrealAssistantSmoke` 下创建最小 NPC 烟测资产
+- 再以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+
+关键结果：
+- `list_assets` 可正确列出 `/Script/Niagara.NiagaraParameterCollection`
+- `inspect_asset.asset_type = NiagaraParameterCollection`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /parameters, /default_instance]`
+- `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`parameters`、`default_instance`、`editor_state`
+- `defaults.namespace = NPC_UnrealAssistantSmoke`
+- `defaults.full_namespace = NPC.NPC_UnrealAssistantSmoke.`
+- `defaults.parameter_count = 0`
+- `default_instance.is_default_instance = true`
+
+结论：
+- `NiagaraParameterCollection` 已从无专用导出升级为 deep_structured
+- 即使在最小空集合上，也能稳定导出命名空间、参数容器和默认实例结构
+- 后续补充带参数的 NPC 测试资产后，可继续沿用同一链路验证默认值与覆盖参数写出

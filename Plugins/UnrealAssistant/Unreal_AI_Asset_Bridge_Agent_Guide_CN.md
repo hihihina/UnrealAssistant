@@ -275,6 +275,8 @@
 - `World`
 - `PhysicsAsset`
 - `WidgetBlueprint`
+- `NiagaraEmitter`
+- `NiagaraParameterCollection`
 - `NiagaraSystem`：`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
 - `LevelSequence`：`defaults.playback`、`defaults.counts`、`bindings`、`tracks`、`folders`、`marked_frames`、`editor_state`
 
@@ -336,6 +338,8 @@
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
 - `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
+- `NiagaraEmitter`：`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
+- `NiagaraParameterCollection`：`defaults`、`parameters`、`default_instance`、`editor_state`
 - `NiagaraSystem`：`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
 - `LevelSequence`：`defaults.playback`、`defaults.counts`、`bindings`、`tracks`、`folders`、`marked_frames`、`editor_state`
 
@@ -389,6 +393,9 @@
 - AnimBlueprint：`/Script/Engine.AnimBlueprint`
 - ControlRigBlueprint：`/Script/ControlRigDeveloper.ControlRigBlueprint`
 - LevelSequence：`/Script/LevelSequence.LevelSequence`
+- NiagaraEmitter：`/Script/Niagara.NiagaraEmitter`
+- NiagaraParameterCollection：`/Script/Niagara.NiagaraParameterCollection`
+- NiagaraSystem：`/Script/Niagara.NiagaraSystem`
 - Texture2D：`/Script/Engine.Texture2D`
 - TextureRenderTarget2D：`/Script/Engine.TextureRenderTarget2D`
 - MaterialFunction：`/Script/Engine.MaterialFunction`
