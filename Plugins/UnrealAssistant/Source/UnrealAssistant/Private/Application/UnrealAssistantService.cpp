@@ -20,9 +20,6 @@
 
 namespace
 {
-	const FString BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
-	const FString AnimMontageAssetClass = TEXT("/Script/Engine.AnimMontage");
-
 	bool TryConvertJsonValueToString(const TSharedPtr<FJsonValue>& JsonValue, FString& OutValue)
 	{
 		if (!JsonValue.IsValid())
@@ -169,52 +166,6 @@ namespace
 		JsonObject->SetStringField(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
 		JsonObject->SetStringField(TEXT("package_path"), AssetData.PackagePath.ToString());
 		JsonObject->SetObjectField(TEXT("tags"), MakeTagSummary(AssetData));
-	}
-
-	void GetAssetCapabilities(
-		const FAssetData& AssetData,
-		bool& bOutIsSupported,
-		FString& OutAssetType,
-		TArray<FString>& OutSupportedExportModes,
-		TArray<FString>& OutSupportedPatchRoots)
-	{
-		const FString AssetClass = AssetData.AssetClassPath.ToString();
-		if (AssetClass == BlueprintAssetClass)
-		{
-			bOutIsSupported = true;
-			OutAssetType = TEXT("Blueprint");
-			OutSupportedExportModes = {
-				UnrealAssistant::Protocol::MetadataOnlyExportMode,
-				UnrealAssistant::Protocol::EditableViewExportMode,
-				UnrealAssistant::Protocol::BridgeFullExportMode
-			};
-			OutSupportedPatchRoots = {
-				TEXT("/defaults"),
-				TEXT("/variables"),
-				TEXT("/components")
-			};
-			return;
-		}
-
-		if (AssetClass == AnimMontageAssetClass)
-		{
-			bOutIsSupported = true;
-			OutAssetType = TEXT("AnimMontage");
-			OutSupportedExportModes = {
-				UnrealAssistant::Protocol::MetadataOnlyExportMode,
-				UnrealAssistant::Protocol::EditableViewExportMode,
-				UnrealAssistant::Protocol::BridgeFullExportMode
-			};
-			OutSupportedPatchRoots = {
-				TEXT("/defaults")
-			};
-			return;
-		}
-
-		bOutIsSupported = false;
-		OutAssetType.Reset();
-		OutSupportedExportModes.Reset();
-		OutSupportedPatchRoots.Reset();
 	}
 }
 
@@ -497,32 +448,36 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteInspectAsset(con
 		return Response;
 	}
 
-	bool bIsSupported = false;
-	FString AssetType;
-	TArray<FString> SupportedExportModes;
-	TArray<FString> SupportedPatchRoots;
-	GetAssetCapabilities(AssetData, bIsSupported, AssetType, SupportedExportModes, SupportedPatchRoots);
+	const FUnrealAssistantAssetSupport AssetSupport = FUnrealAssistantAssetExporter::DescribeSupport(AssetData);
 
 	Response.bSuccess = true;
 	Response.Summary = FString::Printf(TEXT("Inspected asset %s."), *AssetData.AssetName.ToString());
 	Response.Result->SetStringField(TEXT("command"), UnrealAssistant::Protocol::InspectAssetCommand);
 	AddAssetSummaryFields(Response.Result, AssetData);
-	Response.Result->SetBoolField(TEXT("is_supported"), bIsSupported);
-	if (!AssetType.IsEmpty())
+	Response.Result->SetBoolField(TEXT("is_supported"), AssetSupport.bCanExport);
+	if (!AssetSupport.AssetType.IsEmpty())
 	{
-		Response.Result->SetStringField(TEXT("asset_type"), AssetType);
+		Response.Result->SetStringField(TEXT("asset_type"), AssetSupport.AssetType);
+	}
+	if (!AssetSupport.ExportProfile.IsEmpty())
+	{
+		Response.Result->SetStringField(TEXT("export_profile"), AssetSupport.ExportProfile);
 	}
 
-	AddStringArrayField(Response.Result, TEXT("supported_export_modes"), SupportedExportModes);
-	AddStringArrayField(Response.Result, TEXT("supported_patch_roots"), SupportedPatchRoots);
+	AddStringArrayField(Response.Result, TEXT("supported_export_modes"), AssetSupport.SupportedExportModes);
+	AddStringArrayField(Response.Result, TEXT("supported_patch_roots"), AssetSupport.SupportedPatchRoots);
 
-	if (bIsSupported)
+	if (AssetSupport.bCanExport)
 	{
 		TSharedPtr<FJsonObject> CapabilitiesObject = MakeShared<FJsonObject>();
 		CapabilitiesObject->SetBoolField(TEXT("can_export"), true);
-		CapabilitiesObject->SetBoolField(TEXT("can_patch"), true);
-		AddStringArrayField(CapabilitiesObject, TEXT("supported_export_modes"), SupportedExportModes);
-		AddStringArrayField(CapabilitiesObject, TEXT("supported_patch_roots"), SupportedPatchRoots);
+		CapabilitiesObject->SetBoolField(TEXT("can_patch"), AssetSupport.bCanPatch);
+		if (!AssetSupport.ExportProfile.IsEmpty())
+		{
+			CapabilitiesObject->SetStringField(TEXT("export_profile"), AssetSupport.ExportProfile);
+		}
+		AddStringArrayField(CapabilitiesObject, TEXT("supported_export_modes"), AssetSupport.SupportedExportModes);
+		AddStringArrayField(CapabilitiesObject, TEXT("supported_patch_roots"), AssetSupport.SupportedPatchRoots);
 		Response.Result->SetObjectField(TEXT("capabilities"), CapabilitiesObject);
 	}
 

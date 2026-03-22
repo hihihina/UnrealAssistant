@@ -14,9 +14,21 @@ struct FUnrealAssistantAssetExportResult
 	FString Json;
 };
 
+struct FUnrealAssistantAssetSupport
+{
+	bool bCanExport = false;
+	bool bCanPatch = false;
+	FString AssetType;
+	FString ExportProfile;
+	TArray<FString> SupportedExportModes;
+	TArray<FString> SupportedPatchRoots;
+};
+
 class FUnrealAssistantAssetExporter
 {
 public:
+	static FUnrealAssistantAssetSupport DescribeSupport(const FAssetData& AssetData);
+
 	static bool Export(
 		const FAssetData& AssetData,
 		UObject* Asset,

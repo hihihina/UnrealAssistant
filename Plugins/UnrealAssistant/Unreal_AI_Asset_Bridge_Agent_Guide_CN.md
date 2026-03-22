@@ -8,13 +8,14 @@
 
 - 让智能体知道当前插件已经实现了哪些命令
 - 让智能体知道应该按什么顺序调用这些命令
-- 让智能体知道当前读能力的边界，避免提出插件还不支持的写操作
+- 让智能体知道不同资源会返回什么层级的导出结果
+- 让智能体知道当前仍然是“读能力优先”阶段，不要假设已经具备写能力
 
 本文档会随着插件功能更新持续维护。
 
 ## 2. 当前阶段定位
 
-当前插件处于“读能力闭环”阶段。
+当前插件处于“读能力闭环扩展版”阶段。
 
 已经可用：
 
@@ -27,7 +28,8 @@
 
 - 发现资源
 - 判断资源桥接能力
-- 导出结构化 JSON 供智能体理解
+- 导出稳定 JSON 供智能体理解
+- 区分深度结构化导出、摘要结构化导出、通用兜底导出
 
 当前尚未实现：
 
@@ -67,8 +69,7 @@
   "request_id": "optional-client-id",
   "command": "list_assets",
   "dry_run": false,
-  "payload": {
-  }
+  "payload": {}
 }
 ```
 
@@ -107,21 +108,38 @@
 
 ## 6. 推荐工作流
 
-### 6.1 资源发现工作流
+### 6.1 通用工作流
 
 推荐顺序：
 
 1. 调用 `ping`
 2. 调用 `list_assets` 找候选资源
-3. 调用 `inspect_asset` 判断资源是否支持桥接导出
+3. 调用 `inspect_asset` 判断导出能力
 4. 调用 `export_asset_json` 获取结构化内容
 
-### 6.2 不推荐行为
+### 6.2 智能体必须读取的能力字段
+
+对 `inspect_asset` 的结果，至少要读取：
+
+- `is_supported`
+- `asset_type`
+- `export_profile`
+- `supported_export_modes`
+- `supported_patch_roots`
+- `capabilities.can_patch`
+
+其中：
+
+- `is_supported=true` 表示当前资源可以被桥接层导出
+- `export_profile` 决定导出深度
+- `supported_patch_roots` 为空时，表示当前仅支持读取，不应构造写入计划
+
+### 6.3 不推荐行为
 
 当前阶段不要：
 
-- 直接假设某个资源一定能导出
-- 跳过 `inspect_asset` 就开始构造修改意图
+- 跳过 `inspect_asset` 就直接解释 `export_asset_json`
+- 把所有资源都当成 Blueprint 或 Montage 处理
 - 要求插件直接修改 `.uasset`
 - 假设插件已经支持任意 Blueprint Graph 编辑
 
@@ -133,11 +151,6 @@
 
 - 判断插件是否在线
 - 获取服务模式、端口、可用命令列表
-
-典型用途：
-
-- 会话开始前探活
-- 出现错误后重新确认服务状态
 
 ### 7.2 `list_assets`
 
@@ -167,14 +180,14 @@
 
 - 如果已知资源类型，尽量传 `class_paths`
 - `limit` 建议控制在需要的最小范围
-- `tags` 目前会返回完整资源注册表 tags，部分 Blueprint 资源会比较大
+- 先用 `list_assets` 拿真实 `asset_path`，不要手写猜测路径
 
 ### 7.3 `inspect_asset`
 
 作用：
 
 - 获取单个资源的元数据摘要
-- 判断资源是否在当前桥接能力范围内
+- 判断资源在桥接层中的导出档位
 
 必填输入：
 
@@ -185,20 +198,29 @@
 - `asset_class`
 - `is_supported`
 - `asset_type`
+- `export_profile`
 - `supported_export_modes`
 - `supported_patch_roots`
 - `capabilities`
 
+`export_profile` 当前可能值：
+
+- `deep_structured`
+- `summary_structured`
+- `generic`
+
 使用建议：
 
-- 在调用 `export_asset_json` 之前先调用它
-- 如果 `is_supported=false`，智能体应停止构造深度导出或修改计划
+- 总是在调用 `export_asset_json` 之前先调用它
+- 如果 `export_profile=deep_structured`，可以对导出结构做更深入的语义理解
+- 如果 `export_profile=summary_structured`，应把结果视为“可读摘要”，而不是可写快照
+- 如果 `export_profile=generic`，应优先消费元数据和 Asset Registry tags，不要假设存在类型专用字段
 
 ### 7.4 `export_asset_json`
 
 作用：
 
-- 将支持的资源导出为结构化 JSON
+- 将支持的资源导出为稳定 JSON
 
 必填输入：
 
@@ -224,72 +246,132 @@
 
 - `export_json` 是字符串形式的 JSON，需要再做一次 JSON 解析
 - 智能体不应把它当普通文本处理，应该先反序列化
+- `editable_view` 与 `bridge_full` 在只读资源类型上通常返回相同结构，不代表当前资源可编辑
 
-## 8. 当前已支持的结构化读取类型
+## 8. 当前支持的导出档位
 
-截至本文档当前版本，深度结构化读取支持以下类型：
+### 8.1 深度结构化导出 `deep_structured`
+
+适用类型：
 
 - `Blueprint`
 - `AnimMontage`
 
-### 8.1 Blueprint
+特点：
 
-当前可以读取：
+- 字段是为桥接层手工设计的稳定结构
+- 输出更接近“可供未来写回”的桥接快照
+- 当前只有这两类资源会返回非空 `supported_patch_roots`
+
+#### Blueprint 当前可读取
 
 - 基础元数据
 - 默认值 `defaults`
-- Blueprint 新定义变量的默认值 `variables`
+- Blueprint 新定义变量默认值 `variables`
 - 组件信息 `components`
-- 常见组件属性中的一部分白名单字段
+- 常见组件属性白名单字段
 - 编辑器状态 `editor_state`
 
-当前不应假设支持：
-
-- Event Graph 节点级双向编辑
-- 函数图结构编辑
-- 宏图编辑
-- Timeline 编辑
-
-### 8.2 AnimMontage
-
-当前可以读取：
+#### AnimMontage 当前可读取
 
 - 基础元数据
 - 默认值 `defaults`
 - `sections`
 - `notifies`
 
-当前不应假设支持：
+### 8.2 摘要结构化导出 `summary_structured`
 
-- Notify 新增删除
-- Section Patch
-- 复杂轨道级修改
+适用类型：
+
+- `Texture2D`
+- `Material`
+- `MaterialInstance`
+- `StaticMesh`
+- `SkeletalMesh`
+- `Skeleton`
+- `AnimSequence`
+- `BlendSpace`
+- `World`
+- `PhysicsAsset`
+
+特点：
+
+- 返回该类型常用的稳定摘要字段
+- 适合智能体理解资源用途、引用关系、关键配置
+- 当前仍应视为只读导出，不应推导为可写接口
+
+各类型当前大致内容：
+
+- `Texture2D`：尺寸、mip、像素格式、sRGB、纹理寻址、LOD 信息
+- `Material`：BlendMode、Domain、双面、材质属性模式、引用纹理
+- `MaterialInstance`：父材质、基础渲染属性、参数覆盖、引用纹理
+- `StaticMesh`：LOD 数、材质槽、光照贴图分辨率、Nanite 状态
+- `SkeletalMesh`：Skeleton、LOD、材质槽、Socket
+- `Skeleton`：骨骼列表、Socket、动画 Notify 名称
+- `AnimSequence`：时长、帧数、速率、Notify
+- `BlendSpace`：坐标轴定义、样本动画及采样值
+- `World`：World 类型、持久化关卡 Actor 数、流式关卡
+- `PhysicsAsset`：Body 列表、Constraint 列表
+
+### 8.3 通用兜底导出 `generic`
+
+适用类型：
+
+- 其他尚未做类型专用摘要的资源
+
+常见示例：
+
+- `WidgetBlueprint`
+- `AnimBlueprint`
+- `ControlRigBlueprint`
+- `NiagaraSystem`
+- `InputAction`
+- `InputMappingContext`
+- `StateTree`
+- `EnvQuery`
+
+特点：
+
+- 一定会返回基础元数据
+- 会返回 `asset_registry_tags`
+- 在资源能加载时，会返回 `object_summary`
+- 智能体不应假设存在 Blueprint、Montage、Mesh 等专用字段
 
 ## 9. 智能体调用策略建议
 
-### 9.1 当目标是“理解资源”
+### 9.1 目标是“理解资源”
 
 建议流程：
 
 1. `list_assets`
 2. `inspect_asset`
-3. `export_asset_json`
+3. 读取 `export_profile`
+4. 再调用 `export_asset_json`
 
-### 9.2 当目标是“准备未来修改”
+### 9.2 目标是“挑选合适资源”
+
+建议先用 `class_paths` 缩小范围，例如：
+
+- Blueprint：`/Script/Engine.Blueprint`
+- AnimMontage：`/Script/Engine.AnimMontage`
+- Texture2D：`/Script/Engine.Texture2D`
+- StaticMesh：`/Script/Engine.StaticMesh`
+- SkeletalMesh：`/Script/Engine.SkeletalMesh`
+- World：`/Script/Engine.World`
+
+### 9.3 目标是“为未来写入做准备”
 
 建议流程：
 
 1. `inspect_asset`
-2. 读取 `supported_patch_roots`
-3. 再读取 `export_asset_json`
-4. 只围绕导出 JSON 中已有稳定字段形成修改计划
+2. 检查 `capabilities.can_patch`
+3. 检查 `supported_patch_roots`
+4. 仅当两者明确可用时，才围绕导出 JSON 形成修改计划
 
-### 9.3 当目标资源未知
+当前注意：
 
-建议先按类型筛选：
-
-- Blueprint：`/Script/Engine.Blueprint`
-- AnimMontage：`/Script/Engine.AnimMontage`
+- 绝大多数资源当前 `can_patch=false`
+- 即使 `export_mode` 可用，也不代表该类型支持写回
 
 ## 10. 错误处理建议
 
@@ -299,37 +381,40 @@
 - 再看 `errors[*].hint`
 - 不要只依赖 `summary`
 
-常见处理方式：
+常见错误：
 
 - `INVALID_REQUEST`
-  说明请求字段格式不对，应修正 JSON 结构
+  说明请求 JSON 结构或字段类型不正确
 - `ASSET_NOT_FOUND`
-  说明路径不正确，应重新从 `list_assets` 获取合法 `asset_path`
+  说明路径错误，应重新通过 `list_assets` 获取
 - `ASSET_LOAD_FAILED`
-  说明资源能在注册表中找到，但当前无法正常加载
+  说明资源在注册表中存在，但当前无法正常加载
 - `UNSUPPORTED_ASSET`
-  说明该资源类型当前还不在导出支持范围内
+  当前版本理论上很少出现，因为未知类型会走 `generic` 兜底；若出现，优先检查资源是否解析正确
 
 ## 11. 当前最佳实践
 
 - 先用 `list_assets` 获取真实路径，不要手写猜测路径
 - 总是把 `export_json` 当成 JSON 字符串再次解析
+- 总是先看 `inspect_asset.export_profile`，再决定后续理解策略
+- 对 `generic` 导出，只消费稳定元数据和 tags，不要脑补不存在的专用结构
+- 对 `summary_structured` 导出，优先用于理解资源用途、依赖和配置
 - 当前阶段默认只做读取，不做写入假设
-- 对大型 Blueprint，优先做局部理解，不要一次性把超长标签字段全部送进推理上下文
 
-## 12. 后续维护规则
+## 12. 文档维护规则
 
 当插件新增以下任一能力时，本文档必须同步更新：
 
 - 新命令
-- 新的支持资源类型
-- 新的 `export_mode`
-- 新的结构化字段
-- 新的写能力边界
+- 新的 `export_profile`
+- 新的结构化资源类型
+- 某个资源类型的导出字段明显扩展
+- 任意正式写能力
 
-更新时应至少同步修改：
+更新时至少检查以下内容是否同步：
 
 - 第 2 节“当前阶段定位”
 - 第 7 节“命令说明”
-- 第 8 节“当前已支持的结构化读取类型”
-- 第 12 节“后续维护规则”
+- 第 8 节“当前支持的导出档位”
+- 第 9 节“智能体调用策略建议”
+- 第 12 节“文档维护规则”
