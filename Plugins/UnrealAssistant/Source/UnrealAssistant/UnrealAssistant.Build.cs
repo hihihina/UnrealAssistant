@@ -19,6 +19,7 @@ public class UnrealAssistant : ModuleRules
 				"Projects",
 				"Slate",
 				"SlateCore",
+				"SubobjectDataInterface",
 				"ToolMenus"
 			});
 	}

@@ -5,6 +5,7 @@
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonValue.h"
+#include "Export/UnrealAssistantAssetExporter.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/App.h"
 #include "Misc/DateTime.h"
@@ -183,9 +184,9 @@ namespace
 			bOutIsSupported = true;
 			OutAssetType = TEXT("Blueprint");
 			OutSupportedExportModes = {
-				TEXT("metadata_only"),
-				TEXT("editable_view"),
-				TEXT("bridge_full")
+				UnrealAssistant::Protocol::MetadataOnlyExportMode,
+				UnrealAssistant::Protocol::EditableViewExportMode,
+				UnrealAssistant::Protocol::BridgeFullExportMode
 			};
 			OutSupportedPatchRoots = {
 				TEXT("/defaults"),
@@ -200,9 +201,9 @@ namespace
 			bOutIsSupported = true;
 			OutAssetType = TEXT("AnimMontage");
 			OutSupportedExportModes = {
-				TEXT("metadata_only"),
-				TEXT("editable_view"),
-				TEXT("bridge_full")
+				UnrealAssistant::Protocol::MetadataOnlyExportMode,
+				UnrealAssistant::Protocol::EditableViewExportMode,
+				UnrealAssistant::Protocol::BridgeFullExportMode
 			};
 			OutSupportedPatchRoots = {
 				TEXT("/defaults")
@@ -277,6 +278,13 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRequest(const FU
 		return Response;
 	}
 
+	if (EffectiveRequest.Command.Equals(UnrealAssistant::Protocol::ExportAssetJsonCommand, ESearchCase::IgnoreCase))
+	{
+		Response = ExecuteExportAssetJson(EffectiveRequest);
+		RecordRequest(EffectiveRequest.Command, Response);
+		return Response;
+	}
+
 	Response.Summary = FString::Printf(TEXT("Unsupported command: %s"), *EffectiveRequest.Command);
 	Response.Errors.Add({
 		TEXT("INVALID_REQUEST"),
@@ -342,6 +350,7 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecutePing(const FUnre
 	AvailableCommands.Add(MakeShared<FJsonValueString>(UnrealAssistant::Protocol::PingCommand));
 	AvailableCommands.Add(MakeShared<FJsonValueString>(UnrealAssistant::Protocol::ListAssetsCommand));
 	AvailableCommands.Add(MakeShared<FJsonValueString>(UnrealAssistant::Protocol::InspectAssetCommand));
+	AvailableCommands.Add(MakeShared<FJsonValueString>(UnrealAssistant::Protocol::ExportAssetJsonCommand));
 	Response.Result->SetArrayField(TEXT("available_commands"), AvailableCommands);
 
 	return Response;
@@ -516,6 +525,74 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteInspectAsset(con
 		AddStringArrayField(CapabilitiesObject, TEXT("supported_patch_roots"), SupportedPatchRoots);
 		Response.Result->SetObjectField(TEXT("capabilities"), CapabilitiesObject);
 	}
+
+	return Response;
+}
+
+FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteExportAssetJson(const FUnrealAssistantCommandRequest& Request) const
+{
+	FUnrealAssistantCommandResponse Response;
+	Response.RequestId = Request.RequestId;
+
+	FString AssetPath;
+	FUnrealAssistantCommandError ValidationError;
+	if (!TryReadRequiredStringField(Request.Payload, TEXT("asset_path"), AssetPath, ValidationError))
+	{
+		Response.Summary = TEXT("export_asset_json payload validation failed.");
+		Response.Errors.Add(ValidationError);
+		return Response;
+	}
+
+	FString ExportMode = UnrealAssistant::Protocol::BridgeFullExportMode;
+	if (Request.Payload.IsValid())
+	{
+		Request.Payload->TryGetStringField(TEXT("export_mode"), ExportMode);
+	}
+	ExportMode = ExportMode.TrimStartAndEnd().ToLower();
+	if (ExportMode.IsEmpty())
+	{
+		ExportMode = UnrealAssistant::Protocol::BridgeFullExportMode;
+	}
+
+	FAssetData AssetData;
+	FUnrealAssistantCommandError ResolveError;
+	if (!TryResolveAssetData(AssetPath, AssetData, ResolveError))
+	{
+		Response.Summary = TEXT("export_asset_json failed to resolve the requested asset.");
+		Response.Errors.Add(ResolveError);
+		return Response;
+	}
+
+	UObject* Asset = AssetData.GetAsset();
+	if (Asset == nullptr)
+	{
+		Response.Summary = TEXT("export_asset_json could not load the requested asset.");
+		Response.Errors.Add({
+			TEXT("ASSET_LOAD_FAILED"),
+			FString::Printf(TEXT("Asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+			AssetData.PackageName.ToString(),
+			TEXT("asset_path"),
+			TEXT("Open the asset in the editor once or make sure it compiles cleanly, then retry.")
+		});
+		return Response;
+	}
+
+	FUnrealAssistantAssetExportResult ExportResult;
+	FUnrealAssistantCommandError ExportError;
+	if (!FUnrealAssistantAssetExporter::Export(AssetData, Asset, ExportMode, ExportResult, ExportError))
+	{
+		Response.Summary = TEXT("export_asset_json failed.");
+		Response.Errors.Add(ExportError);
+		return Response;
+	}
+
+	Response.bSuccess = true;
+	Response.Summary = FString::Printf(TEXT("Exported %s as %s."), *AssetData.AssetName.ToString(), *ExportResult.ExportMode);
+	Response.Result->SetStringField(TEXT("command"), UnrealAssistant::Protocol::ExportAssetJsonCommand);
+	AddAssetSummaryFields(Response.Result, AssetData);
+	Response.Result->SetStringField(TEXT("asset_type"), ExportResult.AssetType);
+	Response.Result->SetStringField(TEXT("export_mode"), ExportResult.ExportMode);
+	Response.Result->SetStringField(TEXT("export_json"), ExportResult.Json);
 
 	return Response;
 }
