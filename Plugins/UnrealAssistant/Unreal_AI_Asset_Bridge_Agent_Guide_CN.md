@@ -334,6 +334,21 @@
 - RigVM 图表、节点、连线与局部变量摘要 `graphs`
 - 编辑器状态 `editor_state`
 
+#### WidgetBlueprint 当前可读取
+
+- 基础元数据
+- 默认值 `defaults`
+- Widget Blueprint 变量默认值 `variables`
+- `widget_tree` 下的控件层级、父子关系与命名
+- 每个控件的 `slot`，包括 slot 类、父子指向、索引与稳定化布局字段 `layout`
+- 常见容器 slot 的布局语义，如 `CanvasPanelSlot`、`OverlaySlot`、`BorderSlot`、`SizeBoxSlot`、`GridSlot`
+- 控件自身与 slot 自身的可编辑反射属性 `properties`
+- `bindings`
+- `animations`
+- `graphs` 下的 `ubergraph_pages`、`function_graphs`、`delegate_signature_graphs`、`macro_graphs`
+- 图表内节点、pin、links 与递归子图
+- 编辑器状态 `editor_state`
+
 #### 其他深度结构化类型当前可读取
 
 - `Texture2D`：`defaults`、`compression`、`sampling`
@@ -358,7 +373,7 @@
 - `PrimaryDataAsset`：`defaults`、`primary_asset`、`properties`、`editor_state`
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
-- `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`
+- `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`（控件树、slot 布局、控件与 slot 属性）、`bindings`、`animations`、`graphs`、`editor_state`
 - `NiagaraEmitter`：`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
 - `NiagaraParameterCollection`：`defaults`、`parameters`、`default_instance`、`editor_state`
 - `NiagaraSystem`：`defaults`、`fixed_bounds`、`emitters`、`user_parameters`

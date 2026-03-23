@@ -31,10 +31,23 @@
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/ActorComponent.h"
+#include "Components/BorderSlot.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/GridSlot.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/NamedSlotInterface.h"
+#include "Components/OverlaySlot.h"
+#include "Components/PanelSlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/ScaleBoxSlot.h"
+#include "Components/ScrollBoxSlot.h"
+#include "Components/SizeBoxSlot.h"
+#include "Components/SlateWrapperTypes.h"
+#include "Components/UniformGridSlot.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Components/Widget.h"
+#include "Components/WrapBoxSlot.h"
 #include "ControlRigBlueprint.h"
 #include "Curves/CurveFloat.h"
 #include "Curves/CurveLinearColor.h"
@@ -2476,6 +2489,223 @@ namespace
 		WriteReflectedStructPropertiesObject(Object->GetClass(), Object, Writer, Depth);
 	}
 
+	FString GetHorizontalAlignmentName(EHorizontalAlignment Alignment)
+	{
+		switch (Alignment)
+		{
+		case HAlign_Fill:
+			return TEXT("Fill");
+		case HAlign_Left:
+			return TEXT("Left");
+		case HAlign_Center:
+			return TEXT("Center");
+		case HAlign_Right:
+			return TEXT("Right");
+		default:
+			return LexToString(static_cast<int32>(Alignment));
+		}
+	}
+
+	FString GetVerticalAlignmentName(EVerticalAlignment Alignment)
+	{
+		switch (Alignment)
+		{
+		case VAlign_Fill:
+			return TEXT("Fill");
+		case VAlign_Top:
+			return TEXT("Top");
+		case VAlign_Center:
+			return TEXT("Center");
+		case VAlign_Bottom:
+			return TEXT("Bottom");
+		default:
+			return LexToString(static_cast<int32>(Alignment));
+		}
+	}
+
+	FString GetSlateSizeRuleName(ESlateSizeRule::Type SizeRule)
+	{
+		switch (SizeRule)
+		{
+		case ESlateSizeRule::Automatic:
+			return TEXT("Automatic");
+		case ESlateSizeRule::Fill:
+			return TEXT("Fill");
+		default:
+			return LexToString(static_cast<int32>(SizeRule));
+		}
+	}
+
+	void WriteMarginObject(const FMargin& Margin, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("left"), Margin.Left);
+		Writer->WriteValue(TEXT("top"), Margin.Top);
+		Writer->WriteValue(TEXT("right"), Margin.Right);
+		Writer->WriteValue(TEXT("bottom"), Margin.Bottom);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteAnchorsObject(const FAnchors& Anchors, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteIdentifierPrefix(TEXT("minimum"));
+		WriteVector2DObject(Anchors.Minimum, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("maximum"));
+		WriteVector2DObject(Anchors.Maximum, Writer);
+		Writer->WriteValue(TEXT("is_stretched_horizontally"), Anchors.Minimum.X != Anchors.Maximum.X);
+		Writer->WriteValue(TEXT("is_stretched_vertically"), Anchors.Minimum.Y != Anchors.Maximum.Y);
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteSlateChildSizeObject(const FSlateChildSize& Size, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("value"), Size.Value);
+		Writer->WriteValue(TEXT("size_rule"), GetSlateSizeRuleName(Size.SizeRule.GetValue()));
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteWidgetSlotLayoutObject(const UPanelSlot* Slot, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		Writer->WriteObjectStart();
+		if (Slot == nullptr)
+		{
+			Writer->WriteValue(TEXT("kind"), TEXT("None"));
+			Writer->WriteObjectEnd();
+			return;
+		}
+
+		Writer->WriteValue(TEXT("kind"), GetClassShortNameFromPathString(Slot->GetClass()->GetPathName()));
+
+		if (const UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("position"));
+			WriteVector2DObject(CanvasSlot->GetPosition(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("size"));
+			WriteVector2DObject(CanvasSlot->GetSize(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("offsets"));
+			WriteMarginObject(CanvasSlot->GetOffsets(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("anchors"));
+			WriteAnchorsObject(CanvasSlot->GetAnchors(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("alignment"));
+			WriteVector2DObject(CanvasSlot->GetAlignment(), Writer);
+			Writer->WriteValue(TEXT("auto_size"), CanvasSlot->GetAutoSize());
+			Writer->WriteValue(TEXT("z_order"), CanvasSlot->GetZOrder());
+		}
+		else if (const UHorizontalBoxSlot* HorizontalBoxSlot = Cast<UHorizontalBoxSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(HorizontalBoxSlot->GetPadding(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("size"));
+			WriteSlateChildSizeObject(HorizontalBoxSlot->GetSize(), Writer);
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(HorizontalBoxSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(HorizontalBoxSlot->GetVerticalAlignment()));
+		}
+		else if (const UVerticalBoxSlot* VerticalBoxSlot = Cast<UVerticalBoxSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(VerticalBoxSlot->GetPadding(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("size"));
+			WriteSlateChildSizeObject(VerticalBoxSlot->GetSize(), Writer);
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(VerticalBoxSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(VerticalBoxSlot->GetVerticalAlignment()));
+		}
+		else if (const UOverlaySlot* OverlaySlot = Cast<UOverlaySlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(OverlaySlot->GetPadding(), Writer);
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(OverlaySlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(OverlaySlot->GetVerticalAlignment()));
+		}
+		else if (const UBorderSlot* BorderSlot = Cast<UBorderSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(BorderSlot->GetPadding(), Writer);
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(BorderSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(BorderSlot->GetVerticalAlignment()));
+		}
+		else if (const USizeBoxSlot* SizeBoxSlot = Cast<USizeBoxSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(SizeBoxSlot->GetPadding(), Writer);
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(SizeBoxSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(SizeBoxSlot->GetVerticalAlignment()));
+		}
+		else if (const UScaleBoxSlot* ScaleBoxSlot = Cast<UScaleBoxSlot>(Slot))
+		{
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(ScaleBoxSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(ScaleBoxSlot->GetVerticalAlignment()));
+		}
+		else if (const UScrollBoxSlot* ScrollBoxSlot = Cast<UScrollBoxSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(ScrollBoxSlot->GetPadding(), Writer);
+			Writer->WriteIdentifierPrefix(TEXT("size"));
+			WriteSlateChildSizeObject(ScrollBoxSlot->GetSize(), Writer);
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(ScrollBoxSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(ScrollBoxSlot->GetVerticalAlignment()));
+		}
+		else if (const UWrapBoxSlot* WrapBoxSlot = Cast<UWrapBoxSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(WrapBoxSlot->GetPadding(), Writer);
+			Writer->WriteValue(TEXT("fill_span_when_less_than"), WrapBoxSlot->GetFillSpanWhenLessThan());
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(WrapBoxSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(WrapBoxSlot->GetVerticalAlignment()));
+			Writer->WriteValue(TEXT("fill_empty_space"), WrapBoxSlot->DoesFillEmptySpace());
+			Writer->WriteValue(TEXT("force_new_line"), WrapBoxSlot->DoesForceNewLine());
+		}
+		else if (const UGridSlot* GridSlot = Cast<UGridSlot>(Slot))
+		{
+			Writer->WriteIdentifierPrefix(TEXT("padding"));
+			WriteMarginObject(GridSlot->GetPadding(), Writer);
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(GridSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(GridSlot->GetVerticalAlignment()));
+			Writer->WriteValue(TEXT("row"), GridSlot->GetRow());
+			Writer->WriteValue(TEXT("row_span"), GridSlot->GetRowSpan());
+			Writer->WriteValue(TEXT("column"), GridSlot->GetColumn());
+			Writer->WriteValue(TEXT("column_span"), GridSlot->GetColumnSpan());
+			Writer->WriteValue(TEXT("layer"), GridSlot->GetLayer());
+			Writer->WriteIdentifierPrefix(TEXT("nudge"));
+			WriteVector2DObject(GridSlot->GetNudge(), Writer);
+		}
+		else if (const UUniformGridSlot* UniformGridSlot = Cast<UUniformGridSlot>(Slot))
+		{
+			Writer->WriteValue(TEXT("horizontal_alignment"), GetHorizontalAlignmentName(UniformGridSlot->GetHorizontalAlignment()));
+			Writer->WriteValue(TEXT("vertical_alignment"), GetVerticalAlignmentName(UniformGridSlot->GetVerticalAlignment()));
+			Writer->WriteValue(TEXT("row"), UniformGridSlot->GetRow());
+			Writer->WriteValue(TEXT("column"), UniformGridSlot->GetColumn());
+		}
+
+		Writer->WriteObjectEnd();
+	}
+
+	void WriteWidgetSlotObject(const UPanelSlot* Slot, const TSharedRef<TJsonWriter<>>& Writer)
+	{
+		if (Slot == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		Writer->WriteValue(TEXT("class"), Slot->GetClass()->GetPathName());
+		Writer->WriteValue(TEXT("object_path"), Slot->GetPathName());
+		Writer->WriteValue(TEXT("parent_widget_name"), Slot->Parent != nullptr ? Slot->Parent->GetName() : FString());
+		Writer->WriteValue(TEXT("parent_widget_path"), Slot->Parent != nullptr ? Slot->Parent->GetPathName() : FString());
+		Writer->WriteValue(TEXT("content_widget_name"), Slot->Content != nullptr ? Slot->Content->GetName() : FString());
+		Writer->WriteValue(TEXT("content_widget_path"), Slot->Content != nullptr ? Slot->Content->GetPathName() : FString());
+		Writer->WriteValue(
+			TEXT("index_in_parent"),
+			Slot->Parent != nullptr && Slot->Content != nullptr ? Slot->Parent->GetChildIndex(Slot->Content) : INDEX_NONE);
+		Writer->WriteIdentifierPrefix(TEXT("layout"));
+		WriteWidgetSlotLayoutObject(Slot, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("properties"));
+		WriteReflectedEditableUObjectPropertiesObject(Slot, Writer, 3);
+		Writer->WriteObjectEnd();
+	}
+
 	void WriteWidgetNode(const UWidget* Widget, TSet<const UWidget*>& VisitedWidgets, const TSharedRef<TJsonWriter<>>& Writer)
 	{
 		if (Widget == nullptr)
@@ -2504,6 +2734,10 @@ namespace
 		Writer->WriteValue(TEXT("visibility"), GetEnumValueName(Widget->GetVisibility()));
 		Writer->WriteValue(TEXT("render_opacity"), Widget->GetRenderOpacity());
 		Writer->WriteValue(TEXT("is_variable"), Widget->bIsVariable);
+		Writer->WriteIdentifierPrefix(TEXT("slot"));
+		WriteWidgetSlotObject(Widget->Slot, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("properties"));
+		WriteReflectedEditableUObjectPropertiesObject(Widget, Writer, 3);
 
 		Writer->WriteArrayStart(TEXT("children"));
 		if (const UPanelWidget* PanelWidget = Cast<UPanelWidget>(Widget))

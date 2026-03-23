@@ -51,6 +51,7 @@
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 - `AnimBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
+- `WidgetBlueprint` 已补齐 UMG 控件树、slot 布局、控件/slot 属性与图表逻辑的后台模式真实联调
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -93,6 +94,7 @@
 | TC-024 | list_assets + inspect_asset + export_asset_json | 验证 InputMappingContext 深度结构化导出 | 通过 |
 | TC-025 | list_assets + inspect_asset + export_asset_json | 验证 DataAsset 深度结构化导出 | 通过 |
 | TC-026 | list_assets + inspect_asset + export_asset_json | 验证 PrimaryDataAsset 深度结构化导出 | 通过 |
+| TC-027 | list_assets + inspect_asset + export_asset_json | 验证 WidgetBlueprint UMG 可读闭环补全 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -476,7 +478,7 @@ $export
 - `BlendSpace`：`/defaults`、`/axis_settings`、`/samples`
 - `World`：`/defaults`、`/world_settings`、`/streaming_levels`
 - `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
-- `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`、`/graphs`
+- `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
 - `NiagaraEmitter`：`/defaults`、`/fixed_bounds`、`/scripts`、`/dependencies`、`/renderers`、`/event_handlers`、`/simulation_stages`
 - `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
@@ -1171,3 +1173,53 @@ PowerShell：
 - `PrimaryDataAsset` 已从 `generic` 兜底升级为 `deep_structured`
 - 桥接层现在可以直接导出主资产 ID、主资产类型/名称、类层级和可编辑属性集合
 - 对 Asset Manager 体系下的主资产配置，AI 已能基于 JSON 判断资源身份和配置骨架，并规划后续修改方案
+
+### 5.27 `list_assets + inspect_asset + export_asset_json`：WidgetBlueprint UMG 可读闭环补全验证
+
+测试时间：
+
+- `2026-03-23 17:54 +08:00`
+
+测试资产：
+
+- `/Game/Input/Touch/UI_Thumbstick`
+
+测试方式：
+
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 通过 HTTP 顺序执行 `list_assets -> inspect_asset -> export_asset_json`
+
+关键结论：
+
+- `list_assets` 可按 `/Script/UMGEditor.WidgetBlueprint` 正确列出目标资源
+- `inspect_asset.asset_type = WidgetBlueprint`
+- `inspect_asset.export_profile = deep_structured`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree, /bindings, /animations]`
+- `export_asset_json` 返回的顶层字段包含 `metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`
+- `widget_tree.root` 已稳定返回，并且根控件上同时包含 `slot` 字段与 `properties` 字段
+- 子控件现在会导出 `slot.class`、`slot.object_path`、`slot.parent_widget_name`、`slot.content_widget_name`、`slot.index_in_parent`
+- `slot.layout` 已对常见 `PanelSlot` 输出稳定化布局字段；本次样例中 `OverlaySlot` 可直接读到 `padding`、`horizontal_alignment`、`vertical_alignment`
+- 控件自身与 slot 自身的可编辑反射属性都已导出，AI 不再只能看控件名字和层级
+- `graphs` 块仍然保留，说明 UMG 的界面结构和蓝图逻辑现在可以一起阅读
+
+实际抽样结果：
+
+- `list_assets.count = 1`
+- `list_assets.items[0].asset_path = /Game/Input/Touch/UI_Thumbstick`
+- `root_widget_name = Overlay_16`
+- `total_widget_count = 4`
+- 控件树结构为 `Overlay_16 -> Container -> Background -> Stick`
+- `root.slot` 字段存在，但值为 `null`，符合根控件没有父 slot 的语义
+- `root.properties` 已存在，包含 `Visibility`、`RenderOpacity`、`Navigation` 等控件级属性
+- `Container.class = /Script/UMG.SizeBox`
+- `Container.slot.layout.kind = OverlaySlot`
+- `Container.slot.layout` 字段为 `kind`、`padding`、`horizontal_alignment`、`vertical_alignment`
+- `Container.properties` 已包含 `WidthOverride`、`HeightOverride`、`MinDesiredWidth`、`MaxDesiredWidth` 等 SizeBox 关键属性
+- `Container.slot.properties` 已包含 `Padding`、`HorizontalAlignment`、`VerticalAlignment`
+- `graphs.ubergraph_pages` 数量为 `1`
+- `graphs.function_graphs` 数量为 `1`
+
+结论：
+
+- `WidgetBlueprint` 现在已经不只是“能列出控件树”，而是能让 AI 同时读取控件层级、容器布局语义、控件属性、slot 属性和蓝图图表逻辑，UMG 已进入真正可读的闭环
+- 对当前已适配的常见 `PanelSlot`，AI 可以直接基于 JSON 判断控件排版方式；遇到较少见的 slot 类型时，仍然至少可以读取其通用反射属性
