@@ -1992,6 +1992,51 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeInputMappingContextThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("description"),
+						TEXT("registration settings"),
+						TEXT("filter configuration"),
+						TEXT("existing mapping scalar properties")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/input_mode_filter/<field>"),
+						TEXT("/mappings/<mapping>/properties/<field>")
+					},
+					{},
+					TEXT("InputMappingContext layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("mapping add/remove/update"),
+						TEXT("key mapping relations"),
+						TEXT("mapping ordering structure")
+					},
+					{
+						TEXT("/mappings")
+					},
+					{},
+					TEXT("InputMappingContext structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("runtime resolved mapping cache"),
+						TEXT("platform input derived data")
+					})
+			},
+			TEXT("InputMappingContext is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2366,11 +2411,16 @@ namespace
 
 		if (AssetClass == InputMappingContextAssetClass)
 		{
-			return MakeSupport(TEXT("InputMappingContext"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/input_mode_filter"),
-				TEXT("/mappings")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("InputMappingContext"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/input_mode_filter"),
+					TEXT("/mappings")
+				},
+				{},
+				MakeInputMappingContextThreeLayerModel());
 		}
 
 		if (AssetClass == PrimaryDataAssetAssetClass)
