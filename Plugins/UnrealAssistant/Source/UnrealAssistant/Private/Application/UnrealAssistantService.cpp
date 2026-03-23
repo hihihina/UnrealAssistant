@@ -5,7 +5,6 @@
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Audit/UnrealAssistantAuditStore.h"
-#include "Blueprint/UnrealAssistantBlueprintWriter.h"
 #include "Dom/JsonValue.h"
 #include "Export/UnrealAssistantAssetExporter.h"
 #include "Interfaces/IPluginManager.h"
@@ -14,6 +13,8 @@
 #include "Misc/EngineVersion.h"
 #include "Misc/Guid.h"
 #include "Misc/PackageName.h"
+#include "Patching/UnrealAssistantAssetPatchDispatcher.h"
+#include "Patching/UnrealAssistantAssetPatchTypes.h"
 #include "Settings/UnrealAssistantSettings.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/TopLevelAssetPath.h"
@@ -204,6 +205,52 @@ namespace
 		return JsonWarnings;
 	}
 
+	TSharedPtr<FJsonValue> CloneJsonValue(const TSharedPtr<FJsonValue>& Value)
+	{
+		if (!Value.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		switch (Value->Type)
+		{
+		case EJson::Null:
+		case EJson::None:
+			return MakeShared<FJsonValueNull>();
+		case EJson::String:
+			return MakeShared<FJsonValueString>(Value->AsString());
+		case EJson::Number:
+			return MakeShared<FJsonValueNumber>(Value->AsNumber());
+		case EJson::Boolean:
+			return MakeShared<FJsonValueBoolean>(Value->AsBool());
+		case EJson::Array:
+		{
+			TArray<TSharedPtr<FJsonValue>> ClonedArray;
+			ClonedArray.Reserve(Value->AsArray().Num());
+			for (const TSharedPtr<FJsonValue>& Entry : Value->AsArray())
+			{
+				ClonedArray.Add(CloneJsonValue(Entry));
+			}
+			return MakeShared<FJsonValueArray>(ClonedArray);
+		}
+		case EJson::Object:
+		{
+			TSharedPtr<FJsonObject> ClonedObject = MakeShared<FJsonObject>();
+			const TSharedPtr<FJsonObject> SourceObject = Value->AsObject();
+			if (SourceObject.IsValid())
+			{
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : SourceObject->Values)
+				{
+					ClonedObject->SetField(Pair.Key, CloneJsonValue(Pair.Value));
+				}
+			}
+			return MakeShared<FJsonValueObject>(ClonedObject);
+		}
+		default:
+			return MakeShared<FJsonValueNull>();
+		}
+	}
+
 	bool TryReadPatchOperations(
 		const TSharedPtr<FJsonObject>& Payload,
 		TArray<FUnrealAssistantPatchOperation>& OutPatchOperations,
@@ -301,21 +348,17 @@ namespace
 		return false;
 	}
 
-	bool IsOrdinaryBlueprintAsset(const FAssetData& AssetData)
-	{
-		return AssetData.AssetClassPath.ToString().Equals(TEXT("/Script/Engine.Blueprint"), ESearchCase::CaseSensitive);
-	}
-
 	void AddPatchResultFields(
 		const TSharedPtr<FJsonObject>& ResultObject,
 		const FAssetData& AssetData,
-		const FUnrealAssistantBlueprintPatchResult& PatchResult,
+		const FString& AssetType,
+		const FUnrealAssistantAssetPatchResult& PatchResult,
 		const FString& CommandName,
 		bool bDryRun)
 	{
 		ResultObject->SetStringField(TEXT("command"), CommandName);
 		AddAssetSummaryFields(ResultObject, AssetData);
-		ResultObject->SetStringField(TEXT("asset_type"), TEXT("Blueprint"));
+		ResultObject->SetStringField(TEXT("asset_type"), AssetType);
 		ResultObject->SetBoolField(TEXT("dry_run"), bDryRun);
 		ResultObject->SetNumberField(TEXT("requested_operation_count"), PatchResult.RequestedOperationCount);
 		ResultObject->SetNumberField(TEXT("planned_change_count"), PatchResult.PlannedChangeCount);
@@ -350,10 +393,11 @@ namespace
 		const FString& CommandName,
 		const FString& OperationName,
 		const FAssetData& AssetData,
+		const FString& AssetType,
 		const FString& RequestId,
 		const FString& SourceAuditId,
 		bool bDryRun,
-		const FUnrealAssistantBlueprintPatchResult& PatchResult,
+		const FUnrealAssistantAssetPatchResult& PatchResult,
 		bool bSuccess)
 	{
 		const FUnrealAssistantModule& Module = FUnrealAssistantModule::Get();
@@ -368,6 +412,7 @@ namespace
 		AuditRecord->SetStringField(TEXT("operation"), OperationName);
 		AuditRecord->SetStringField(TEXT("asset_path"), AssetData.PackageName.ToString());
 		AuditRecord->SetStringField(TEXT("asset_class"), AssetData.AssetClassPath.ToString());
+		AuditRecord->SetStringField(TEXT("asset_type"), AssetType);
 		AuditRecord->SetStringField(TEXT("mode"), Module.IsHttpServerRunning() ? TEXT("editor_http") : TEXT("editor"));
 		AuditRecord->SetStringField(TEXT("user"), FPlatformProcess::UserName(false));
 		AuditRecord->SetStringField(TEXT("machine"), FPlatformProcess::ComputerName());
@@ -406,6 +451,91 @@ namespace
 		AuditRecord->SetArrayField(TEXT("warnings"), MakeWarningArray(PatchResult.Warnings));
 
 		return AuditRecord;
+	}
+
+	bool TryBuildInversePatchOperationsFromAudit(
+		const TSharedPtr<FJsonObject>& AuditRecord,
+		TArray<FUnrealAssistantPatchOperation>& OutPatchOperations,
+		FUnrealAssistantCommandError& OutError)
+	{
+		OutPatchOperations.Reset();
+
+		const TSharedPtr<FJsonObject>* DiffObject = nullptr;
+		if (!AuditRecord.IsValid() || !AuditRecord->TryGetObjectField(TEXT("diff"), DiffObject) || DiffObject == nullptr || !DiffObject->IsValid())
+		{
+			OutError = {
+				TEXT("ROLLBACK_FAILED"),
+				TEXT("The audit record does not contain a valid diff object."),
+				FString(),
+				TEXT("diff"),
+				TEXT("Use audits generated by apply_patch or include snapshots for legacy rollback paths.")
+			};
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* ChangeArray = nullptr;
+		if (!(*DiffObject)->TryGetArrayField(TEXT("changes"), ChangeArray) || ChangeArray == nullptr)
+		{
+			OutError = {
+				TEXT("ROLLBACK_FAILED"),
+				TEXT("The audit diff does not contain a valid changes array."),
+				FString(),
+				TEXT("diff.changes"),
+				TEXT("Use get_audit with include_snapshots=true and verify the stored audit payload.")
+			};
+			return false;
+		}
+
+		for (int32 Index = 0; Index < ChangeArray->Num(); ++Index)
+		{
+			const TSharedPtr<FJsonValue>& ChangeValue = (*ChangeArray)[Index];
+			if (!ChangeValue.IsValid() || ChangeValue->Type != EJson::Object)
+			{
+				OutError = {
+					TEXT("ROLLBACK_FAILED"),
+					FString::Printf(TEXT("Audit diff entry %d is not a JSON object."), Index),
+					FString(),
+					FString::Printf(TEXT("diff.changes[%d]"), Index),
+					TEXT("Inspect the stored audit file for malformed diff entries.")
+				};
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> ChangeObject = ChangeValue->AsObject();
+			FString Path;
+			if (!ChangeObject->TryGetStringField(TEXT("path"), Path) || Path.IsEmpty())
+			{
+				OutError = {
+					TEXT("ROLLBACK_FAILED"),
+					FString::Printf(TEXT("Audit diff entry %d is missing a path."), Index),
+					FString(),
+					FString::Printf(TEXT("diff.changes[%d].path"), Index),
+					TEXT("Inspect the stored audit file for malformed diff entries.")
+				};
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue>* BeforeValue = ChangeObject->Values.Find(TEXT("before"));
+			if (BeforeValue == nullptr)
+			{
+				OutError = {
+					TEXT("ROLLBACK_FAILED"),
+					FString::Printf(TEXT("Audit diff entry %d is missing a before value."), Index),
+					FString(),
+					FString::Printf(TEXT("diff.changes[%d].before"), Index),
+					TEXT("Inspect the stored audit file for malformed diff entries.")
+				};
+				return false;
+			}
+
+			FUnrealAssistantPatchOperation Operation;
+			Operation.Op = TEXT("replace");
+			Operation.Path = Path;
+			Operation.Value = CloneJsonValue(*BeforeValue);
+			OutPatchOperations.Add(MoveTemp(Operation));
+		}
+
+		return true;
 	}
 }
 
@@ -862,47 +992,41 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteApplyPatch(const
 		return Response;
 	}
 
-	if (!IsOrdinaryBlueprintAsset(AssetData))
+	if (!FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(AssetData))
 	{
-		Response.Summary = TEXT("apply_patch currently supports ordinary Blueprint assets only.");
+		const FString AssetType = FUnrealAssistantAssetExporter::DescribeSupport(AssetData).AssetType;
+		Response.Summary = TEXT("apply_patch currently does not support the requested asset type.");
 		Response.Errors.Add({
 			TEXT("UNSUPPORTED_ASSET_TYPE"),
-			FString::Printf(TEXT("Asset '%s' is not an ordinary Blueprint asset."), *AssetData.PackageName.ToString()),
+			FString::Printf(TEXT("Asset '%s' (%s) is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString(), *AssetType),
 			AssetData.PackageName.ToString(),
 			TEXT("asset_path"),
-			TEXT("Use /Script/Engine.Blueprint assets for the current Blueprint write MVP.")
+			TEXT("Patch support is currently enabled for Blueprint and WidgetBlueprint assets.")
 		});
 		return Response;
 	}
 
-	UBlueprint* Blueprint = Cast<UBlueprint>(AssetData.GetAsset());
-	if (Blueprint == nullptr)
-	{
-		Response.Summary = TEXT("apply_patch could not load the requested Blueprint asset.");
-		Response.Errors.Add({
-			TEXT("ASSET_LOAD_FAILED"),
-			FString::Printf(TEXT("Blueprint asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
-			AssetData.PackageName.ToString(),
-			TEXT("asset_path"),
-			TEXT("Open the Blueprint once in the editor or ensure it compiles cleanly, then retry.")
-		});
-		return Response;
-	}
-
-	FUnrealAssistantBlueprintPatchResult PatchResult;
-	const bool bSuccess = FUnrealAssistantBlueprintWriter::ExecutePatch(
+	const FString AssetType = FUnrealAssistantAssetPatchDispatcher::GetAssetType(AssetData);
+	FUnrealAssistantAssetPatchResult PatchResult;
+	FUnrealAssistantCommandError PatchError;
+	const bool bSuccess = FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		AssetData,
-		Blueprint,
 		PatchOperations,
 		Request.bDryRun,
 		Request.RequestId,
 		Settings->bAutoCompileBlueprints,
 		Settings->bAutoSaveOnApply,
-		PatchResult);
+		PatchResult,
+		PatchError);
+
+	if (!bSuccess && PatchResult.Errors.IsEmpty() && !PatchError.Code.IsEmpty())
+	{
+		PatchResult.Errors.Add(PatchError);
+	}
 
 	Response.Errors = PatchResult.Errors;
 	Response.Warnings = PatchResult.Warnings;
-	AddPatchResultFields(Response.Result, AssetData, PatchResult, UnrealAssistant::Protocol::ApplyPatchCommand, Request.bDryRun);
+	AddPatchResultFields(Response.Result, AssetData, AssetType, PatchResult, UnrealAssistant::Protocol::ApplyPatchCommand, Request.bDryRun);
 
 	if (!Request.bDryRun)
 	{
@@ -913,6 +1037,7 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteApplyPatch(const
 			UnrealAssistant::Protocol::ApplyPatchCommand,
 			TEXT("update_asset"),
 			AssetData,
+			AssetType,
 			Request.RequestId,
 			FString(),
 			false,
@@ -932,9 +1057,9 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteApplyPatch(const
 
 	Response.bSuccess = bSuccess && Response.Errors.IsEmpty();
 	Response.Summary = Request.bDryRun
-		? FString::Printf(TEXT("Blueprint patch dry-run planned %d change(s)."), PatchResult.PlannedChangeCount)
+		? FString::Printf(TEXT("%s patch dry-run planned %d change(s)."), *AssetType, PatchResult.PlannedChangeCount)
 		: (Response.bSuccess
-			? FString::Printf(TEXT("Applied Blueprint patch with %d change(s)."), PatchResult.PlannedChangeCount)
+			? FString::Printf(TEXT("Applied %s patch with %d change(s)."), *AssetType, PatchResult.PlannedChangeCount)
 			: TEXT("apply_patch failed."));
 
 	return Response;
@@ -1084,20 +1209,6 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRevertAudit(cons
 		return Response;
 	}
 
-	const TSharedPtr<FJsonObject>* BeforeSnapshot = nullptr;
-	if (!SourceAuditRecord->TryGetObjectField(TEXT("before_snapshot"), BeforeSnapshot) || BeforeSnapshot == nullptr || !BeforeSnapshot->IsValid())
-	{
-		Response.Summary = TEXT("revert_audit could not load before_snapshot from the audit record.");
-		Response.Errors.Add({
-			TEXT("ROLLBACK_FAILED"),
-			TEXT("The audit record does not contain a valid before_snapshot."),
-			AuditAssetPath,
-			TEXT("before_snapshot"),
-			TEXT("Use get_audit with include_snapshots=true for rollback-capable audit records.")
-		});
-		return Response;
-	}
-
 	FAssetData AssetData;
 	FUnrealAssistantCommandError ResolveError;
 	if (!TryResolveAssetData(AuditAssetPath, AssetData, ResolveError))
@@ -1107,50 +1218,53 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRevertAudit(cons
 		return Response;
 	}
 
-	if (!IsOrdinaryBlueprintAsset(AssetData))
+	if (!FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(AssetData))
 	{
-		Response.Summary = TEXT("revert_audit currently supports ordinary Blueprint assets only.");
+		const FString UnsupportedAssetType = FUnrealAssistantAssetExporter::DescribeSupport(AssetData).AssetType;
+		Response.Summary = TEXT("revert_audit currently does not support the requested asset type.");
 		Response.Errors.Add({
 			TEXT("ROLLBACK_FAILED"),
-			FString::Printf(TEXT("Asset '%s' is not an ordinary Blueprint asset."), *AuditAssetPath),
+			FString::Printf(TEXT("Asset '%s' (%s) is not supported by the current patch dispatcher."), *AuditAssetPath, *UnsupportedAssetType),
 			AuditAssetPath,
 			TEXT("asset_path"),
-			TEXT("The current rollback MVP only supports /Script/Engine.Blueprint assets.")
+			TEXT("Rollback support is currently enabled for Blueprint and WidgetBlueprint assets.")
 		});
 		return Response;
 	}
 
-	UBlueprint* Blueprint = Cast<UBlueprint>(AssetData.GetAsset());
-	if (Blueprint == nullptr)
+	TArray<FUnrealAssistantPatchOperation> InversePatchOperations;
+	FUnrealAssistantCommandError InverseError;
+	if (!TryBuildInversePatchOperationsFromAudit(SourceAuditRecord, InversePatchOperations, InverseError))
 	{
-		Response.Summary = TEXT("revert_audit could not load the target Blueprint asset.");
-		Response.Errors.Add({
-			TEXT("ASSET_LOAD_FAILED"),
-			FString::Printf(TEXT("Blueprint asset '%s' could not be loaded."), *AuditAssetPath),
-			AuditAssetPath,
-			TEXT("asset_path"),
-			TEXT("Open the Blueprint once in the editor or ensure it compiles cleanly, then retry.")
-		});
+		Response.Summary = TEXT("revert_audit could not build inverse operations from the audit record.");
+		Response.Errors.Add(InverseError);
 		return Response;
 	}
 
 	FString SourceAuditId;
 	SourceAuditRecord->TryGetStringField(TEXT("audit_id"), SourceAuditId);
+	const FString AssetType = FUnrealAssistantAssetPatchDispatcher::GetAssetType(AssetData);
 
-	FUnrealAssistantBlueprintPatchResult PatchResult;
-	const bool bSuccess = FUnrealAssistantBlueprintWriter::RestoreSnapshot(
+	FUnrealAssistantAssetPatchResult PatchResult;
+	FUnrealAssistantCommandError PatchError;
+	const bool bSuccess = FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		AssetData,
-		Blueprint,
-		*BeforeSnapshot,
+		InversePatchOperations,
 		Request.bDryRun,
 		Request.RequestId,
 		Settings->bAutoCompileBlueprints,
 		Settings->bAutoSaveOnApply,
-		PatchResult);
+		PatchResult,
+		PatchError);
+
+	if (!bSuccess && PatchResult.Errors.IsEmpty() && !PatchError.Code.IsEmpty())
+	{
+		PatchResult.Errors.Add(PatchError);
+	}
 
 	Response.Errors = PatchResult.Errors;
 	Response.Warnings = PatchResult.Warnings;
-	AddPatchResultFields(Response.Result, AssetData, PatchResult, UnrealAssistant::Protocol::RevertAuditCommand, Request.bDryRun);
+	AddPatchResultFields(Response.Result, AssetData, AssetType, PatchResult, UnrealAssistant::Protocol::RevertAuditCommand, Request.bDryRun);
 	Response.Result->SetStringField(TEXT("source_audit_id"), SourceAuditId);
 
 	if (!Request.bDryRun)
@@ -1161,6 +1275,7 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRevertAudit(cons
 			UnrealAssistant::Protocol::RevertAuditCommand,
 			TEXT("revert_asset"),
 			AssetData,
+			AssetType,
 			Request.RequestId,
 			SourceAuditId,
 			false,
@@ -1182,7 +1297,7 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRevertAudit(cons
 	Response.Summary = Request.bDryRun
 		? FString::Printf(TEXT("Rollback dry-run planned %d change(s)."), PatchResult.PlannedChangeCount)
 		: (Response.bSuccess
-			? FString::Printf(TEXT("Reverted Blueprint using audit '%s'."), *SourceAuditId)
+			? FString::Printf(TEXT("Reverted %s using audit '%s'."), *AssetType, *SourceAuditId)
 			: TEXT("revert_audit failed."));
 
 	return Response;

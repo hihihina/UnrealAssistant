@@ -1,33 +1,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Dom/JsonObject.h"
-
-#include "Protocol/UnrealAssistantProtocolModel.h"
+#include "Patching/UnrealAssistantAssetPatchTypes.h"
 
 struct FAssetData;
 class UBlueprint;
-
-struct FUnrealAssistantPatchOperation
-{
-	FString Op;
-	FString Path;
-	TSharedPtr<FJsonValue> Value;
-};
-
-struct FUnrealAssistantBlueprintPatchResult
-{
-	TSharedPtr<FJsonObject> BeforeSnapshot;
-	TSharedPtr<FJsonObject> AfterPreviewSnapshot;
-	TSharedPtr<FJsonObject> AfterSnapshot;
-	TSharedPtr<FJsonObject> PreviewDiff;
-	TSharedPtr<FJsonObject> CompileResult;
-	TSharedPtr<FJsonObject> SaveResult;
-	TArray<FUnrealAssistantCommandError> Errors;
-	TArray<FString> Warnings;
-	int32 RequestedOperationCount = 0;
-	int32 PlannedChangeCount = 0;
-};
 
 class FUnrealAssistantBlueprintWriter
 {

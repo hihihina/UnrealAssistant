@@ -1,0 +1,99 @@
+#include "Patching/UnrealAssistantAssetPatchDispatcher.h"
+
+#include "AssetRegistry/AssetData.h"
+#include "Blueprint/UnrealAssistantBlueprintWriter.h"
+#include "Export/UnrealAssistantAssetExporter.h"
+#include "Widget/UnrealAssistantWidgetBlueprintWriter.h"
+#include "WidgetBlueprint.h"
+#include "Engine/Blueprint.h"
+
+namespace
+{
+	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
+	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
+}
+
+bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
+{
+	const FString AssetClass = AssetData.AssetClassPath.ToString();
+	return AssetClass == BlueprintAssetClass || AssetClass == WidgetBlueprintAssetClass;
+}
+
+FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
+{
+	return FUnrealAssistantAssetExporter::DescribeSupport(AssetData).AssetType;
+}
+
+bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
+	const FAssetData& AssetData,
+	const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+	bool bDryRun,
+	const FString& RequestId,
+	bool bAutoCompile,
+	bool bAutoSave,
+	FUnrealAssistantAssetPatchResult& OutResult,
+	FUnrealAssistantCommandError& OutError)
+{
+	const FString AssetClass = AssetData.AssetClassPath.ToString();
+
+	if (AssetClass == BlueprintAssetClass)
+	{
+		UBlueprint* Blueprint = Cast<UBlueprint>(AssetData.GetAsset());
+		if (Blueprint == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("Blueprint asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the Blueprint once in the editor or ensure it compiles cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantBlueprintWriter::ExecutePatch(
+			AssetData,
+			Blueprint,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
+	if (AssetClass == WidgetBlueprintAssetClass)
+	{
+		UWidgetBlueprint* WidgetBlueprint = Cast<UWidgetBlueprint>(AssetData.GetAsset());
+		if (WidgetBlueprint == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("WidgetBlueprint asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the WidgetBlueprint once in the editor or ensure it compiles cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantWidgetBlueprintWriter::ExecutePatch(
+			AssetData,
+			WidgetBlueprint,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
+	OutError = {
+		TEXT("UNSUPPORTED_ASSET_TYPE"),
+		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
+		AssetData.PackageName.ToString(),
+		TEXT("asset_path"),
+		TEXT("Patch support is currently enabled for Blueprint and WidgetBlueprint assets.")
+	};
+	return false;
+}
