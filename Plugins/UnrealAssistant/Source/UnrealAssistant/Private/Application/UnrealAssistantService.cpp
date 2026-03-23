@@ -162,6 +162,74 @@ namespace
 		JsonObject->SetArrayField(FieldName, JsonValues);
 	}
 
+	TSharedPtr<FJsonObject> MakeWriteLayerDescriptorObject(const FUnrealAssistantWriteLayerDescriptor& LayerDescriptor)
+	{
+		const TSharedPtr<FJsonObject> LayerObject = MakeShared<FJsonObject>();
+		LayerObject->SetNumberField(TEXT("layer_index"), LayerDescriptor.LayerIndex);
+		if (!LayerDescriptor.LayerId.IsEmpty())
+		{
+			LayerObject->SetStringField(TEXT("layer_id"), LayerDescriptor.LayerId);
+		}
+		if (!LayerDescriptor.DisplayName.IsEmpty())
+		{
+			LayerObject->SetStringField(TEXT("display_name"), LayerDescriptor.DisplayName);
+		}
+		if (!LayerDescriptor.Status.IsEmpty())
+		{
+			LayerObject->SetStringField(TEXT("status"), LayerDescriptor.Status);
+		}
+		if (!LayerDescriptor.RoutingMode.IsEmpty())
+		{
+			LayerObject->SetStringField(TEXT("routing_mode"), LayerDescriptor.RoutingMode);
+		}
+		if (!LayerDescriptor.AuditMode.IsEmpty())
+		{
+			LayerObject->SetStringField(TEXT("audit_mode"), LayerDescriptor.AuditMode);
+		}
+		if (!LayerDescriptor.RollbackMode.IsEmpty())
+		{
+			LayerObject->SetStringField(TEXT("rollback_mode"), LayerDescriptor.RollbackMode);
+		}
+
+		AddStringArrayField(LayerObject, TEXT("scope_items"), LayerDescriptor.ScopeItems);
+		AddStringArrayField(LayerObject, TEXT("declared_route_patterns"), LayerDescriptor.DeclaredRoutePatterns);
+		AddStringArrayField(LayerObject, TEXT("active_route_patterns"), LayerDescriptor.ActiveRoutePatterns);
+
+		if (!LayerDescriptor.Notes.IsEmpty())
+		{
+			LayerObject->SetStringField(TEXT("notes"), LayerDescriptor.Notes);
+		}
+
+		return LayerObject;
+	}
+
+	TSharedPtr<FJsonObject> MakeThreeLayerModelObject(const FUnrealAssistantThreeLayerModel& ThreeLayerModel)
+	{
+		const TSharedPtr<FJsonObject> ModelObject = MakeShared<FJsonObject>();
+		ModelObject->SetBoolField(TEXT("is_initialized"), ThreeLayerModel.bIsInitialized);
+		ModelObject->SetBoolField(TEXT("has_independent_structure_layer"), ThreeLayerModel.bHasIndependentStructureLayer);
+		if (!ThreeLayerModel.Status.IsEmpty())
+		{
+			ModelObject->SetStringField(TEXT("status"), ThreeLayerModel.Status);
+		}
+		if (!ThreeLayerModel.Notes.IsEmpty())
+		{
+			ModelObject->SetStringField(TEXT("notes"), ThreeLayerModel.Notes);
+		}
+
+		AddStringArrayField(ModelObject, TEXT("global_layer_3_hard_blocked_scopes"), ThreeLayerModel.GlobalHardBlockedScopes);
+
+		TArray<TSharedPtr<FJsonValue>> LayerValues;
+		LayerValues.Reserve(ThreeLayerModel.Layers.Num());
+		for (const FUnrealAssistantWriteLayerDescriptor& LayerDescriptor : ThreeLayerModel.Layers)
+		{
+			LayerValues.Add(MakeShared<FJsonValueObject>(MakeWriteLayerDescriptorObject(LayerDescriptor)));
+		}
+		ModelObject->SetArrayField(TEXT("layers"), LayerValues);
+
+		return ModelObject;
+	}
+
 	void AddAssetSummaryFields(const TSharedPtr<FJsonObject>& JsonObject, const FAssetData& AssetData)
 	{
 		JsonObject->SetStringField(TEXT("asset_path"), AssetData.PackageName.ToString());
@@ -860,18 +928,30 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteInspectAsset(con
 
 	AddStringArrayField(Response.Result, TEXT("supported_export_modes"), AssetSupport.SupportedExportModes);
 	AddStringArrayField(Response.Result, TEXT("supported_patch_roots"), AssetSupport.SupportedPatchRoots);
+	AddStringArrayField(Response.Result, TEXT("declared_patch_roots"), AssetSupport.DeclaredPatchRoots);
+	Response.Result->SetBoolField(TEXT("supports_three_layer_model"), AssetSupport.bSupportsThreeLayerModel);
+	if (AssetSupport.bSupportsThreeLayerModel)
+	{
+		Response.Result->SetObjectField(TEXT("three_layer_model"), MakeThreeLayerModelObject(AssetSupport.ThreeLayerModel));
+	}
 
 	if (AssetSupport.bCanExport)
 	{
 		TSharedPtr<FJsonObject> CapabilitiesObject = MakeShared<FJsonObject>();
 		CapabilitiesObject->SetBoolField(TEXT("can_export"), true);
 		CapabilitiesObject->SetBoolField(TEXT("can_patch"), AssetSupport.bCanPatch);
+		CapabilitiesObject->SetBoolField(TEXT("supports_three_layer_model"), AssetSupport.bSupportsThreeLayerModel);
 		if (!AssetSupport.ExportProfile.IsEmpty())
 		{
 			CapabilitiesObject->SetStringField(TEXT("export_profile"), AssetSupport.ExportProfile);
 		}
 		AddStringArrayField(CapabilitiesObject, TEXT("supported_export_modes"), AssetSupport.SupportedExportModes);
 		AddStringArrayField(CapabilitiesObject, TEXT("supported_patch_roots"), AssetSupport.SupportedPatchRoots);
+		AddStringArrayField(CapabilitiesObject, TEXT("declared_patch_roots"), AssetSupport.DeclaredPatchRoots);
+		if (AssetSupport.bSupportsThreeLayerModel)
+		{
+			CapabilitiesObject->SetObjectField(TEXT("three_layer_model"), MakeThreeLayerModelObject(AssetSupport.ThreeLayerModel));
+		}
 		Response.Result->SetObjectField(TEXT("capabilities"), CapabilitiesObject);
 	}
 

@@ -741,6 +741,220 @@ namespace
 		return ClassPath.IsEmpty() ? TEXT("Asset") : ClassPath;
 	}
 
+	TArray<FString> MakeStringArray(std::initializer_list<const TCHAR*> Values)
+	{
+		TArray<FString> Result;
+		Result.Reserve(static_cast<int32>(Values.size()));
+		for (const TCHAR* Value : Values)
+		{
+			if (Value != nullptr && *Value != TEXT('\0'))
+			{
+				Result.Add(Value);
+			}
+		}
+
+		return Result;
+	}
+
+	FUnrealAssistantWriteLayerDescriptor MakeLayerDescriptor(
+		const int32 LayerIndex,
+		const TCHAR* LayerId,
+		const TCHAR* DisplayName,
+		const TCHAR* Status,
+		const TCHAR* RoutingMode,
+		const TCHAR* AuditMode,
+		const TCHAR* RollbackMode,
+		std::initializer_list<const TCHAR*> ScopeItems,
+		std::initializer_list<const TCHAR*> DeclaredRoutePatterns,
+		std::initializer_list<const TCHAR*> ActiveRoutePatterns,
+		const TCHAR* Notes = TEXT(""))
+	{
+		FUnrealAssistantWriteLayerDescriptor Descriptor;
+		Descriptor.LayerIndex = LayerIndex;
+		Descriptor.LayerId = LayerId;
+		Descriptor.DisplayName = DisplayName;
+		Descriptor.Status = Status;
+		Descriptor.RoutingMode = RoutingMode;
+		Descriptor.AuditMode = AuditMode;
+		Descriptor.RollbackMode = RollbackMode;
+		Descriptor.ScopeItems = MakeStringArray(ScopeItems);
+		Descriptor.DeclaredRoutePatterns = MakeStringArray(DeclaredRoutePatterns);
+		Descriptor.ActiveRoutePatterns = MakeStringArray(ActiveRoutePatterns);
+		Descriptor.Notes = Notes;
+		return Descriptor;
+	}
+
+	FUnrealAssistantWriteLayerDescriptor MakeLayerOneDescriptor(
+		const TCHAR* Status,
+		std::initializer_list<const TCHAR*> ScopeItems,
+		std::initializer_list<const TCHAR*> DeclaredRoutePatterns,
+		std::initializer_list<const TCHAR*> ActiveRoutePatterns,
+		const TCHAR* Notes = TEXT(""))
+	{
+		return MakeLayerDescriptor(
+			1,
+			TEXT("layer_1"),
+			TEXT("Editable Property Layer"),
+			Status,
+			TEXT("generic_property"),
+			TEXT("field_snapshot"),
+			TEXT("field_inverse_patch"),
+			ScopeItems,
+			DeclaredRoutePatterns,
+			ActiveRoutePatterns,
+			Notes);
+	}
+
+	FUnrealAssistantWriteLayerDescriptor MakeLayerTwoDescriptor(
+		const TCHAR* Status,
+		std::initializer_list<const TCHAR*> ScopeItems,
+		std::initializer_list<const TCHAR*> DeclaredRoutePatterns,
+		std::initializer_list<const TCHAR*> ActiveRoutePatterns,
+		const TCHAR* Notes = TEXT(""))
+	{
+		return MakeLayerDescriptor(
+			2,
+			TEXT("layer_2"),
+			TEXT("Structural Topology Layer"),
+			Status,
+			TEXT("structural_writer"),
+			TEXT("structural_snapshot"),
+			TEXT("structural_snapshot_restore"),
+			ScopeItems,
+			DeclaredRoutePatterns,
+			ActiveRoutePatterns,
+			Notes);
+	}
+
+	FUnrealAssistantWriteLayerDescriptor MakeLayerTwoNotApplicableDescriptor(const TCHAR* Notes = TEXT(""))
+	{
+		return MakeLayerDescriptor(
+			2,
+			TEXT("layer_2"),
+			TEXT("Structural Topology Layer"),
+			TEXT("not_applicable"),
+			TEXT("not_applicable"),
+			TEXT("not_applicable"),
+			TEXT("not_applicable"),
+			{},
+			{},
+			{},
+			Notes);
+	}
+
+	FUnrealAssistantWriteLayerDescriptor MakeLayerThreeDescriptor(
+		std::initializer_list<const TCHAR*> ScopeItems,
+		const TCHAR* Notes = TEXT(""))
+	{
+		return MakeLayerDescriptor(
+			3,
+			TEXT("layer_3"),
+			TEXT("Derived And Runtime Layer"),
+			TEXT("blocked"),
+			TEXT("hard_blocked"),
+			TEXT("not_writable"),
+			TEXT("not_writable"),
+			ScopeItems,
+			{},
+			{},
+			Notes);
+	}
+
+	TArray<FString> MakeGlobalLayerThreeHardBlockedScopes()
+	{
+		return MakeStringArray({
+			TEXT("import source files and rebuild chains"),
+			TEXT("BulkData"),
+			TEXT("cook and platform-derived caches"),
+			TEXT("compiled artifacts"),
+			TEXT("GeneratedClass"),
+			TEXT("ShaderMap / VM bytecode / compressed animation data"),
+			TEXT("GPU resources / RenderData / platform texture data"),
+			TEXT("raw geometry / skin weights / source skeleton rebuild zones"),
+			TEXT("runtime caches / instance memory / transient editor caches"),
+			TEXT("package identity / object identity / class generation chain internals")
+		});
+	}
+
+	FUnrealAssistantThreeLayerModel MakeThreeLayerModel(
+		const TCHAR* Status,
+		const bool bHasIndependentStructureLayer,
+		std::initializer_list<FUnrealAssistantWriteLayerDescriptor> Layers,
+		const TCHAR* Notes = TEXT(""))
+	{
+		FUnrealAssistantThreeLayerModel Model;
+		Model.bIsInitialized = true;
+		Model.bHasIndependentStructureLayer = bHasIndependentStructureLayer;
+		Model.Status = Status;
+		Model.Notes = Notes;
+		Model.GlobalHardBlockedScopes = MakeGlobalLayerThreeHardBlockedScopes();
+		Model.Layers.Reserve(static_cast<int32>(Layers.size()));
+		for (const FUnrealAssistantWriteLayerDescriptor& Layer : Layers)
+		{
+			Model.Layers.Add(Layer);
+		}
+		return Model;
+	}
+
+	FUnrealAssistantThreeLayerModel MakeBlueprintThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("partial"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("partial"),
+					{
+						TEXT("/defaults reflected class defaults"),
+						TEXT("variable default values"),
+						TEXT("existing component instance properties"),
+						TEXT("class configuration metadata")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/components/<component>/properties/<field>"),
+						TEXT("/graphs/.../nodes/<node>/properties/<field>")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/components/<component>/properties/<field>")
+					},
+					TEXT("Safe property edits on existing graph nodes are declared at layer 1 but are not yet exposed as a dedicated route.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("partial"),
+					{
+						TEXT("variable declaration add/remove/update"),
+						TEXT("component add/remove/attach structure"),
+						TEXT("function/event/macro graph nodes and links"),
+						TEXT("interface declaration collections"),
+						TEXT("component tree topology")
+					},
+					{
+						TEXT("/variables"),
+						TEXT("/components"),
+						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
+					},
+					{
+						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
+					},
+					TEXT("Graph topology patches are live. Variable and component structural writers are still pending unification under the shared three-layer framework.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("GeneratedClass"),
+						TEXT("compiled bytecode"),
+						TEXT("node reconstruction caches"),
+						TEXT("member reference repair caches"),
+						TEXT("package and object identity internals")
+					})
+			},
+			TEXT("Blueprint is the first asset type formally initialized into the three-layer model. Layer 1 and Layer 2 already have live routes, but they are still only partially unified.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -756,6 +970,26 @@ namespace
 		{
 			Support.SupportedPatchRoots.Add(PatchRoot);
 		}
+		return Support;
+	}
+
+	FUnrealAssistantAssetSupport MakeSupportWithThreeLayerModel(
+		const FString& AssetType,
+		const TCHAR* ExportProfile,
+		std::initializer_list<const TCHAR*> DeclaredPatchRoots,
+		std::initializer_list<const TCHAR*> SupportedPatchRoots,
+		const FUnrealAssistantThreeLayerModel& ThreeLayerModel)
+	{
+		FUnrealAssistantAssetSupport Support;
+		Support.bCanExport = true;
+		Support.bCanPatch = SupportedPatchRoots.size() > 0;
+		Support.bSupportsThreeLayerModel = true;
+		Support.AssetType = AssetType;
+		Support.ExportProfile = ExportProfile;
+		Support.SupportedExportModes = MakeStandardExportModes();
+		Support.SupportedPatchRoots = MakeStringArray(SupportedPatchRoots);
+		Support.DeclaredPatchRoots = MakeStringArray(DeclaredPatchRoots);
+		Support.ThreeLayerModel = ThreeLayerModel;
 		return Support;
 	}
 
@@ -775,11 +1009,22 @@ namespace
 
 		if (AssetClass == BlueprintAssetClass)
 		{
-			return MakeSupport(TEXT("Blueprint"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/variables"),
-				TEXT("/components")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("Blueprint"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/components"),
+					TEXT("/graphs")
+				},
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/components"),
+					TEXT("/graphs")
+				},
+				MakeBlueprintThreeLayerModel());
 		}
 
 		if (AssetClass == AnimBlueprintAssetClass)
