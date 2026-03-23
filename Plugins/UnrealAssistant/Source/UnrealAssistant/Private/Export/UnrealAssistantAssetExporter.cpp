@@ -2105,6 +2105,46 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeCurveFloatThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("event-curve flags"),
+						TEXT("general descriptive fields")
+					},
+					{
+						TEXT("/defaults/<field>")
+					},
+					{},
+					TEXT("CurveFloat layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("key collections"),
+						TEXT("time/value/tangent/weight structures")
+					},
+					{
+						TEXT("/keys")
+					},
+					{},
+					TEXT("CurveFloat structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("cook lookup cache"),
+						TEXT("derived curve cache")
+					})
+			},
+			TEXT("CurveFloat is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2397,10 +2437,15 @@ namespace
 
 		if (AssetClass == CurveFloatAssetClass)
 		{
-			return MakeSupport(TEXT("CurveFloat"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/keys")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("CurveFloat"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/keys")
+				},
+				{},
+				MakeCurveFloatThreeLayerModel());
 		}
 
 		if (AssetClass == CurveLinearColorAssetClass)
