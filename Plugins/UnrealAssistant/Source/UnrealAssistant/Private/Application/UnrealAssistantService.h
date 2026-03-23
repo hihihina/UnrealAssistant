@@ -20,6 +20,9 @@ private:
 	FUnrealAssistantCommandResponse ExecuteListAssets(const FUnrealAssistantCommandRequest& Request) const;
 	FUnrealAssistantCommandResponse ExecuteInspectAsset(const FUnrealAssistantCommandRequest& Request) const;
 	FUnrealAssistantCommandResponse ExecuteExportAssetJson(const FUnrealAssistantCommandRequest& Request) const;
+	FUnrealAssistantCommandResponse ExecuteApplyPatch(const FUnrealAssistantCommandRequest& Request) const;
+	FUnrealAssistantCommandResponse ExecuteGetAudit(const FUnrealAssistantCommandRequest& Request) const;
+	FUnrealAssistantCommandResponse ExecuteRevertAudit(const FUnrealAssistantCommandRequest& Request) const;
 	bool TryResolveAssetData(const FString& AssetPath, struct FAssetData& OutAssetData, FUnrealAssistantCommandError& OutError) const;
 	void RecordRequest(const FString& Command, const FUnrealAssistantCommandResponse& Response);
 

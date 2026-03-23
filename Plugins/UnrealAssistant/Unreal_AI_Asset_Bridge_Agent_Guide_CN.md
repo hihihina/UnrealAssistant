@@ -9,13 +9,13 @@
 - 让智能体知道当前插件已经实现了哪些命令
 - 让智能体知道应该按什么顺序调用这些命令
 - 让智能体知道不同资源会返回什么层级的导出结果
-- 让智能体知道当前仍然是“读能力优先”阶段，不要假设已经具备写能力
+- 让智能体知道哪些类型已经具备正式写能力，哪些仍然只有读能力
 
 本文档会随着插件功能更新持续维护。
 
 ## 2. 当前阶段定位
 
-当前插件处于“读能力闭环扩展版”阶段。
+当前插件处于“普通 Blueprint 写能力 MVP + 多资源读能力扩展版”阶段。
 
 已经可用：
 
@@ -23,24 +23,32 @@
 - `list_assets`
 - `inspect_asset`
 - `export_asset_json`
+- `apply_patch`
+- `get_audit`
+- `revert_audit`
 
 当前重点：
 
 - 发现资源
 - 判断资源桥接能力
 - 导出稳定 JSON 供智能体理解
+- 对普通 Blueprint 执行受白名单约束的结构化写回
+- 为正式写回生成审计记录并支持回滚
 - 区分深度结构化导出、摘要结构化导出、通用兜底导出
 
 当前尚未实现：
 
 - `create_asset`
 - `duplicate_asset`
-- `apply_patch`
 - `compile_asset`
 - `save_asset`
-- 审计回滚相关正式命令
+- 任意 Blueprint Graph 双向编辑
+- 普通 Blueprint 之外资产类型的正式写回
 
-因此，当前智能体应把插件视为“资源发现 + 资源阅读 + 结构化导出工具”，而不是“资源修改工具”。
+因此，当前智能体应把插件视为：
+
+- 对大多数资源：`资源发现 + 资源阅读 + 结构化导出工具`
+- 对普通 Blueprint：`资源发现 + 结构化读取 + 受控写回 + 审计回滚工具`
 
 ## 3. 接口入口
 
@@ -133,13 +141,29 @@
 - `is_supported=true` 表示当前资源可以被桥接层导出
 - `export_profile` 决定导出深度
 - `supported_patch_roots` 为空时，表示当前仅支持读取，不应构造写入计划
-- `supported_patch_roots` 非空时，表示该类型已经具备“面向未来写回”的稳定路径设计，但不代表桥接层已经提供正式 `apply_patch` 命令
+- `supported_patch_roots` 非空时，表示该类型已经具备稳定 patch 路径设计
+- 只有当 `asset_class = /Script/Engine.Blueprint` 且当前命令返回成功时，才应把它视为“当前已正式支持写回”的资源
 
-### 6.3 不推荐行为
+### 6.3 普通 Blueprint 推荐写入工作流
+
+推荐顺序：
+
+1. 调用 `inspect_asset`
+2. 确认 `asset_class = /Script/Engine.Blueprint`
+3. 调用 `export_asset_json(export_mode=bridge_full)`
+4. 只针对白名单路径生成 patch
+5. 先调用 `apply_patch(dry_run=true)` 检查 `preview_diff`
+6. 确认预览无误后调用正式 `apply_patch`
+7. 保存返回的 `audit_id`
+8. 需要追溯时调用 `get_audit`
+9. 需要撤销时调用 `revert_audit`
+
+### 6.4 不推荐行为
 
 当前阶段不要：
 
 - 跳过 `inspect_asset` 就直接解释 `export_asset_json`
+- 跳过 `export_asset_json` 就直接构造 `apply_patch`
 - 把所有资源都当成 Blueprint 或 Montage 处理
 - 要求插件直接修改 `.uasset`
 - 假设插件已经支持任意 Blueprint Graph 编辑
@@ -216,7 +240,8 @@
 - 如果 `export_profile=deep_structured`，可以对导出结构做更深入的语义理解
 - 如果 `export_profile=summary_structured`，应把结果视为“可读摘要”，而不是可写快照
 - 如果 `export_profile=generic`，应优先消费元数据和 Asset Registry tags，不要假设存在类型专用字段
-- 即使 `capabilities.can_patch=true`，当前阶段也仍应把结果理解为“可生成修改计划的结构化快照”，而不是“桥接层已经能直接写回”
+- 若 `asset_class = /Script/Engine.Blueprint`，可以进一步结合 `supported_patch_roots` 与白名单路径构造正式 `apply_patch`
+- 对非普通 Blueprint 资产，即使 `capabilities.can_patch=true`，当前阶段也仍应把结果理解为“可生成修改计划的结构化快照”，而不是“桥接层已经能直接写回”
 
 ### 7.4 `export_asset_json`
 
@@ -249,6 +274,66 @@
 - `export_json` 是字符串形式的 JSON，需要再做一次 JSON 解析
 - 智能体不应把它当普通文本处理，应该先反序列化
 - `editable_view` 与 `bridge_full` 在只读资源类型上通常返回相同结构，不代表当前资源可编辑
+- 普通 Blueprint 正式写回前，优先使用 `bridge_full`
+
+### 7.5 `apply_patch`
+
+作用：
+
+- 对当前已支持写回的普通 Blueprint 应用结构化 patch
+
+当前正式支持范围：
+
+- `asset_class = /Script/Engine.Blueprint`
+
+当前白名单路径：
+
+- `/defaults/tags`
+- `/defaults/actor_hidden_in_game`
+- `/defaults/can_be_damaged`
+- `/variables/<variable_name>/default_value`
+- `/components/<component_id>/properties/component_tags`
+- `/components/<component_id>/properties/generate_overlap_events`
+- `/components/<component_id>/properties/collision_enabled`
+- `/components/<component_id>/properties/collision_profile_name`
+- `/components/<component_id>/properties/can_character_step_up_on`
+
+当前支持操作：
+
+- `replace`
+- `add`
+- `remove`
+
+使用建议：
+
+- `add/remove` 当前只建议用于 `tags` 与 `component_tags`
+- 其他路径应使用 `replace`
+- 正式写回前必须先跑 `dry_run`
+
+### 7.6 `get_audit`
+
+作用：
+
+- 查询正式写入产生的审计记录
+
+推荐输入：
+
+- `audit_id`
+- `asset_path`
+- `limit`
+- `include_snapshots`
+
+### 7.7 `revert_audit`
+
+作用：
+
+- 根据历史审计中的 `before_snapshot` 恢复普通 Blueprint
+
+使用建议：
+
+- 优先使用精确 `audit_id`
+- 回滚本身也会生成新的审计记录
+- 回滚前后都可以再次 `export_asset_json` 做确认
 
 ## 8. 当前支持的导出档位
 
@@ -452,20 +537,24 @@
 
 - `DataAsset` 与 `PrimaryDataAsset` 是按“继承关系”识别的深度结构化类型，`list_assets` 时应填写实际子类路径，而不是泛指基类
 
-### 9.3 目标是“为未来写入做准备”
+### 9.3 目标是“执行普通 Blueprint 写入”
 
 建议流程：
 
 1. `inspect_asset`
-2. 检查 `capabilities.can_patch`
-3. 检查 `supported_patch_roots`
-4. 仅当两者明确可用时，才围绕导出 JSON 形成修改计划
+2. 确认 `asset_class = /Script/Engine.Blueprint`
+3. 调用 `export_asset_json(bridge_full)`
+4. 仅在白名单路径内形成修改计划
+5. 先调用 `apply_patch(dry_run=true)`
+6. 再调用正式 `apply_patch`
+7. 保存 `audit_id`
+8. 必要时调用 `get_audit` / `revert_audit`
 
 当前注意：
 
-- 新增的深度结构化资源类型现在大多会返回 `can_patch=true`
-- 这些 `supported_patch_roots` 代表“修改计划可落点”，不是“桥接层已经具备正式写回命令”
-- 当前仍然没有正式 `apply_patch` / `save_asset` / `compile_asset` 命令
+- 普通 Blueprint 已具备正式 `apply_patch` / `get_audit` / `revert_audit`
+- 其他新增深度结构化资源类型目前仍以读取、理解、规划修改为主
+- 不要把“可规划修改”误判成“已经正式支持写回”
 
 ## 10. 错误处理建议
 

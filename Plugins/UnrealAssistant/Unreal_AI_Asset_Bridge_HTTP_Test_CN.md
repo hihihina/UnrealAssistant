@@ -20,6 +20,7 @@
 - 最新增补测试：`2026-03-23 04:44:27 +08:00`
 - 最新增补测试：`2026-03-23 05:55:22 +08:00`
 - 最新增补测试：`2026-03-23 06:02:43 +08:00`
+- 最新增补测试：`2026-03-23 19:26:33 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -47,6 +48,10 @@
 - `inspect_asset` 可返回单资产摘要和桥接能力
 - `export_asset_json` 可导出 Blueprint、AnimMontage 以及 29 类常见资源的深度结构化 JSON
 - `export_asset_json` 返回的 `export_json` 字段可被再次 `ConvertFrom-Json` 成功解析
+- 普通 Blueprint 的 `apply_patch` 已可完成真实写回
+- `apply_patch(dry_run=true)` 可返回 `preview_diff` 和 `after_preview_snapshot`
+- `get_audit` 可查询正式写回生成的审计记录
+- `revert_audit` 可基于历史 `audit_id` 恢复普通 Blueprint
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
@@ -95,6 +100,7 @@
 | TC-025 | list_assets + inspect_asset + export_asset_json | 验证 DataAsset 深度结构化导出 | 通过 |
 | TC-026 | list_assets + inspect_asset + export_asset_json | 验证 PrimaryDataAsset 深度结构化导出 | 通过 |
 | TC-027 | list_assets + inspect_asset + export_asset_json | 验证 WidgetBlueprint UMG 可读闭环补全 | 通过 |
+| TC-028 | export_asset_json + apply_patch + get_audit + revert_audit | 验证普通 Blueprint 写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -114,12 +120,12 @@ Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:31337/api/v1/ping"
 - `server_running = true`
 - `http_port = 31337`
 - `bind_address = 127.0.0.1`
-- `available_commands = [ping, list_assets, inspect_asset, export_asset_json]`
+- `available_commands = [ping, list_assets, inspect_asset, export_asset_json, apply_patch, get_audit, revert_audit]`
 
 结论：
 
 - 插件服务已正常启动
-- 当前读能力闭环对应的 4 个命令都已注册
+- 当前普通 Blueprint 写能力闭环对应的 7 个命令都已注册
 
 ### 5.2 `list_assets`：Blueprint 列表
 
@@ -1223,3 +1229,92 @@ PowerShell：
 
 - `WidgetBlueprint` 现在已经不只是“能列出控件树”，而是能让 AI 同时读取控件层级、容器布局语义、控件属性、slot 属性和蓝图图表逻辑，UMG 已进入真正可读的闭环
 - 对当前已适配的常见 `PanelSlot`，AI 可以直接基于 JSON 判断控件排版方式；遇到较少见的 slot 类型时，仍然至少可以读取其通用反射属性
+
+### 5.28 `export_asset_json + apply_patch + get_audit + revert_audit`：普通 Blueprint 写能力闭环验证
+
+测试时间：
+
+- `2026-03-23 19:26:33 +08:00`
+
+测试资产：
+
+- `/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame`
+
+测试组件：
+
+- `Box`
+
+测试写入路径：
+
+- `/components/Box/properties/component_tags`
+
+测试写入值：
+
+- `UA_SmokeTag_20260323112347`
+
+测试方式：
+
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 先用 `list_assets + export_asset_json` 动态选择可写普通 Blueprint
+- 对目标组件执行 `apply_patch(dry_run=true)`
+- 正式执行 `apply_patch`
+- 记录返回的 `audit_id`
+- 调用 `get_audit`
+- 再调用 `revert_audit`
+- 最后再次 `export_asset_json` 确认标签已恢复
+
+PowerShell 关键请求示例：
+
+```powershell
+$patchBody = @{
+  command = "apply_patch"
+  payload = @{
+    asset_path = "/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame"
+    patch = @(
+      @{
+        op = "add"
+        path = "/components/Box/properties/component_tags"
+        value = "UA_SmokeTag_20260323112347"
+      }
+    )
+  }
+} | ConvertTo-Json -Depth 20
+
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $patchBody
+```
+
+```powershell
+$revertBody = @{
+  command = "revert_audit"
+  payload = @{
+    audit_id = "2cca32bf-4748-39ed-1acf-1ba84f4dfa04"
+  }
+} | ConvertTo-Json -Depth 20
+
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:31337/api/v1/command" `
+  -ContentType "application/json" `
+  -Body $revertBody
+```
+
+关键结果：
+
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 1`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 2cca32bf-4748-39ed-1acf-1ba84f4dfa04`
+- `get_audit.success = true`
+- `get_audit.result.count = 1`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 0e41cc42-430c-804f-c02e-3c9d3fa66b07`
+- 正式写回后的再次导出结果中，`Box.properties.component_tags` 已包含烟测标签
+- 回滚后的再次导出结果中，烟测标签已消失
+
+结论：
+
+- 普通 Blueprint 已完成最小写能力闭环
+- `apply_patch`、`get_audit`、`revert_audit` 已通过真实 HTTP 联调
+- 当前写入方案已具备 `dry_run -> 正式写入 -> 审计 -> 回滚` 的完整链路

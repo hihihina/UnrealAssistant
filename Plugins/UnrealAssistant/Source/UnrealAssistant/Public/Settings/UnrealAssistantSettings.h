@@ -32,6 +32,21 @@ public:
 	UPROPERTY(EditAnywhere, Config, Category="Editor", meta=(ClampMin="5", ClampMax="100"))
 	int32 RecentRequestLimit = 20;
 
+	UPROPERTY(EditAnywhere, Config, Category="Write")
+	bool bAutoCompileBlueprints = true;
+
+	UPROPERTY(EditAnywhere, Config, Category="Write")
+	bool bAutoSaveOnApply = false;
+
+	UPROPERTY(EditAnywhere, Config, Category="Write")
+	TArray<FString> AllowedWritePackageRoots = { TEXT("/Game") };
+
+	UPROPERTY(EditAnywhere, Config, Category="Audit")
+	FString AuditRelativeDirectory = TEXT("UnrealAIAudit");
+
+	UPROPERTY(EditAnywhere, Config, Category="Audit", meta=(ClampMin="1", ClampMax="200"))
+	int32 AuditQueryLimit = 20;
+
 	virtual FName GetCategoryName() const override;
 
 #if WITH_EDITOR

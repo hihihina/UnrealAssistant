@@ -40,7 +40,8 @@ public class UnrealAssistant : ModuleRules
 				"SubobjectDataInterface",
 				"ToolMenus",
 				"UMG",
-				"UMGEditor"
+				"UMGEditor",
+				"UnrealEd"
 			});
 	}
 }
