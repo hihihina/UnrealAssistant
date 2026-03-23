@@ -4,9 +4,11 @@
 #include "Blueprint/UnrealAssistantBlueprintWriter.h"
 #include "Export/UnrealAssistantAssetExporter.h"
 #include "Material/UnrealAssistantMaterialInstanceWriter.h"
+#include "Texture/UnrealAssistantTexture2DWriter.h"
 #include "Widget/UnrealAssistantWidgetBlueprintWriter.h"
 #include "WidgetBlueprint.h"
 #include "Engine/Blueprint.h"
+#include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceConstant.h"
 
 namespace
@@ -14,6 +16,7 @@ namespace
 	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
 	constexpr const TCHAR* AnimBlueprintAssetClass = TEXT("/Script/Engine.AnimBlueprint");
 	constexpr const TCHAR* MaterialInstanceAssetClass = TEXT("/Script/Engine.MaterialInstanceConstant");
+	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
 	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
 
 	bool IsBlueprintPatchAssetClass(const FString& AssetClass)
@@ -35,7 +38,7 @@ namespace
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == MaterialInstanceAssetClass;
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass;
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -134,12 +137,38 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 			OutResult);
 	}
 
+	if (AssetClass == Texture2DAssetClass)
+	{
+		UTexture2D* Texture = Cast<UTexture2D>(AssetData.GetAsset());
+		if (Texture == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("Texture2D asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the Texture2D once in the editor or ensure it loads cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantTexture2DWriter::ExecutePatch(
+			AssetData,
+			Texture,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
 	OutError = {
 		TEXT("UNSUPPORTED_ASSET_TYPE"),
 		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
 		AssetData.PackageName.ToString(),
 		TEXT("asset_path"),
-		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, and MaterialInstance assets.")
+		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, MaterialInstance, and Texture2D assets.")
 	};
 	return false;
 }

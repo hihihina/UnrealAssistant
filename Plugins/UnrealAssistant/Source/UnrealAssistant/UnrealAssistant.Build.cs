@@ -32,6 +32,7 @@ public class UnrealAssistant : ModuleRules
 				"PropertyBindingUtils",
 				"PropertyBindingUtilsEditor",
 				"Projects",
+				"RenderCore",
 				"RigVM",
 				"RigVMDeveloper",
 				"Slate",

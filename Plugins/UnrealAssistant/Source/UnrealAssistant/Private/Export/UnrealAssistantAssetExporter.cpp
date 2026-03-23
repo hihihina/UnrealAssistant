@@ -1523,11 +1523,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeTexture2DThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			false,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("sRGB"),
 						TEXT("compression settings"),
@@ -1538,12 +1538,34 @@ namespace
 						TEXT("streaming-related editor configuration")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/compression/<field>"),
-						TEXT("/sampling/<field>")
+						TEXT("/defaults/srgb"),
+						TEXT("/defaults/lod_group"),
+						TEXT("/defaults/lod_bias"),
+						TEXT("/defaults/virtual_texture_streaming"),
+						TEXT("/compression/settings"),
+						TEXT("/compression/no_alpha"),
+						TEXT("/compression/y_co_cg"),
+						TEXT("/compression/lossy_compression_amount"),
+						TEXT("/sampling/filter"),
+						TEXT("/sampling/mip_gen_settings"),
+						TEXT("/sampling/address_x"),
+						TEXT("/sampling/address_y")
 					},
-					{},
-					TEXT("Texture2D currently exposes a declaration-only property layer.")
+					{
+						TEXT("/defaults/srgb"),
+						TEXT("/defaults/lod_group"),
+						TEXT("/defaults/lod_bias"),
+						TEXT("/defaults/virtual_texture_streaming"),
+						TEXT("/compression/settings"),
+						TEXT("/compression/no_alpha"),
+						TEXT("/compression/y_co_cg"),
+						TEXT("/compression/lossy_compression_amount"),
+						TEXT("/sampling/filter"),
+						TEXT("/sampling/mip_gen_settings"),
+						TEXT("/sampling/address_x"),
+						TEXT("/sampling/address_y")
+					},
+					TEXT("Texture2D now has a live property-layer writer for safe editor-facing texture settings.")
 				),
 				MakeLayerTwoNotApplicableDescriptor(TEXT("Texture2D does not have an independent layer-2 topology; safe edits are property-only.")),
 				MakeLayerThreeDescriptor(
@@ -1554,7 +1576,7 @@ namespace
 						TEXT("platform-derived texture resources")
 					})
 			},
-			TEXT("Texture2D is now explicitly classified as a layer-1-only asset in the three-layer model.")
+			TEXT("Texture2D now has an executable layer-1 writer and explicitly declares that it has no independent layer-2 structure.")
 		);
 	}
 
@@ -2533,7 +2555,11 @@ namespace
 					TEXT("/compression"),
 					TEXT("/sampling")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/compression"),
+					TEXT("/sampling")
+				},
 				MakeTexture2DThreeLayerModel());
 		}
 
@@ -9441,16 +9467,16 @@ namespace
 			Writer->WriteValue(TEXT("size_y"), Texture->GetSizeY());
 			Writer->WriteValue(TEXT("mip_count"), Texture->GetNumMips());
 			Writer->WriteValue(TEXT("pixel_format"), GetPixelFormatString(Texture->GetPixelFormat()));
-			Writer->WriteValue(TEXT("srgb"), Texture->SRGB);
+			Writer->WriteValue(TEXT("srgb"), Texture->SRGB != 0);
 			Writer->WriteValue(TEXT("lod_group"), UTexture::GetTextureGroupString(Texture->LODGroup));
 			Writer->WriteValue(TEXT("lod_bias"), Texture->LODBias);
-			Writer->WriteValue(TEXT("virtual_texture_streaming"), Texture->VirtualTextureStreaming);
+			Writer->WriteValue(TEXT("virtual_texture_streaming"), Texture->VirtualTextureStreaming != 0);
 			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectStart(TEXT("compression"));
 			Writer->WriteValue(TEXT("settings"), GetEnumValueName(static_cast<TextureCompressionSettings>(Texture->CompressionSettings)));
-			Writer->WriteValue(TEXT("no_alpha"), Texture->CompressionNoAlpha);
-			Writer->WriteValue(TEXT("y_co_cg"), Texture->CompressionYCoCg);
+			Writer->WriteValue(TEXT("no_alpha"), Texture->CompressionNoAlpha != 0);
+			Writer->WriteValue(TEXT("y_co_cg"), Texture->CompressionYCoCg != 0);
 			Writer->WriteValue(TEXT("lossy_compression_amount"), GetEnumValueName(static_cast<ETextureLossyCompressionAmount>(Texture->LossyCompressionAmount)));
 			Writer->WriteValue(TEXT("is_normal_map"), Texture->IsNormalMap());
 			Writer->WriteObjectEnd();
