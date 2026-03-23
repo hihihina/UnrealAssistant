@@ -1438,6 +1438,41 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeMaterialInstanceThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			false,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("parent material reference"),
+						TEXT("scalar, vector, and texture parameter overrides"),
+						TEXT("static parameter overrides"),
+						TEXT("base property overrides")
+					},
+					{
+						TEXT("/parent"),
+						TEXT("/defaults/<field>"),
+						TEXT("/base_property_overrides/<field>"),
+						TEXT("/parameter_overrides/<parameter>")
+					},
+					{},
+					TEXT("MaterialInstance uses the property layer for all safe override edits; no active writer is registered yet.")
+				),
+				MakeLayerTwoNotApplicableDescriptor(TEXT("MaterialInstance does not have an independent structural layer; parameter override collections are handled as safe layer-1 set operations.")),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compiled shader variants"),
+						TEXT("static permutation cache"),
+						TEXT("platform-derived rendering resources")
+					})
+			},
+			TEXT("MaterialInstance now explicitly declares that it has no independent layer-2 structure.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1622,12 +1657,17 @@ namespace
 
 		if (AssetClass == MaterialInstanceAssetClass)
 		{
-			return MakeSupport(TEXT("MaterialInstance"), TEXT("deep_structured"), {
-				TEXT("/parent"),
-				TEXT("/defaults"),
-				TEXT("/base_property_overrides"),
-				TEXT("/parameter_overrides")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("MaterialInstance"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/parent"),
+					TEXT("/defaults"),
+					TEXT("/base_property_overrides"),
+					TEXT("/parameter_overrides")
+				},
+				{},
+				MakeMaterialInstanceThreeLayerModel());
 		}
 
 		if (AssetClass == StaticMeshAssetClass)
