@@ -122,35 +122,48 @@
 
 ## 4. 资产分层矩阵
 
+本节按“真实导出块、层归属、初始化状态、未初始化原因”来写。  
+其中“真实导出块”优先来自 `export_asset_json(..., bridge_full)` 的运行时抽样，其余来自 `UnrealAssistantAssetExporter.cpp` 的真实输出结构。  
+其中“初始化状态”以 `inspect_asset`、`FUnrealAssistantAssetPatchDispatcher`、实际 writer 接线情况为准，而不是只看文档声明。  
+注：`2026-03-24` 已在源码里补上通用三层路由校验、显式拒绝、按层审计摘要和回滚层校验；要让当前已打开的编辑器 HTTP 服务实际返回这些新字段，需要当前编辑器会话重载或重启插件模块。
+
 ## 4.1 Blueprint 家族
 
 ### `Blueprint`
 
-- 第 1 层：`/defaults`、变量默认值、已有组件实例属性、已有节点上的安全属性值、类配置型元数据
-- 第 2 层：变量声明增删改、组件增删改与挂接关系、函数图/事件图/宏图节点与连线、接口声明集合、组件树结构
-- 第 3 层：`GeneratedClass`、编译后字节码、节点重建缓存、成员引用修复缓存、包/对象身份底层区
-- 当前状态：已部分接入。第 1 层和第 2 层已有实现，但还不是统一框架化实现
+- 真实输出块：`metadata`、`defaults`、`variables`、`components`、`graphs`、`editor_state`。`graphs` 里已经包含图、子图、节点、Pin、links、subgraphs 等真实拓扑信息。
+- 第 1 层真实内容：`/defaults/<field>`、`/variables/<variable>/default_value`、`/components/<component>/properties/<field>`；本质上是已有类默认值、已有蓝图变量默认值、已有组件模板属性值。
+- 第 2 层真实内容：变量声明集合、组件树/挂接关系、函数图/事件图/宏图/委托图的节点与连线；当前真正活跃的结构 writer 路由是 `/graphs/<graph_family>/<graph_name_or_guid>/...`。
+- 第 3 层真实内容：`GeneratedClass`、编译后字节码、节点重建缓存、成员引用修复缓存、包和对象身份链。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前活跃 patch roots 为 `/defaults`、`/variables`、`/components`、`/graphs`；第 1 层和第 2 层都已进入可执行阶段，但都还是“部分完成”。
+- 未初始化项与原因：图内已有节点的安全属性值在模型里已经声明为第 1 层，但没有单独的 Layer 1 路由，仍然被 `/graphs` 体系吸收或拒绝；变量声明结构、组件结构虽然归第 2 层，但还没有统一纳入共享结构 writer。
 
 ### `AnimBlueprint`
 
-- 第 1 层：默认值、变量默认值、已有节点暴露参数、已有动画组/覆盖配置、已有状态或节点上的安全属性值
-- 第 2 层：`AnimGraph` 拓扑、状态机、State、Transition、Entry 指向、动画节点连线、Slot 路由、嵌套子图结构
-- 第 3 层：编译后的动画类布局、运行时动画节点缓存、生成类与编译产物
-- 当前状态：已部分接入。图拓扑写入已具备雏形，属性层仍是局部接入
+- 真实输出块：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`。`animation` 里真实导出的是 `groups` 和 `asset_overrides`，`graphs` 里已经能看到状态机、状态、过渡节点、Pin 和连接顺序。
+- 第 1 层真实内容：默认值、变量默认值、已存在动画蓝图属性；从实际活跃路由看，目前只接了 `/defaults` 与 `/variables`。
+- 第 2 层真实内容：`AnimGraph`、状态机、State、Transition、Entry 指向、动画节点链路；当前活跃结构路由是 `/graphs/...`，因此状态机连接读取和图结构修改已经有可执行基础。
+- 第 3 层真实内容：编译后的动画类布局、运行时动画节点缓存、生成类与编译产物。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；`declared_patch_roots` 包含 `/animation/groups`、`/animation/asset_overrides`，但 `supported_patch_roots` 目前只有 `/defaults`、`/variables`、`/graphs`。
+- 未初始化项与原因：动画组和资产覆盖已经在读取层和三层声明层里出现，但目前还没有对应 writer；也就是说状态机图是“部分可写”，动画配置块仍然只是“声明但未执行”。
 
 ### `WidgetBlueprint`
 
-- 第 1 层：已有控件属性、已有 `Slot` 布局参数、默认值、变量默认值、安全编辑器配置
-- 第 2 层：控件树增删改、父子关系调整、同级顺序调整、绑定集合、动画时间线结构、蓝图图结构
-- 第 3 层：生成类模板树内部缓存、绑定编译缓存、底层 Slate 运行态数据
-- 当前状态：已部分接入。写能力已开始落地，但控件树结构 writer 仍未完全统一
+- 真实输出块：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`。`widget_tree` 已真实包含控件层级、父子关系、每个控件的属性与 slot 布局属性。
+- 第 1 层真实内容：`/defaults/<field>`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`；这部分已经能覆盖已有控件属性和已有 slot 布局参数。
+- 第 2 层真实内容：控件树的增删改、父子关系重排、绑定集合、动画时间线结构、蓝图图结构；读取层里这些对象都已经可见。
+- 第 3 层真实内容：生成类模板树内部缓存、绑定编译缓存、底层 Slate 运行态数据。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前真正活跃的是第 1 层属性写入；`bindings`、`animations`、`graphs` 虽然已在三层模型中声明，但尚未进入 dispatcher 的共享结构 writer。
+- 未初始化项与原因：UMG 的“可读闭环”已较完整，但“控件树拓扑可写”“Binding 可写”“Widget 动画可写”“图结构可写”都还是声明层，原因是还没有统一的 Widget 结构 writer 和对应回滚流。
 
 ### `ControlRigBlueprint`
 
-- 第 1 层：成员变量、默认变换、限制、元数据、预览资源引用、运行设置、已有单元参数值
-- 第 2 层：Hierarchy 元素增删改、Control/Space/Null 关系、模块引用、连接关系、RigVM 图结构、姿势条目集合
-- 第 3 层：RigVM 编译字节码、执行缓存、运行时 VM 内存布局、生成类内部产物
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`。细分真实内容包括 `runtime_settings`、`compile_settings`、`graph_display_settings`、`hierarchy.elements`、`modules.references / instances / connections`、`graphs.model_graphs`。
+- 第 1 层真实内容：默认值、变量、运行设置、编译设置、图显示设置、预览资源引用、已有单元参数值。
+- 第 2 层真实内容：Hierarchy 元素集合、Control/Space/Null 关系、模块引用和连接、RigVM 图结构。
+- 第 3 层真实内容：RigVM 编译字节码、执行缓存、运行时 VM 内存布局、ControlRig 生成类产物。
+- 截至 `2026-03-24` 的初始化状态：三层模型已声明，`status=declared_only`，`can_patch=false`，dispatcher 未注册。
+- 未初始化项与原因：读取侧已经足够深，但 Layer 1 和 Layer 2 都没有正式 writer；ControlRig 的结构写入如果不做专用 writer，直接通用反射写很容易破坏 RigVM 图与层级一致性。
 
 ---
 
@@ -158,31 +171,39 @@
 
 ### `AnimMontage`
 
-- 第 1 层：播放速率、Blend In/Out、根运动相关配置、已有 Section/Track 的普通属性
-- 第 2 层：Slot Track、Segment、Section、Section 跳转关系、Notify、NotifyState、SyncMarker 编排
-- 第 3 层：压缩动画数据、底层轨道 BulkData、导入源动画数据
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：运行时抽样顶层是 `metadata`、`defaults`、`sections`、`notifies`；导出器内部还会写 `blend_in`、`blend_out`。当前没有独立顶层的 `slot_tracks`、`segments`、`sync_markers` 输出块。
+- 第 1 层真实内容：播放速率、Blend In/Out、根运动相关设置、已有 section/notify 上的普通配置值。
+- 第 2 层真实内容：Section 集合、Section 跳转关系、Slot Track、Segment、Notify、NotifyState、Sync Marker 编排。
+- 第 3 层真实内容：压缩动画数据、底层轨道 BulkData、导入源动画数据。
+- 截至 `2026-03-24` 的初始化状态：三层模型已声明，`declared_patch_roots` 包含 `/slot_tracks`、`/segments`、`/sections`、`/notifies`、`/sync_markers`，但 `can_patch=false`。
+- 未初始化项与原因：写入层完全未接；并且声明路由与当前导出顶层并不完全一致，说明在做 writer 前，导出层还要先把 `slot_tracks / segments / sync_markers` 补成独立、稳定、可审计的结构块。
 
 ### `AnimSequence`
 
-- 第 1 层：`rate_scale`、Additive 配置、Root Motion 配置、重定向源、普通配置字段
-- 第 2 层：Notify、NotifyState、SyncMarker、属性轨、曲线键、属性条目编排
-- 第 3 层：原始骨骼轨道、压缩轨道、导入源数据、平台派生动画缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`additive`、`root_motion`、`bone_tracks`、`float_curves`、`attributes`、`sync_markers`、`notifies`。
+- 第 1 层真实内容：`rate_scale`、Additive 配置、Root Motion 配置、重定向源、已有普通属性字段。
+- 第 2 层真实内容：Notify、NotifyState、Sync Marker、Float Curve Key、Attribute Track 条目、属性条目编排。
+- 第 3 层真实内容：原始骨骼轨道、压缩轨道、导入源数据、平台派生动画缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；`declared_patch_roots` 使用 `/curves`、`/attribute_tracks`，但真实导出顶层当前叫 `float_curves` 和 `attributes`；`can_patch=false`。
+- 未初始化项与原因：一是没有 writer；二是导出路径命名和声明路径还没完全统一；三是很多动画数据虽然“技术上可写”，但必须严格避开压缩轨道与源轨数据区。
 
 ### `BlendSpace`
 
-- 第 1 层：轴参数、插值速度、循环配置、Marker 同步配置、普通描述字段
-- 第 2 层：样本集合、样本坐标、样本动画引用、样本增删改、样本布局结构
-- 第 3 层：底层三角剖分缓存、派生分析缓存、导入源数据
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`axis_settings`、`samples`；`axis_settings` 里真实分成 `axis_x` 和 `axis_y`，`samples` 里真实包含 sample value、动画引用和坐标。
+- 第 1 层真实内容：轴名、最小/最大值、插值速度、循环和同步配置等已有字段。
+- 第 2 层真实内容：Sample 集合、Sample 坐标、动画引用、样本增删改、样本布局关系。
+- 第 3 层真实内容：底层三角剖分缓存、派生分析缓存、导入源数据。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；`declared_patch_roots` 为 `/defaults`、`/axis_settings`、`/samples`；`can_patch=false`。
+- 未初始化项与原因：读取已经够 AI 规划修改，但没有实际 writer；同时 BlendSpace 的样本拓扑不仅是“值修改”，还涉及布局重建，所以不能只靠通用属性路由。
 
 ### `Skeleton`
 
-- 第 1 层：兼容骨架引用、预览资源、骨骼级普通设置、已有 Socket/Slot/VirtualBone 的属性值
-- 第 2 层：Socket 集合、Slot/SlotGroup 集合、VirtualBone 集合、Notify 定义集合
-- 第 3 层：参考骨架原始拓扑、底层骨骼导入源、不可逆骨架重建区
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`bones`、`virtual_bones`、`sockets`、`animation_notifies`、`compatible_skeletons`。当前顶层没有独立 `slots` 块。
+- 第 1 层真实内容：兼容骨架引用、预览资源、已有 socket 属性、已有 virtual bone 属性、普通骨架配置。
+- 第 2 层真实内容：Socket 集合、Slot/SlotGroup 集合、VirtualBone 集合、Notify 定义集合。
+- 第 3 层真实内容：参考骨架原始拓扑、底层骨骼导入源、不可逆骨架重建区。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明里有 `/slots`，但导出层当前并没有独立 `slots` 顶层；`can_patch=false`。
+- 未初始化项与原因：Skeleton 是典型的“声明已建好、导出细节还没完全对齐”的资产；在写入前必须先把 slot group 真正结构化导出，否则审计和回滚都无法稳定定位。
 
 ---
 
@@ -190,45 +211,57 @@
 
 ### `Material`
 
-- 第 1 层：材质域、混合模式、着色模型、双面、Usage Flags、已有表达式的普通属性值、已有根输入上的常量值
-- 第 2 层：表达式节点增删改、节点连线、注释块、函数调用拓扑、参数节点集合
-- 第 3 层：ShaderMap、编译后 HLSL/字节码、UniformExpression 缓存、平台派生资源
-- 当前状态：深度结构化读取已较完整，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`usage`、`dependencies`、`parameters`、`graph`、`editor_state`。`graph` 里真实包含 `root_inputs`、`expressions`、`comments`；`parameters` 里包含参数分组和排序信息。
+- 第 1 层真实内容：材质域、混合模式、着色模型、双面、Usage Flags、已有表达式上的普通字段、已有根输入上的常量值。
+- 第 2 层真实内容：表达式节点集合、表达式连线、注释块、函数调用拓扑、参数节点集合。
+- 第 3 层真实内容：ShaderMap、编译后 HLSL/字节码、UniformExpression 缓存、平台派生资源。
+- 截至 `2026-03-24` 的初始化状态：深度结构化读取较完整，三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/usage`、`/parameters`、`/graph`，但 `can_patch=false`。
+- 未初始化项与原因：材质读能力已经足够让 AI 理解“材质在干什么”，但写能力仍缺两个关键件：Layer 1 的安全属性 writer 与 Layer 2 的材质图结构 writer。
 
 ### `MaterialFunction`
 
-- 第 1 层：函数元数据、已有表达式属性、已有输入输出节点普通属性
-- 第 2 层：表达式图结构、输入输出定义集合、函数调用拓扑
-- 第 3 层：编译缓存、Shader 派生缓存
-- 当前状态：深度结构化读取已较完整，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`dependencies`、`parameters`、`interface`、`graph`、`editor_state`。`interface` 里真实分 `inputs` 和 `outputs`，`graph` 里有 `expressions` 和 `comments`。
+- 第 1 层真实内容：函数元数据、已有表达式的普通字段、已有输入输出节点的配置值。
+- 第 2 层真实内容：函数表达式图结构、输入输出定义集合、函数调用拓扑。
+- 第 3 层真实内容：编译缓存、Shader 派生缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 已经细分到 `/interface/inputs`、`/interface/outputs`、`/graph/expressions`，但 `can_patch=false`。
+- 未初始化项与原因：结构化读取完成度高，但 MaterialFunction 仍然没有专用 writer；接口输入输出本身就是结构对象，必须走 Layer 2。
 
 ### `MaterialInstance`
 
-- 第 1 层：父材质引用、标量/向量/纹理参数覆盖、静态参数覆盖、Base Property Override
-- 第 2 层：默认无独立结构层；参数覆盖集合按第 1 层安全集合操作处理
-- 第 3 层：编译后 Shader 变体、静态排列缓存、平台派生渲染资源
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`parent`、`defaults`、`base_property_overrides`、`parameter_overrides`、`referenced_textures`。
+- 第 1 层真实内容：父材质引用、Base Property Override、Scalar/Vector/Texture 参数覆盖、静态参数覆盖。
+- 第 2 层真实内容：默认没有独立结构层；参数覆盖集合被设计为 Layer 1 的安全集合操作，而不是单独一套 Layer 2 writer。
+- 第 3 层真实内容：编译后的 shader 变体、静态排列缓存、平台派生渲染资源。
+- 截至 `2026-03-24` 的初始化状态：三层模型已明确标注“无独立 Layer 2”，整体仍是 `declared_only`，`can_patch=false`。
+- 未初始化项与原因：这个资产的难点不在结构 writer，而在做一个安全、可审计、可回滚的参数覆盖 writer；目前模型已定义清楚，但实现还没接上。
 
 ### `MaterialParameterCollection`
 
-- 第 1 层：已有参数默认值、已有参数元数据
-- 第 2 层：参数定义集合增删改、参数重命名、参数顺序与命名空间结构
-- 第 3 层：运行时实例缓冲、编译后参数布局缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`parameters`、`editor_state`。
+- 第 1 层真实内容：已有参数默认值、已有参数的普通元数据。
+- 第 2 层真实内容：参数定义集合增删改、重命名、顺序调整、命名结构。
+- 第 3 层真实内容：运行时实例缓冲、编译后参数布局缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 是 `/defaults` 和 `/parameters`，`can_patch=false`。
+- 未初始化项与原因：参数定义本质是结构对象，必须单独 writer；只靠默认值写入并不能完成 MPC 的真正写闭环。
 
 ### `Texture2D`
 
-- 第 1 层：`sRGB`、压缩设置、LOD Group、Filter、Address、调整参数、流送相关编辑器配置
-- 第 2 层：默认无独立结构层
-- 第 3 层：Source Art、像素 BulkData、Mip 数据、平台派生纹理资源
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`compression`、`sampling`。
+- 第 1 层真实内容：`sRGB`、压缩设置、LOD Group、Filter、Address、调节参数等纯编辑器配置。
+- 第 2 层真实内容：无独立结构层。
+- 第 3 层真实内容：Source Art、像素 BulkData、Mip 数据、平台派生纹理资源。
+- 截至 `2026-03-24` 的初始化状态：三层模型已明确标记为“Layer 1 only + Layer 3”；状态仍是 `declared_only`，`can_patch=false`。
+- 未初始化项与原因：写入本身并不复杂，但必须严格把 Source Art / PlatformData 完全挡在 Layer 3 之外，所以当前还没有开放。
 
 ### `TextureRenderTarget2D`
 
-- 第 1 层：尺寸、格式、ClearColor、采样设置、Mip 相关配置、地址模式
-- 第 2 层：默认无独立结构层
-- 第 3 层：Render Target 实时内容、GPU 资源、瞬态渲染结果
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`sampling`、`editor_state`；`defaults` 里真实包含 `clear_color` 等运行前配置。
+- 第 1 层真实内容：尺寸、格式、ClearColor、采样设置、Mip 配置、地址模式。
+- 第 2 层真实内容：无独立结构层。
+- 第 3 层真实内容：Render Target 实时内容、GPU 资源、瞬态渲染结果。
+- 截至 `2026-03-24` 的初始化状态：模型已经明确它没有独立 Layer 2，但仍是 `declared_only`，`can_patch=false`。
+- 未初始化项与原因：读取层足够，写入时要特别避免把实时渲染内容误当成可写字段，所以目前仍只停留在声明层。
 
 ---
 
@@ -236,31 +269,39 @@
 
 ### `StaticMesh`
 
-- 第 1 层：材质引用、LOD 屏幕尺寸、Lightmap/构建设置、已有 Socket 的普通属性、编辑器级碰撞配置
-- 第 2 层：Socket 集合、简单碰撞体集合、Section 材质映射集合
-- 第 3 层：原始几何、LOD 顶点数据、RenderData、Nanite 数据、复杂碰撞派生数据、导入源数据
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`。
+- 第 1 层真实内容：材质引用、LOD 屏幕尺寸、Lightmap/构建设置、已有 socket 的普通属性、编辑器级碰撞配置。
+- 第 2 层真实内容：Socket 集合、Section 材质映射集合、简单碰撞体集合。
+- 第 3 层真实内容：原始几何、LOD 顶点数据、RenderData、Nanite 数据、复杂碰撞派生数据、导入源数据。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明路由里写的是 `/simple_collision`，但当前真实导出顶层叫 `collision`；`can_patch=false`。
+- 未初始化项与原因：网格类资产的第一难点不是“字段怎么写”，而是“哪些碰撞和 RenderData 必须绝对禁止”；第二难点是导出路径与声明命名需要先对齐。
 
 ### `SkeletalMesh`
 
-- 第 1 层：材质引用、物理资源引用、后处理动画蓝图引用、普通 LOD/Bounds 设置、已有 Mesh Socket 属性
-- 第 2 层：Mesh Socket 集合、Section 材质映射集合、编辑器可维护的简单命名元素集合
-- 第 3 层：网格几何、蒙皮权重、渲染数据、服装 BulkData、导入源模型
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`morph_targets`。
+- 第 1 层真实内容：材质引用、物理资源引用、后处理动画蓝图引用、LOD/Bounds 设置、已有 Mesh Socket 属性。
+- 第 2 层真实内容：Mesh Socket 集合、Section 材质映射集合、命名元素集合。
+- 第 3 层真实内容：网格几何、蒙皮权重、渲染数据、服装 BulkData、导入源模型。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明路由里有 `/named_elements`，但当前真实导出顶层没有 `named_elements` 块；`can_patch=false`。
+- 未初始化项与原因：读取深度够用，但导出和声明尚未完全一致；如果不先把 named elements 结构稳定导出，Layer 2 writer 和审计回滚都无法可靠定位。
 
 ### `World`
 
-- 第 1 层：`WorldSettings`、GameMode 引用、重力、`WorldToMeters`、已有 Streaming Level 的配置字段
-- 第 2 层：Streaming Level 集合增删改、顺序与加载关系；后续若扩展 Actor 放置/重排，也应归第 2 层
-- 第 3 层：地图包底层序列化数据、BSP/Model 数据、World Partition 派生数据、构建缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`world_settings`、`streaming_levels`；`streaming_levels` 当前真实包含 level reference 和 transform。
+- 第 1 层真实内容：`WorldSettings`、GameMode 引用、重力、`WorldToMeters`、已有 Streaming Level 的普通配置字段。
+- 第 2 层真实内容：Streaming Level 集合、顺序、加载关系；如果后续扩展 Actor 放置/重排，也应归第 2 层。
+- 第 3 层真实内容：地图包底层序列化数据、BSP/Model 数据、World Partition 派生数据、构建缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/world_settings`、`/streaming_levels`，`can_patch=false`。
+- 未初始化项与原因：World 一旦开放写入，风险很高，所以必须先把“只开放 WorldSettings 与 StreamingLevel 结构，不碰地图底层包数据”这件事彻底做成代码规则。
 
 ### `PhysicsAsset`
 
-- 第 1 层：已有 Body/Constraint 的数值参数、限制、驱动、Profile 参数
-- 第 2 层：Body 集合、Constraint 集合、Profile 集合、关联关系调整
-- 第 3 层：底层物理派生缓存、导入源碰撞重建区、运行时求解缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`bodies`、`constraints`。当前没有独立 `profiles` 顶层块。
+- 第 1 层真实内容：已有 body/constraint 的数值参数、限制、驱动、普通 profile 字段。
+- 第 2 层真实内容：Body 集合、Constraint 集合、Profile 集合、关联关系调整。
+- 第 3 层真实内容：底层物理派生缓存、导入源碰撞重建区、运行时求解缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明路由包含 `/profiles`，但导出层当前只到 `bodies` 与 `constraints`；`can_patch=false`。
+- 未初始化项与原因：Profile 还没有被真实导出成稳定结构；在此之前，任何回滚都只能还原 bodies/constraints，无法稳定覆盖 profile 维度。
 
 ---
 
@@ -268,59 +309,84 @@
 
 ### `BehaviorTree`
 
-- 第 1 层：已有节点参数、黑板引用、已有 Decorator/Service/Task 普通属性
-- 第 2 层：树拓扑、Child 顺序、Composite 结构、Decorator/Service 挂接关系、Decorator Logic
-- 第 3 层：实例内存布局、运行时缓存、图编辑器瞬态数据
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`blackboard`、`root_decorators`、`root_decorator_logic`、`tree`、`editor_state`。`tree` 里已经有 root node 和子树结构，能看出节点连接关系。
+- 第 1 层真实内容：已有 Task / Decorator / Service 的参数值、黑板引用、普通节点属性。
+- 第 2 层真实内容：树拓扑、Child 顺序、Composite 结构、Decorator / Service 挂接关系、Decorator Logic。
+- 第 3 层真实内容：实例内存布局、运行时缓存、编辑器瞬态图状态。
+- 截至 `2026-03-24` 的初始化状态：读取层已具备，三层模型 `declared_only`，`can_patch=false`。
+- 未初始化项与原因：行为树与蓝图一样属于“图/树拓扑资产”，真正的难点不在属性，而在节点结构 writer、逻辑数组 writer 和可回滚结构快照。
 
 ### `BlackboardData`
 
-- 第 1 层：已有 Key 的默认值、类型参数、实例同步标记、普通元数据
-- 第 2 层：Key 集合增删改、重命名、父表继承关系、同步 Key 结构
-- 第 3 层：运行时 Key 索引缓存、解析后的黑板布局
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`parent`、`defaults`、`keys`、`parent_keys`、`editor_state`。
+- 第 1 层真实内容：已有 Key 的默认值、类型参数、同步标记、普通元数据。
+- 第 2 层真实内容：Key 集合增删改、重命名、父表继承关系、同步 Key 结构。
+- 第 3 层真实内容：运行时 Key 索引缓存、解析后的黑板布局。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/parent`、`/keys`，`can_patch=false`。
+- 未初始化项与原因：虽然结构不复杂，但 `keys` 是命名对象集合，不先做结构 writer 和名称冲突策略，开放写入会很不稳定。
 
 ### `StateTree`
 
-- 第 1 层：已有 Evaluator/Task/Condition 的参数值、Schema 引用、默认参数、普通设置
-- 第 2 层：State 层级、Transition、Task/Evaluator/Condition 集合、Property Binding 集合、子树结构
-- 第 3 层：编译后状态表、节点表、哈希缓存、运行时布局
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`。
+- 第 1 层真实内容：Schema、默认参数、已有 Evaluator / Task / Condition 的参数值、普通设置。
+- 第 2 层真实内容：State 层级、Transition、Task/Evaluator/Condition 集合、Property Binding 集合、子树结构。
+- 第 3 层真实内容：编译后状态表、节点表、哈希缓存、运行时布局。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，声明路由已覆盖 `/schema`、`/parameters`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`，但 `can_patch=false`。
+- 未初始化项与原因：StateTree 已经读得很深，但它天然就是“结构资产”，没有专用 writer 就无法安全写；同时 `runtime_summary` 必须完全归第 3 层禁止写。
 
 ### `InputAction`
 
-- 第 1 层：描述、值类型、触发标志、消费规则、玩家映射设置、已有 Trigger/Modifier 的普通参数
-- 第 2 层：Trigger 集合、Modifier 集合、顺序调整
-- 第 3 层：运行时输入解析缓存、临时映射状态
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`player_mappable_settings`、`triggers`、`modifiers`、`runtime_summary`、`editor_state`。
+- 第 1 层真实内容：描述、值类型、玩家映射设置、已有 trigger/modifier 的普通参数值。
+- 第 2 层真实内容：Trigger 集合、Modifier 集合、顺序调整。
+- 第 3 层真实内容：运行时输入解析缓存、临时映射状态。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/player_mappable_settings`、`/triggers`、`/modifiers`，`can_patch=false`。
+- 未初始化项与原因：这个资产其实非常适合先做 Layer 1/轻量 Layer 2，但目前还没有统一的输入资产 writer。
 
 ### `InputMappingContext`
 
-- 第 1 层：描述、注册设置、过滤配置、已有 Mapping 的普通属性
-- 第 2 层：Mapping 集合增删改、按键映射关系、顺序结构
-- 第 3 层：运行时解析后的映射缓存、平台输入派生数据
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`input_mode_filter`、`mappings`、`runtime_summary`、`editor_state`。`input_mode_filter` 里真实包含 options、query override、resolved query。
+- 第 1 层真实内容：描述、过滤配置、已有 Mapping 的普通属性。
+- 第 2 层真实内容：Mapping 集合增删改、按键映射关系、顺序结构。
+- 第 3 层真实内容：运行时解析后的映射缓存、平台输入派生数据。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/input_mode_filter`、`/mappings`，`can_patch=false`。
+- 未初始化项与原因：读取和声明都已清楚，缺的是 writer；同时 `runtime_summary` 必须严格禁写。
 
-### `DataAsset / PrimaryDataAsset`
+### `PrimaryDataAsset`
 
-- 第 1 层：所有可编辑反射属性、普通结构体、资源引用、安全数组/映射/集合
-- 第 2 层：默认无独立结构层；若具体资产类内部显式包含命名项集合，则该集合可作为轻量结构层处理
-- 第 3 层：Instanced Subobject 图、未知自定义 BulkData、包/类身份底层区
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`class_hierarchy`、`primary_asset`、`properties`、`editor_state`。
+- 第 1 层真实内容：默认值、`primary_asset.id`、所有可编辑反射属性、普通结构体、资源引用、安全集合。
+- 第 2 层真实内容：默认无独立结构层；只有具体子类内部显式存在命名集合时，才有机会扩成轻量 Layer 2。
+- 第 3 层真实内容：Instanced Subobject 图、未知自定义 BulkData、包/类身份底层区。
+- 截至 `2026-03-24` 的初始化状态：三层模型已明确它默认没有独立 Layer 2，但仍然是 `declared_only`，`can_patch=false`。
+- 未初始化项与原因：通用 DataAsset 的问题不是“无法读”，而是“很难一次性给所有子类设计通用安全写规则”；目前模型已定，但 writer 还没泛化。
+
+### `DataAsset`
+
+- 真实输出块：`metadata`、`defaults`、`class_hierarchy`、`properties`、`editor_state`。
+- 第 1 层真实内容：所有可编辑反射属性、普通结构体、资源引用、安全数组/映射/集合。
+- 第 2 层真实内容：默认无独立结构层，除非具体资产类内部显式定义命名集合。
+- 第 3 层真实内容：Instanced Subobject 图、未知自定义 BulkData、包/类身份底层区。
+- 截至 `2026-03-24` 的初始化状态：同样是“模型已初始化、writer 未初始化”；`can_patch=false`。
+- 未初始化项与原因：需要一个足够安全的通用属性 writer，同时又不能误写 Instanced Subobject 深层结构。
 
 ### `CurveFloat`
 
-- 第 1 层：事件曲线标志、普通描述字段
-- 第 2 层：Key 集合、时间/数值/切线/权重结构
-- 第 3 层：Cook 后查表缓存、派生曲线缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`keys`、`editor_state`。
+- 第 1 层真实内容：事件曲线标志、普通描述字段。
+- 第 2 层真实内容：Key 集合、时间/数值/切线/权重结构。
+- 第 3 层真实内容：Cook 后查表缓存、派生曲线缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/keys`，`can_patch=false`。
+- 未初始化项与原因：Curve 资产写入本身不难，但 Key 集合属于典型结构层，需要单独 writer 和顺序回滚能力。
 
 ### `CurveLinearColor`
 
-- 第 1 层：色彩调整参数、普通描述字段
-- 第 2 层：RGBA 四条曲线的 Key 集合
-- 第 3 层：Cook 后查表缓存、派生曲线缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`adjustments`、`curves`、`editor_state`。`curves` 里真实按 `r/g/b/a` 四条曲线展开。
+- 第 1 层真实内容：色彩调整参数、普通描述字段。
+- 第 2 层真实内容：RGBA 四条曲线的 Key 集合。
+- 第 3 层真实内容：Cook 后查表缓存、派生曲线缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，声明根已拆到 `/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`，但 `can_patch=false`。
+- 未初始化项与原因：结构对象已经分层得很清楚，但目前还没有真正的曲线 key writer。
 
 ---
 
@@ -328,31 +394,87 @@
 
 ### `LevelSequence`
 
-- 第 1 层：播放设置、导演蓝图引用、已有 Track/Section 的普通属性、显示率等普通配置
-- 第 2 层：Binding、Track、Section、Channel、Key、Folder、SubSequence、CameraCut、事件轨结构
-- 第 3 层：编译后 Evaluation Field、运行时 Spawn/Binding 缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`bindings`、`tracks`、`folders`、`marked_frames`、`editor_state`。导出器里 `bindings` 真实细分为 `spawnables`、`possessables`、`object_bindings`，`tracks` 真实细分 `master_tracks`。
+- 第 1 层真实内容：播放设置、导演蓝图引用、已有 Track/Section 的普通属性、显示率等普通配置。
+- 第 2 层真实内容：Binding、Track、Section、Channel、Key、Folder、SubSequence、CameraCut、事件轨结构。
+- 第 3 层真实内容：编译后 Evaluation Field、运行时 Spawn/Binding 缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明根含 `/sub_sequences`、`/camera_cuts`，但真实顶层当前还是统一落在 `tracks` 内；`can_patch=false`。
+- 未初始化项与原因：导出已经足够分析序列结构，但声明路由还需要和真实 track 结构进一步对齐，才能开始做 writer 和结构回滚。
 
 ### `NiagaraSystem`
 
-- 第 1 层：系统级参数、Warmup、Fixed Bounds、随机种子、已有发射器实例参数、已有暴露参数默认值
-- 第 2 层：Emitter Handle 集合、系统级绑定结构、系统层脚本与结构关系
-- 第 3 层：编译后 VM 字节码、Shader 缓存、运行时快速迭代缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`。
+- 第 1 层真实内容：系统级参数、Warmup、Fixed Bounds、随机种子、已有发射器实例参数、已有用户参数默认值。
+- 第 2 层真实内容：Emitter Handle 集合、系统级绑定结构、系统层脚本与结构关系。
+- 第 3 层真实内容：编译后 VM 字节码、Shader 缓存、运行时快速迭代缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明路由里有 `/system_bindings`，但当前真实导出顶层没有单独 `system_bindings` 块；`can_patch=false`。
+- 未初始化项与原因：NiagaraSystem 的读取深度已经不错，但系统绑定结构还没独立导出，导致 Layer 2 还只是声明层。
 
 ### `NiagaraEmitter`
 
-- 第 1 层：元数据、库可见性、版本信息、已有模块参数值、已有渲染器参数值
-- 第 2 层：模块栈、Renderer、Event Handler、Simulation Stage、脚本图结构
-- 第 3 层：编译后 VM 字节码、脚本缓存、Shader 派生缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`fixed_bounds`、`versioning`、`parent_emitter`、`parent_at_last_merge`、`scratch_pad_scripts`、`parent_scratch_pad_scripts`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`。
+- 第 1 层真实内容：元数据、库可见性、版本信息、已有模块参数值、已有渲染器参数值。
+- 第 2 层真实内容：模块栈、Renderer、Event Handler、Simulation Stage、脚本图结构。
+- 第 3 层真实内容：编译后 VM 字节码、脚本缓存、Shader 派生缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，路由声明已经较细，但 `can_patch=false`。
+- 未初始化项与原因：NiagaraEmitter 是典型的“导出比写入容易得多”的资产；如果没有专用结构 writer，模块栈和脚本结构根本不能安全回写。
 
 ### `NiagaraParameterCollection`
 
-- 第 1 层：已有参数默认值、已有参数普通元数据
-- 第 2 层：参数定义集合增删改、命名结构调整
-- 第 3 层：默认实例运行时缓冲、参数布局缓存
-- 当前状态：深度读取已支持，写层尚未正式初始化
+- 真实输出块：`metadata`、`defaults`、`parameters`、`default_instance`、`editor_state`。导出器内部还能看到 `overridden_parameters`。
+- 第 1 层真实内容：已有参数默认值、已有参数普通元数据、默认实例的安全参数值。
+- 第 2 层真实内容：参数定义集合增删改、命名结构调整。
+- 第 3 层真实内容：默认实例运行时缓冲、参数布局缓存。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/parameters`、`/default_instance`，`can_patch=false`。
+- 未初始化项与原因：与 MPC 类似，定义集合与默认实例是两个层面，目前都还没接 writer。
+
+---
+
+## 4.7 初始化核查结果
+
+截至 `2026-03-24`，真实状态可以分成三档：
+
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialInstance`、`MaterialParameterCollection`、`Texture2D`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`World`、`PhysicsAsset`、`BehaviorTree`、`BlackboardData`、`StateTree`、`InputAction`、`InputMappingContext`、`PrimaryDataAsset`、`DataAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
+
+当前真正已经初始化到代码执行层的内容：
+
+- `Blueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/components/<component>/properties/<field>`。
+- `Blueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
+- `AnimBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`。
+- `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
+- `WidgetBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
+
+当前已经声明但还没初始化的内容，可以按原因分成 5 类：
+
+- `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
+- Layer 1 无正式 writer：例如 `Material`、`Texture2D`、`InputAction`、`DataAsset` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
+- Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
+- 导出块与声明路由未完全对齐：`Skeleton:/slots`、`PhysicsAsset:/profiles`、`StaticMesh:/simple_collision`、`SkeletalMesh:/named_elements`、`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
+- 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
+
+## 4.8 从“声明”推进到“可执行”的当前进展
+
+本轮已经在源码层补上的共性能力：
+
+- 第 1 层 / 第 2 层 路由识别：新增了通用 patch path 分层匹配，能把请求路径映射到具体层。
+- 第 3 层统一拒绝：新增了通用 Layer 3 / 非声明路径拒绝逻辑，不再只依赖各 writer 自己报“路径不存在”。
+- “声明但未执行”的明确错误：当路径命中声明层但该层还没接 writer 时，会走统一的“declared only / not executable yet”错误路径。
+- 审计按层补全：源码里已把 `diff` 变更按层打标，并新增 `layer_summary` 到 patch 返回与 audit record。
+- 回滚按层补全：源码里已给 `revert_audit` 加入三层模型路径校验，并生成按层摘要。
+
+但这 5 件事并没有让“所有资产立刻可写”，原因是三层模型分两部分：
+
+- 一部分是“模型与治理层”，即路径分层、显式拒绝、审计摘要、回滚校验；这一层本轮已经推进。
+- 另一部分是“资产 writer 实现层”，即每种资产自己的 Layer 1 属性写入器和 Layer 2 结构 writer；这一层目前仍然只有 `Blueprint / AnimBlueprint / WidgetBlueprint` 进入部分可执行阶段。
+
+因此，从现在开始真正的后续开发顺序应该是：
+
+1. 先消除“声明路由”和“真实导出块”的命名/结构错位。
+2. 先补每种资产的 Layer 1 writer。
+3. 再补每种资产的 Layer 2 structure writer。
+4. 每补一种 writer，就把该资产的 `layer_summary`、审计快照和回滚烟测一起补上。
 
 ---
 
@@ -452,14 +574,16 @@
 
 ## 8. 当前结论
 
-当前插件的真实状态不是“三层模型还没开始”，而是：
+当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
-- 三层模型已经在 `Blueprint / AnimBlueprint / WidgetBlueprint` 上开始落地
-- 但尚未完成“全资产统一分层初始化”
-- 目前多数资产仍处于“深度读取已完成，但写层尚未正式初始化”的阶段
+- 全部目标资产都已经进入三层模型声明范围。
+- `Blueprint / AnimBlueprint / WidgetBlueprint` 已经进入“部分可执行”阶段。
+- 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
+- 目前多数资产仍然停留在“读取完成、模型声明完成、writer 未完成”的阶段。
 
-因此，接下来的工作应严格拆成两步：
+因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 
-1. 让所有目标资产进入三层模型范围
-2. 为每类资产完成正式的三层初始化，而不是继续做零散字段适配
+1. 先把每类资产的导出块和声明路由彻底对齐。
+2. 再按资产逐个补齐 Layer 1 writer、Layer 2 writer、按层审计、按层回滚和烟测。
 
+注：本轮新增的通用三层执行逻辑已经通过源码编译；如果要在当前正在运行的 Unreal Editor HTTP 服务里看到新错误码和 `layer_summary`，需要重载或重启当前编辑器会话。

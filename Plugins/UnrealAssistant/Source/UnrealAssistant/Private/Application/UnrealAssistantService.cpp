@@ -15,6 +15,7 @@
 #include "Misc/PackageName.h"
 #include "Patching/UnrealAssistantAssetPatchDispatcher.h"
 #include "Patching/UnrealAssistantAssetPatchTypes.h"
+#include "Patching/UnrealAssistantPatchLayering.h"
 #include "Settings/UnrealAssistantSettings.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/TopLevelAssetPath.h"
@@ -375,7 +376,7 @@ namespace
 					FString::Printf(TEXT("Patch entry %d is missing a non-empty path field."), Index),
 					FString(),
 					FString::Printf(TEXT("patch[%d].path"), Index),
-					TEXT("Use an exported writable Blueprint patch path.")
+					TEXT("Use export_asset_json first, then patch one of the declared writable paths.")
 				};
 				return false;
 			}
@@ -447,6 +448,10 @@ namespace
 		{
 			ResultObject->SetObjectField(TEXT("preview_diff"), PatchResult.PreviewDiff);
 		}
+		if (PatchResult.LayerSummary.IsValid())
+		{
+			ResultObject->SetObjectField(TEXT("layer_summary"), PatchResult.LayerSummary);
+		}
 		if (PatchResult.CompileResult.IsValid())
 		{
 			ResultObject->SetObjectField(TEXT("compile_result"), PatchResult.CompileResult);
@@ -507,6 +512,10 @@ namespace
 		{
 			AuditRecord->SetObjectField(TEXT("diff"), PatchResult.PreviewDiff);
 		}
+		if (PatchResult.LayerSummary.IsValid())
+		{
+			AuditRecord->SetObjectField(TEXT("layer_summary"), PatchResult.LayerSummary);
+		}
 		if (PatchResult.CompileResult.IsValid())
 		{
 			AuditRecord->SetObjectField(TEXT("compile_result"), PatchResult.CompileResult);
@@ -519,6 +528,27 @@ namespace
 		AuditRecord->SetArrayField(TEXT("warnings"), MakeWarningArray(PatchResult.Warnings));
 
 		return AuditRecord;
+	}
+
+	void AddPatchFailureContextFields(
+		const TSharedPtr<FJsonObject>& ResultObject,
+		const FAssetData& AssetData,
+		const FUnrealAssistantAssetSupport& AssetSupport,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		const FString& CommandName,
+		const bool bDryRun)
+	{
+		ResultObject->SetStringField(TEXT("command"), CommandName);
+		AddAssetSummaryFields(ResultObject, AssetData);
+		ResultObject->SetStringField(TEXT("asset_type"), AssetSupport.AssetType);
+		ResultObject->SetBoolField(TEXT("dry_run"), bDryRun);
+		ResultObject->SetNumberField(TEXT("requested_operation_count"), PatchOperations.Num());
+		ResultObject->SetNumberField(TEXT("planned_change_count"), 0);
+
+		if (const TSharedPtr<FJsonObject> LayerSummary = UnrealAssistant::Patching::BuildLayerAuditSummary(AssetSupport, PatchOperations, nullptr))
+		{
+			ResultObject->SetObjectField(TEXT("layer_summary"), LayerSummary);
+		}
 	}
 
 	bool TryBuildInversePatchOperationsFromAudit(
@@ -1072,17 +1102,27 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteApplyPatch(const
 		return Response;
 	}
 
+	const FUnrealAssistantAssetSupport AssetSupport = FUnrealAssistantAssetExporter::DescribeSupport(AssetData);
+	TArray<FUnrealAssistantCommandError> LayerValidationErrors;
+	if (!UnrealAssistant::Patching::TryValidatePatchOperationsAgainstThreeLayerModel(AssetSupport, PatchOperations, LayerValidationErrors))
+	{
+		Response.Summary = TEXT("apply_patch rejected one or more non-executable three-layer routes.");
+		Response.Errors = MoveTemp(LayerValidationErrors);
+		AddPatchFailureContextFields(Response.Result, AssetData, AssetSupport, PatchOperations, UnrealAssistant::Protocol::ApplyPatchCommand, Request.bDryRun);
+		return Response;
+	}
+
 	if (!FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(AssetData))
 	{
-		const FString AssetType = FUnrealAssistantAssetExporter::DescribeSupport(AssetData).AssetType;
 		Response.Summary = TEXT("apply_patch currently does not support the requested asset type.");
 		Response.Errors.Add({
 			TEXT("UNSUPPORTED_ASSET_TYPE"),
-			FString::Printf(TEXT("Asset '%s' (%s) is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString(), *AssetType),
+			FString::Printf(TEXT("Asset '%s' (%s) is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString(), *AssetSupport.AssetType),
 			AssetData.PackageName.ToString(),
 			TEXT("asset_path"),
-			TEXT("Patch support is currently enabled for Blueprint and WidgetBlueprint assets.")
+			UnrealAssistant::Patching::BuildPatchSupportHint(AssetSupport)
 		});
+		AddPatchFailureContextFields(Response.Result, AssetData, AssetSupport, PatchOperations, UnrealAssistant::Protocol::ApplyPatchCommand, Request.bDryRun);
 		return Response;
 	}
 
@@ -1103,6 +1143,9 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteApplyPatch(const
 	{
 		PatchResult.Errors.Add(PatchError);
 	}
+
+	UnrealAssistant::Patching::DecorateDiffWithLayerMetadata(AssetSupport, PatchResult.PreviewDiff);
+	PatchResult.LayerSummary = UnrealAssistant::Patching::BuildLayerAuditSummary(AssetSupport, PatchOperations, PatchResult.PreviewDiff);
 
 	Response.Errors = PatchResult.Errors;
 	Response.Warnings = PatchResult.Warnings;
@@ -1298,16 +1341,16 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRevertAudit(cons
 		return Response;
 	}
 
+	const FUnrealAssistantAssetSupport AssetSupport = FUnrealAssistantAssetExporter::DescribeSupport(AssetData);
 	if (!FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(AssetData))
 	{
-		const FString UnsupportedAssetType = FUnrealAssistantAssetExporter::DescribeSupport(AssetData).AssetType;
 		Response.Summary = TEXT("revert_audit currently does not support the requested asset type.");
 		Response.Errors.Add({
 			TEXT("ROLLBACK_FAILED"),
-			FString::Printf(TEXT("Asset '%s' (%s) is not supported by the current patch dispatcher."), *AuditAssetPath, *UnsupportedAssetType),
+			FString::Printf(TEXT("Asset '%s' (%s) is not supported by the current patch dispatcher."), *AuditAssetPath, *AssetSupport.AssetType),
 			AuditAssetPath,
 			TEXT("asset_path"),
-			TEXT("Rollback support is currently enabled for Blueprint and WidgetBlueprint assets.")
+			UnrealAssistant::Patching::BuildPatchSupportHint(AssetSupport)
 		});
 		return Response;
 	}
@@ -1318,6 +1361,15 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRevertAudit(cons
 	{
 		Response.Summary = TEXT("revert_audit could not build inverse operations from the audit record.");
 		Response.Errors.Add(InverseError);
+		return Response;
+	}
+
+	TArray<FUnrealAssistantCommandError> LayerValidationErrors;
+	if (!UnrealAssistant::Patching::TryValidatePatchOperationsAgainstThreeLayerModel(AssetSupport, InversePatchOperations, LayerValidationErrors))
+	{
+		Response.Summary = TEXT("revert_audit rejected one or more non-executable three-layer routes.");
+		Response.Errors = MoveTemp(LayerValidationErrors);
+		AddPatchFailureContextFields(Response.Result, AssetData, AssetSupport, InversePatchOperations, UnrealAssistant::Protocol::RevertAuditCommand, Request.bDryRun);
 		return Response;
 	}
 
@@ -1341,6 +1393,9 @@ FUnrealAssistantCommandResponse FUnrealAssistantService::ExecuteRevertAudit(cons
 	{
 		PatchResult.Errors.Add(PatchError);
 	}
+
+	UnrealAssistant::Patching::DecorateDiffWithLayerMetadata(AssetSupport, PatchResult.PreviewDiff);
+	PatchResult.LayerSummary = UnrealAssistant::Patching::BuildLayerAuditSummary(AssetSupport, InversePatchOperations, PatchResult.PreviewDiff);
 
 	Response.Errors = PatchResult.Errors;
 	Response.Warnings = PatchResult.Warnings;

@@ -19,6 +19,7 @@ struct FUnrealAssistantAssetPatchResult
 	TSharedPtr<FJsonObject> AfterPreviewSnapshot;
 	TSharedPtr<FJsonObject> AfterSnapshot;
 	TSharedPtr<FJsonObject> PreviewDiff;
+	TSharedPtr<FJsonObject> LayerSummary;
 	TSharedPtr<FJsonObject> CompileResult;
 	TSharedPtr<FJsonObject> SaveResult;
 	TArray<FUnrealAssistantCommandError> Errors;
