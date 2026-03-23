@@ -1943,6 +1943,55 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeInputActionThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("description"),
+						TEXT("value type"),
+						TEXT("trigger flags"),
+						TEXT("consume rules"),
+						TEXT("player mappable settings"),
+						TEXT("existing trigger and modifier scalar parameters")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/player_mappable_settings/<field>"),
+						TEXT("/triggers/<trigger>/properties/<field>"),
+						TEXT("/modifiers/<modifier>/properties/<field>")
+					},
+					{},
+					TEXT("InputAction layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("trigger collections"),
+						TEXT("modifier collections"),
+						TEXT("trigger and modifier ordering")
+					},
+					{
+						TEXT("/triggers"),
+						TEXT("/modifiers")
+					},
+					{},
+					TEXT("InputAction structural edits remain declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("runtime input parsing cache"),
+						TEXT("temporary mapping state")
+					})
+			},
+			TEXT("InputAction is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2302,12 +2351,17 @@ namespace
 
 		if (AssetClass == InputActionAssetClass)
 		{
-			return MakeSupport(TEXT("InputAction"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/player_mappable_settings"),
-				TEXT("/triggers"),
-				TEXT("/modifiers")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("InputAction"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/player_mappable_settings"),
+					TEXT("/triggers"),
+					TEXT("/modifiers")
+				},
+				{},
+				MakeInputActionThreeLayerModel());
 		}
 
 		if (AssetClass == InputMappingContextAssetClass)
