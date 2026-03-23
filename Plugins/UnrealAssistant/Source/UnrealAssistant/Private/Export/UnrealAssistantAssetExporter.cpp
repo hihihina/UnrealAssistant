@@ -1888,6 +1888,61 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeStateTreeThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("existing evaluator, task, and condition parameter values"),
+						TEXT("schema references"),
+						TEXT("default parameters"),
+						TEXT("general settings")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/schema"),
+						TEXT("/parameters/<parameter>"),
+						TEXT("/evaluators/<entry>/properties/<field>"),
+						TEXT("/global_tasks/<entry>/properties/<field>"),
+						TEXT("/states/.../properties/<field>")
+					},
+					{},
+					TEXT("StateTree layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("state hierarchy"),
+						TEXT("transitions"),
+						TEXT("task, evaluator, and condition collections"),
+						TEXT("property-binding collections"),
+						TEXT("subtree structure")
+					},
+					{
+						TEXT("/states"),
+						TEXT("/evaluators"),
+						TEXT("/global_tasks"),
+						TEXT("/bindings")
+					},
+					{},
+					TEXT("StateTree structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compiled state table"),
+						TEXT("compiled node table"),
+						TEXT("hash caches"),
+						TEXT("runtime layout")
+					})
+			},
+			TEXT("StateTree is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2229,15 +2284,20 @@ namespace
 
 		if (AssetClass == StateTreeAssetClass)
 		{
-			return MakeSupport(TEXT("StateTree"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/schema"),
-				TEXT("/parameters"),
-				TEXT("/evaluators"),
-				TEXT("/global_tasks"),
-				TEXT("/bindings"),
-				TEXT("/states")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("StateTree"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/schema"),
+					TEXT("/parameters"),
+					TEXT("/evaluators"),
+					TEXT("/global_tasks"),
+					TEXT("/bindings"),
+					TEXT("/states")
+				},
+				{},
+				MakeStateTreeThreeLayerModel());
 		}
 
 		if (AssetClass == InputActionAssetClass)
