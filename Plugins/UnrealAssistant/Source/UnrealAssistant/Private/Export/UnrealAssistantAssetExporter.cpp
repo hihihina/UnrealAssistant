@@ -2352,6 +2352,48 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeNiagaraParameterCollectionThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("existing parameter default values"),
+						TEXT("existing parameter metadata")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/parameters/<parameter>"),
+						TEXT("/default_instance/<field>")
+					},
+					{},
+					TEXT("NiagaraParameterCollection layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("parameter definition add/remove/update"),
+						TEXT("parameter naming-structure adjustments")
+					},
+					{
+						TEXT("/parameters")
+					},
+					{},
+					TEXT("NiagaraParameterCollection structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("default-instance runtime buffer"),
+						TEXT("parameter layout cache")
+					})
+			},
+			TEXT("NiagaraParameterCollection is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2862,11 +2904,16 @@ namespace
 
 		if (AssetClass == NiagaraParameterCollectionAssetClass)
 		{
-			return MakeSupport(TEXT("NiagaraParameterCollection"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/parameters"),
-				TEXT("/default_instance")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("NiagaraParameterCollection"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/parameters"),
+					TEXT("/default_instance")
+				},
+				{},
+				MakeNiagaraParameterCollectionThreeLayerModel());
 		}
 
 		if (AssetClass == NiagaraSystemAssetClass)
