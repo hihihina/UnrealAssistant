@@ -2131,23 +2131,25 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeDataAssetThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			false,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("all editable reflected properties"),
-						TEXT("general structs"),
-						TEXT("asset references"),
-						TEXT("safe arrays, maps, and sets")
+						TEXT("scalar and enum properties"),
+						TEXT("text, string, and name properties"),
+						TEXT("hard object reference properties"),
+						TEXT("arrays of supported values")
 					},
 					{
-						TEXT("/defaults/<field>"),
 						TEXT("/properties/<field>")
 					},
-					{},
-					TEXT("DataAsset currently exposes declaration-only property routes.")
+					{
+						TEXT("/properties/<field>")
+					},
+					TEXT("DataAsset now has a live reflected layer-1 writer for top-level editable properties. Unsupported nested structs and complex containers still return explicit errors.")
 				),
 				MakeLayerTwoNotApplicableDescriptor(TEXT("DataAsset has no independent layer-2 topology by default. Concrete subclasses with named collections may later opt into a lightweight structural layer.")),
 				MakeLayerThreeDescriptor(
@@ -2157,7 +2159,7 @@ namespace
 						TEXT("package and class identity internals")
 					})
 			},
-			TEXT("DataAsset is now explicitly classified as a layer-1-only asset unless a concrete subclass introduces a named structural collection.")
+			TEXT("DataAsset now has an executable reflected layer-1 writer and remains a layer-1-only asset unless a concrete subclass introduces a named structural collection.")
 		);
 	}
 
@@ -2878,10 +2880,11 @@ namespace
 				TEXT("DataAsset"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
 					TEXT("/properties")
 				},
-				{},
+				{
+					TEXT("/properties")
+				},
 				MakeDataAssetThreeLayerModel());
 		}
 
