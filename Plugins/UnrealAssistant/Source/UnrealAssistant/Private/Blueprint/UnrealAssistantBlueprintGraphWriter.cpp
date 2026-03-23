@@ -29,7 +29,7 @@
 
 namespace
 {
-	constexpr const TCHAR* BlueprintGraphPatchHint = TEXT("Use export_asset_json first and patch supported Blueprint graph routes under /graphs/<graph_family>/<graph_name_or_guid>/...");
+	constexpr const TCHAR* BlueprintGraphPatchHint = TEXT("Use export_asset_json first and patch supported Blueprint graph routes under /graphs/<graph_family>/<graph_name_or_guid>/...; nested subgraphs are best targeted by graph_guid.");
 	constexpr const TCHAR* LinkSeparator = TEXT("->");
 
 	enum class EUnrealAssistantBlueprintGraphTargetKind : uint8
@@ -366,6 +366,45 @@ namespace
 			(GraphObject->TryGetStringField(TEXT("object_path"), Value) && Value == GraphKey);
 	}
 
+	bool TryFindGraphSnapshotObjectRecursive(
+		const TSharedPtr<FJsonObject>& GraphObject,
+		const FString& GraphKey,
+		TSharedPtr<FJsonObject>& OutGraphObject)
+	{
+		OutGraphObject.Reset();
+		if (!GraphObject.IsValid())
+		{
+			return false;
+		}
+
+		if (MatchesGraphKey(GraphObject, GraphKey))
+		{
+			OutGraphObject = GraphObject;
+			return true;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* SubgraphsArray = nullptr;
+		if (!GraphObject->TryGetArrayField(TEXT("subgraphs"), SubgraphsArray) || SubgraphsArray == nullptr)
+		{
+			return false;
+		}
+
+		for (const TSharedPtr<FJsonValue>& SubgraphValue : *SubgraphsArray)
+		{
+			if (!SubgraphValue.IsValid() || SubgraphValue->Type != EJson::Object)
+			{
+				continue;
+			}
+
+			if (TryFindGraphSnapshotObjectRecursive(SubgraphValue->AsObject(), GraphKey, OutGraphObject))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	bool TryFindGraphSnapshotObject(
 		const TSharedPtr<FJsonObject>& Snapshot,
 		const FString& GraphFamily,
@@ -393,10 +432,8 @@ namespace
 				continue;
 			}
 
-			const TSharedPtr<FJsonObject> GraphObject = GraphValue->AsObject();
-			if (MatchesGraphKey(GraphObject, GraphKey))
+			if (TryFindGraphSnapshotObjectRecursive(GraphValue->AsObject(), GraphKey, OutGraphObject))
 			{
-				OutGraphObject = GraphObject;
 				return true;
 			}
 		}
@@ -661,11 +698,12 @@ namespace
 			return false;
 		}
 
-		for (UEdGraph* Graph : Graphs)
+		TFunction<bool(UEdGraph*)> TryResolveGraphRecursive;
+		TryResolveGraphRecursive = [&TryResolveGraphRecursive, &GraphKey, &OutGraph](UEdGraph* Graph) -> bool
 		{
 			if (Graph == nullptr)
 			{
-				continue;
+				return false;
 			}
 
 			const FString GraphGuid = Graph->GraphGuid.ToString(EGuidFormats::DigitsWithHyphensLower);
@@ -674,9 +712,27 @@ namespace
 				OutGraph = Graph;
 				return true;
 			}
+
+			for (UEdGraph* Subgraph : Graph->SubGraphs)
+			{
+				if (TryResolveGraphRecursive(Subgraph))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		};
+
+		for (UEdGraph* Graph : Graphs)
+		{
+			if (TryResolveGraphRecursive(Graph))
+			{
+				return true;
+			}
 		}
 
-		OutReason = FString::Printf(TEXT("Graph '%s' was not found under '%s'."), *GraphKey, *GraphFamily);
+		OutReason = FString::Printf(TEXT("Graph '%s' was not found under '%s'. Use the exported graph_guid for nested subgraphs."), *GraphKey, *GraphFamily);
 		return false;
 	}
 

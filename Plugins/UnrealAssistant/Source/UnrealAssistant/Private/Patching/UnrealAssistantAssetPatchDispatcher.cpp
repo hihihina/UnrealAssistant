@@ -10,13 +10,29 @@
 namespace
 {
 	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
+	constexpr const TCHAR* AnimBlueprintAssetClass = TEXT("/Script/Engine.AnimBlueprint");
 	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
+
+	bool IsBlueprintPatchAssetClass(const FString& AssetClass)
+	{
+		return AssetClass == BlueprintAssetClass || AssetClass == AnimBlueprintAssetClass;
+	}
+
+	FString GetBlueprintPatchAssetLabel(const FString& AssetClass)
+	{
+		if (AssetClass == AnimBlueprintAssetClass)
+		{
+			return TEXT("AnimBlueprint");
+		}
+
+		return TEXT("Blueprint");
+	}
 }
 
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return AssetClass == BlueprintAssetClass || AssetClass == WidgetBlueprintAssetClass;
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass;
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -36,17 +52,18 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
 
-	if (AssetClass == BlueprintAssetClass)
+	if (IsBlueprintPatchAssetClass(AssetClass))
 	{
 		UBlueprint* Blueprint = Cast<UBlueprint>(AssetData.GetAsset());
 		if (Blueprint == nullptr)
 		{
+			const FString AssetLabel = GetBlueprintPatchAssetLabel(AssetClass);
 			OutError = {
 				TEXT("ASSET_LOAD_FAILED"),
-				FString::Printf(TEXT("Blueprint asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				FString::Printf(TEXT("%s asset '%s' could not be loaded."), *AssetLabel, *AssetData.PackageName.ToString()),
 				AssetData.PackageName.ToString(),
 				TEXT("asset_path"),
-				TEXT("Open the Blueprint once in the editor or ensure it compiles cleanly, then retry.")
+				FString::Printf(TEXT("Open the %s once in the editor or ensure it compiles cleanly, then retry."), *AssetLabel)
 			};
 			return false;
 		}
@@ -93,7 +110,7 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
 		AssetData.PackageName.ToString(),
 		TEXT("asset_path"),
-		TEXT("Patch support is currently enabled for Blueprint and WidgetBlueprint assets.")
+		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, and WidgetBlueprint assets.")
 	};
 	return false;
 }
