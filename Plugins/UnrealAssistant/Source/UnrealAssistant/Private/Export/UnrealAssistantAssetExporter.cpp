@@ -1972,11 +1972,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeInputActionThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("description"),
 						TEXT("value type"),
@@ -1986,13 +1986,27 @@ namespace
 						TEXT("existing trigger and modifier scalar parameters")
 					},
 					{
-						TEXT("/defaults/<field>"),
+						TEXT("/defaults/action_description"),
+						TEXT("/defaults/value_type"),
+						TEXT("/defaults/accumulation_behavior"),
+						TEXT("/defaults/trigger_when_paused"),
+						TEXT("/defaults/consume_input"),
+						TEXT("/defaults/consumes_action_and_axis_mappings"),
+						TEXT("/defaults/reserve_all_mappings"),
 						TEXT("/player_mappable_settings/<field>"),
 						TEXT("/triggers/<trigger>/properties/<field>"),
 						TEXT("/modifiers/<modifier>/properties/<field>")
 					},
-					{},
-					TEXT("InputAction layer-1 routes are declared only.")
+					{
+						TEXT("/defaults/action_description"),
+						TEXT("/defaults/value_type"),
+						TEXT("/defaults/accumulation_behavior"),
+						TEXT("/defaults/trigger_when_paused"),
+						TEXT("/defaults/consume_input"),
+						TEXT("/defaults/consumes_action_and_axis_mappings"),
+						TEXT("/defaults/reserve_all_mappings")
+					},
+					TEXT("InputAction now has a live defaults-layer writer. Player-mappable settings and trigger/modifier property routes remain declaration-only in layer 1 for now.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2014,7 +2028,7 @@ namespace
 						TEXT("temporary mapping state")
 					})
 			},
-			TEXT("InputAction is now initialized into the three-layer model.")
+			TEXT("InputAction now has an executable defaults-focused layer-1 writer while structural edits remain declaration-only.")
 		);
 	}
 
@@ -2800,12 +2814,14 @@ namespace
 				TEXT("InputAction"),
 				TEXT("deep_structured"),
 				{
+					TEXT("/defaults")
+				},
+				{
 					TEXT("/defaults"),
 					TEXT("/player_mappable_settings"),
 					TEXT("/triggers"),
 					TEXT("/modifiers")
 				},
-				{},
 				MakeInputActionThreeLayerModel());
 		}
 

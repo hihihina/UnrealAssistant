@@ -3,18 +3,21 @@
 #include "AssetRegistry/AssetData.h"
 #include "Blueprint/UnrealAssistantBlueprintWriter.h"
 #include "Export/UnrealAssistantAssetExporter.h"
+#include "Input/UnrealAssistantInputActionWriter.h"
 #include "Material/UnrealAssistantMaterialInstanceWriter.h"
 #include "Texture/UnrealAssistantTexture2DWriter.h"
 #include "Widget/UnrealAssistantWidgetBlueprintWriter.h"
 #include "WidgetBlueprint.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Texture2D.h"
+#include "InputAction.h"
 #include "Materials/MaterialInstanceConstant.h"
 
 namespace
 {
 	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
 	constexpr const TCHAR* AnimBlueprintAssetClass = TEXT("/Script/Engine.AnimBlueprint");
+	constexpr const TCHAR* InputActionAssetClass = TEXT("/Script/EnhancedInput.InputAction");
 	constexpr const TCHAR* MaterialInstanceAssetClass = TEXT("/Script/Engine.MaterialInstanceConstant");
 	constexpr const TCHAR* Texture2DAssetClass = TEXT("/Script/Engine.Texture2D");
 	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
@@ -38,7 +41,7 @@ namespace
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass;
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass || AssetClass == InputActionAssetClass;
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -163,12 +166,38 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 			OutResult);
 	}
 
+	if (AssetClass == InputActionAssetClass)
+	{
+		UInputAction* InputAction = Cast<UInputAction>(AssetData.GetAsset());
+		if (InputAction == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("InputAction asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the InputAction once in the editor or ensure it loads cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantInputActionWriter::ExecutePatch(
+			AssetData,
+			InputAction,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
 	OutError = {
 		TEXT("UNSUPPORTED_ASSET_TYPE"),
 		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
 		AssetData.PackageName.ToString(),
 		TEXT("asset_path"),
-		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, MaterialInstance, and Texture2D assets.")
+		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, MaterialInstance, Texture2D, and InputAction assets.")
 	};
 	return false;
 }
