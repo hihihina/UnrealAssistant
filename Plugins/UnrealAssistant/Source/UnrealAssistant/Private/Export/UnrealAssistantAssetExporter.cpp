@@ -1179,6 +1179,59 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeAnimSequenceThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("rate_scale"),
+						TEXT("additive configuration"),
+						TEXT("root motion configuration"),
+						TEXT("retarget source"),
+						TEXT("general sequence settings")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/additive/<field>"),
+						TEXT("/root_motion/<field>")
+					},
+					{},
+					TEXT("AnimSequence property-layer routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("notify and notify-state collections"),
+						TEXT("sync marker collections"),
+						TEXT("attribute tracks"),
+						TEXT("curve keys"),
+						TEXT("property-entry arrangement")
+					},
+					{
+						TEXT("/notifies"),
+						TEXT("/sync_markers"),
+						TEXT("/curves"),
+						TEXT("/attribute_tracks")
+					},
+					{},
+					TEXT("AnimSequence structural edits remain disabled until the writer and rollback flow are formalized.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("raw bone tracks"),
+						TEXT("compressed tracks"),
+						TEXT("imported source data"),
+						TEXT("platform-derived animation caches")
+					})
+			},
+			TEXT("AnimSequence is now declared under the three-layer model with no active write routes yet.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1391,13 +1444,20 @@ namespace
 
 		if (AssetClass == AnimSequenceAssetClass)
 		{
-			return MakeSupport(TEXT("AnimSequence"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/additive"),
-				TEXT("/root_motion"),
-				TEXT("/notifies"),
-				TEXT("/sync_markers")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("AnimSequence"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/additive"),
+					TEXT("/root_motion"),
+					TEXT("/notifies"),
+					TEXT("/sync_markers"),
+					TEXT("/curves"),
+					TEXT("/attribute_tracks")
+				},
+				{},
+				MakeAnimSequenceThreeLayerModel());
 		}
 
 		if (AssetClass == BlendSpaceAssetClass)
