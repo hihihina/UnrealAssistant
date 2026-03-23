@@ -3,14 +3,17 @@
 #include "AssetRegistry/AssetData.h"
 #include "Blueprint/UnrealAssistantBlueprintWriter.h"
 #include "Export/UnrealAssistantAssetExporter.h"
+#include "Material/UnrealAssistantMaterialInstanceWriter.h"
 #include "Widget/UnrealAssistantWidgetBlueprintWriter.h"
 #include "WidgetBlueprint.h"
 #include "Engine/Blueprint.h"
+#include "Materials/MaterialInstanceConstant.h"
 
 namespace
 {
 	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
 	constexpr const TCHAR* AnimBlueprintAssetClass = TEXT("/Script/Engine.AnimBlueprint");
+	constexpr const TCHAR* MaterialInstanceAssetClass = TEXT("/Script/Engine.MaterialInstanceConstant");
 	constexpr const TCHAR* WidgetBlueprintAssetClass = TEXT("/Script/UMGEditor.WidgetBlueprint");
 
 	bool IsBlueprintPatchAssetClass(const FString& AssetClass)
@@ -32,7 +35,7 @@ namespace
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass;
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == MaterialInstanceAssetClass;
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -105,12 +108,38 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 			OutResult);
 	}
 
+	if (AssetClass == MaterialInstanceAssetClass)
+	{
+		UMaterialInstanceConstant* MaterialInstance = Cast<UMaterialInstanceConstant>(AssetData.GetAsset());
+		if (MaterialInstance == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("MaterialInstance asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the MaterialInstance once in the editor or ensure it loads cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantMaterialInstanceWriter::ExecutePatch(
+			AssetData,
+			MaterialInstance,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
 	OutError = {
 		TEXT("UNSUPPORTED_ASSET_TYPE"),
 		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
 		AssetData.PackageName.ToString(),
 		TEXT("asset_path"),
-		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, and WidgetBlueprint assets.")
+		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, and MaterialInstance assets.")
 	};
 	return false;
 }

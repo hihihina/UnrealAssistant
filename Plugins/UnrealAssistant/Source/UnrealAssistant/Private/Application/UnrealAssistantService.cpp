@@ -627,9 +627,16 @@ namespace
 			}
 
 			FUnrealAssistantPatchOperation Operation;
-			Operation.Op = TEXT("replace");
 			Operation.Path = Path;
-			Operation.Value = CloneJsonValue(*BeforeValue);
+			if ((*BeforeValue).IsValid() && ((*BeforeValue)->Type == EJson::Null || (*BeforeValue)->Type == EJson::None))
+			{
+				Operation.Op = TEXT("remove");
+			}
+			else
+			{
+				Operation.Op = TEXT("replace");
+				Operation.Value = CloneJsonValue(*BeforeValue);
+			}
 			OutPatchOperations.Add(MoveTemp(Operation));
 		}
 

@@ -1441,25 +1441,29 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeMaterialInstanceThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			false,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("parent material reference"),
 						TEXT("scalar, vector, and texture parameter overrides"),
-						TEXT("static parameter overrides"),
 						TEXT("base property overrides")
 					},
 					{
-						TEXT("/parent"),
-						TEXT("/defaults/<field>"),
+						TEXT("/parent/asset_path"),
 						TEXT("/base_property_overrides/<field>"),
-						TEXT("/parameter_overrides/<parameter>")
+						TEXT("/base_property_overrides/<group>/<field>"),
+						TEXT("/parameter_overrides/<parameter_type>/<parameter>/value")
 					},
-					{},
-					TEXT("MaterialInstance uses the property layer for all safe override edits; no active writer is registered yet.")
+					{
+						TEXT("/parent/asset_path"),
+						TEXT("/base_property_overrides/<field>"),
+						TEXT("/base_property_overrides/<group>/<field>"),
+						TEXT("/parameter_overrides/<parameter_type>/<parameter>/value")
+					},
+					TEXT("MaterialInstance now has a live property-layer writer for parent routing, base property overrides, and uniform parameter override values.")
 				),
 				MakeLayerTwoNotApplicableDescriptor(TEXT("MaterialInstance does not have an independent structural layer; parameter override collections are handled as safe layer-1 set operations.")),
 				MakeLayerThreeDescriptor(
@@ -1469,7 +1473,7 @@ namespace
 						TEXT("platform-derived rendering resources")
 					})
 			},
-			TEXT("MaterialInstance now explicitly declares that it has no independent layer-2 structure.")
+			TEXT("MaterialInstance now has an executable layer-1 writer and explicitly declares that it has no independent layer-2 structure.")
 		);
 	}
 
@@ -2597,11 +2601,14 @@ namespace
 				TEXT("deep_structured"),
 				{
 					TEXT("/parent"),
-					TEXT("/defaults"),
 					TEXT("/base_property_overrides"),
 					TEXT("/parameter_overrides")
 				},
-				{},
+				{
+					TEXT("/parent"),
+					TEXT("/base_property_overrides"),
+					TEXT("/parameter_overrides")
+				},
 				MakeMaterialInstanceThreeLayerModel());
 		}
 
@@ -10915,67 +10922,67 @@ namespace
 			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectStart(TEXT("base_property_overrides"));
-			Writer->WriteValue(TEXT("override_blend_mode"), BaseOverrides.bOverride_BlendMode);
+			Writer->WriteValue(TEXT("override_blend_mode"), BaseOverrides.bOverride_BlendMode != 0);
 			if (BaseOverrides.bOverride_BlendMode)
 			{
 				Writer->WriteValue(TEXT("blend_mode"), GetBlendModeName(BaseOverrides.BlendMode));
 			}
 
-			Writer->WriteValue(TEXT("override_shading_model"), BaseOverrides.bOverride_ShadingModel);
+			Writer->WriteValue(TEXT("override_shading_model"), BaseOverrides.bOverride_ShadingModel != 0);
 			if (BaseOverrides.bOverride_ShadingModel)
 			{
 				Writer->WriteValue(TEXT("shading_model"), GetEnumValueName(static_cast<EMaterialShadingModel>(BaseOverrides.ShadingModel)));
 			}
 
-			Writer->WriteValue(TEXT("override_opacity_mask_clip_value"), BaseOverrides.bOverride_OpacityMaskClipValue);
+			Writer->WriteValue(TEXT("override_opacity_mask_clip_value"), BaseOverrides.bOverride_OpacityMaskClipValue != 0);
 			if (BaseOverrides.bOverride_OpacityMaskClipValue)
 			{
 				Writer->WriteValue(TEXT("opacity_mask_clip_value"), BaseOverrides.OpacityMaskClipValue);
 			}
 
-			Writer->WriteValue(TEXT("override_two_sided"), BaseOverrides.bOverride_TwoSided);
+			Writer->WriteValue(TEXT("override_two_sided"), BaseOverrides.bOverride_TwoSided != 0);
 			if (BaseOverrides.bOverride_TwoSided)
 			{
-				Writer->WriteValue(TEXT("two_sided"), BaseOverrides.TwoSided);
+				Writer->WriteValue(TEXT("two_sided"), BaseOverrides.TwoSided != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_dithered_lod_transition"), BaseOverrides.bOverride_DitheredLODTransition);
+			Writer->WriteValue(TEXT("override_dithered_lod_transition"), BaseOverrides.bOverride_DitheredLODTransition != 0);
 			if (BaseOverrides.bOverride_DitheredLODTransition)
 			{
-				Writer->WriteValue(TEXT("dithered_lod_transition"), BaseOverrides.DitheredLODTransition);
+				Writer->WriteValue(TEXT("dithered_lod_transition"), BaseOverrides.DitheredLODTransition != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_cast_dynamic_shadow_as_masked"), BaseOverrides.bOverride_CastDynamicShadowAsMasked);
+			Writer->WriteValue(TEXT("override_cast_dynamic_shadow_as_masked"), BaseOverrides.bOverride_CastDynamicShadowAsMasked != 0);
 			if (BaseOverrides.bOverride_CastDynamicShadowAsMasked)
 			{
-				Writer->WriteValue(TEXT("cast_dynamic_shadow_as_masked"), BaseOverrides.bCastDynamicShadowAsMasked);
+				Writer->WriteValue(TEXT("cast_dynamic_shadow_as_masked"), BaseOverrides.bCastDynamicShadowAsMasked != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_is_thin_surface"), BaseOverrides.bOverride_bIsThinSurface);
+			Writer->WriteValue(TEXT("override_is_thin_surface"), BaseOverrides.bOverride_bIsThinSurface != 0);
 			if (BaseOverrides.bOverride_bIsThinSurface)
 			{
-				Writer->WriteValue(TEXT("is_thin_surface"), BaseOverrides.bIsThinSurface);
+				Writer->WriteValue(TEXT("is_thin_surface"), BaseOverrides.bIsThinSurface != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_output_translucent_velocity"), BaseOverrides.bOverride_OutputTranslucentVelocity);
+			Writer->WriteValue(TEXT("override_output_translucent_velocity"), BaseOverrides.bOverride_OutputTranslucentVelocity != 0);
 			if (BaseOverrides.bOverride_OutputTranslucentVelocity)
 			{
-				Writer->WriteValue(TEXT("output_translucent_velocity"), BaseOverrides.bOutputTranslucentVelocity);
+				Writer->WriteValue(TEXT("output_translucent_velocity"), BaseOverrides.bOutputTranslucentVelocity != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_has_pixel_animation"), BaseOverrides.bOverride_bHasPixelAnimation);
+			Writer->WriteValue(TEXT("override_has_pixel_animation"), BaseOverrides.bOverride_bHasPixelAnimation != 0);
 			if (BaseOverrides.bOverride_bHasPixelAnimation)
 			{
-				Writer->WriteValue(TEXT("has_pixel_animation"), BaseOverrides.bHasPixelAnimation);
+				Writer->WriteValue(TEXT("has_pixel_animation"), BaseOverrides.bHasPixelAnimation != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_enable_tessellation"), BaseOverrides.bOverride_bEnableTessellation);
+			Writer->WriteValue(TEXT("override_enable_tessellation"), BaseOverrides.bOverride_bEnableTessellation != 0);
 			if (BaseOverrides.bOverride_bEnableTessellation)
 			{
-				Writer->WriteValue(TEXT("enable_tessellation"), BaseOverrides.bEnableTessellation);
+				Writer->WriteValue(TEXT("enable_tessellation"), BaseOverrides.bEnableTessellation != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_displacement_scaling"), BaseOverrides.bOverride_DisplacementScaling);
+			Writer->WriteValue(TEXT("override_displacement_scaling"), BaseOverrides.bOverride_DisplacementScaling != 0);
 			if (BaseOverrides.bOverride_DisplacementScaling)
 			{
 				Writer->WriteObjectStart(TEXT("displacement_scaling"));
@@ -10984,13 +10991,13 @@ namespace
 				Writer->WriteObjectEnd();
 			}
 
-			Writer->WriteValue(TEXT("override_enable_displacement_fade"), BaseOverrides.bOverride_bEnableDisplacementFade);
+			Writer->WriteValue(TEXT("override_enable_displacement_fade"), BaseOverrides.bOverride_bEnableDisplacementFade != 0);
 			if (BaseOverrides.bOverride_bEnableDisplacementFade)
 			{
-				Writer->WriteValue(TEXT("enable_displacement_fade"), BaseOverrides.bEnableDisplacementFade);
+				Writer->WriteValue(TEXT("enable_displacement_fade"), BaseOverrides.bEnableDisplacementFade != 0);
 			}
 
-			Writer->WriteValue(TEXT("override_displacement_fade_range"), BaseOverrides.bOverride_DisplacementFadeRange);
+			Writer->WriteValue(TEXT("override_displacement_fade_range"), BaseOverrides.bOverride_DisplacementFadeRange != 0);
 			if (BaseOverrides.bOverride_DisplacementFadeRange)
 			{
 				Writer->WriteObjectStart(TEXT("displacement_fade_range"));
@@ -10999,51 +11006,48 @@ namespace
 				Writer->WriteObjectEnd();
 			}
 
-			Writer->WriteValue(TEXT("override_max_world_position_offset_displacement"), BaseOverrides.bOverride_MaxWorldPositionOffsetDisplacement);
+			Writer->WriteValue(TEXT("override_max_world_position_offset_displacement"), BaseOverrides.bOverride_MaxWorldPositionOffsetDisplacement != 0);
 			if (BaseOverrides.bOverride_MaxWorldPositionOffsetDisplacement)
 			{
 				Writer->WriteValue(TEXT("max_world_position_offset_displacement"), BaseOverrides.MaxWorldPositionOffsetDisplacement);
 			}
 
-			Writer->WriteValue(TEXT("override_compatible_with_lumen_card_sharing"), BaseOverrides.bOverride_CompatibleWithLumenCardSharing);
+			Writer->WriteValue(TEXT("override_compatible_with_lumen_card_sharing"), BaseOverrides.bOverride_CompatibleWithLumenCardSharing != 0);
 			if (BaseOverrides.bOverride_CompatibleWithLumenCardSharing)
 			{
-				Writer->WriteValue(TEXT("compatible_with_lumen_card_sharing"), BaseOverrides.bCompatibleWithLumenCardSharing);
+				Writer->WriteValue(TEXT("compatible_with_lumen_card_sharing"), BaseOverrides.bCompatibleWithLumenCardSharing != 0);
 			}
 			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectStart(TEXT("parameter_overrides"));
 
-			Writer->WriteArrayStart(TEXT("scalar"));
+			Writer->WriteObjectStart(TEXT("scalar"));
 			for (const FUnrealAssistantScalarParameterExport& Parameter : ScalarParameters)
 			{
-				Writer->WriteObjectStart();
-				Writer->WriteValue(TEXT("name"), Parameter.Name);
+				Writer->WriteObjectStart(Parameter.Name);
 				Writer->WriteValue(TEXT("value"), Parameter.Value);
 				Writer->WriteObjectEnd();
 			}
-			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
 
-			Writer->WriteArrayStart(TEXT("vector"));
+			Writer->WriteObjectStart(TEXT("vector"));
 			for (const FUnrealAssistantVectorParameterExport& Parameter : VectorParameters)
 			{
-				Writer->WriteObjectStart();
-				Writer->WriteValue(TEXT("name"), Parameter.Name);
+				Writer->WriteObjectStart(Parameter.Name);
 				Writer->WriteIdentifierPrefix(TEXT("value"));
 				WriteLinearColorObject(Parameter.Value, Writer);
 				Writer->WriteObjectEnd();
 			}
-			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
 
-			Writer->WriteArrayStart(TEXT("texture"));
+			Writer->WriteObjectStart(TEXT("texture"));
 			for (const FUnrealAssistantTextureParameterExport& Parameter : TextureParameters)
 			{
-				Writer->WriteObjectStart();
-				Writer->WriteValue(TEXT("name"), Parameter.Name);
+				Writer->WriteObjectStart(Parameter.Name);
 				Writer->WriteValue(TEXT("value"), Parameter.Value);
 				Writer->WriteObjectEnd();
 			}
-			Writer->WriteArrayEnd();
+			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectEnd();
 
