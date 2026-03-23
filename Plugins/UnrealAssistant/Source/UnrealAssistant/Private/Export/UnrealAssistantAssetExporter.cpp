@@ -1473,6 +1473,49 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeMaterialParameterCollectionThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("existing parameter default values"),
+						TEXT("existing parameter metadata")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/parameters/scalar/<parameter>"),
+						TEXT("/parameters/vector/<parameter>")
+					},
+					{},
+					TEXT("MaterialParameterCollection layer-1 edits are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("parameter definition add/remove/update"),
+						TEXT("parameter rename"),
+						TEXT("parameter ordering and namespace structure")
+					},
+					{
+						TEXT("/parameters")
+					},
+					{},
+					TEXT("MaterialParameterCollection structural edits are waiting on a dedicated writer.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("runtime instance buffers"),
+						TEXT("compiled parameter layout cache")
+					})
+			},
+			TEXT("MaterialParameterCollection is now explicitly initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1648,11 +1691,15 @@ namespace
 
 		if (AssetClass == MaterialParameterCollectionAssetClass)
 		{
-			return MakeSupport(TEXT("MaterialParameterCollection"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/parameters/scalar"),
-				TEXT("/parameters/vector")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("MaterialParameterCollection"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/parameters")
+				},
+				{},
+				MakeMaterialParameterCollectionThreeLayerModel());
 		}
 
 		if (AssetClass == MaterialInstanceAssetClass)
