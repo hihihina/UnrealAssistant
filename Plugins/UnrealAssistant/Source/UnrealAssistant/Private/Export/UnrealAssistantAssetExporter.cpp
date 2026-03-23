@@ -1232,6 +1232,54 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeBlendSpaceThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("axis settings"),
+						TEXT("interpolation speed"),
+						TEXT("loop configuration"),
+						TEXT("marker sync configuration"),
+						TEXT("general descriptive fields")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/axis_settings/<axis>/<field>")
+					},
+					{},
+					TEXT("BlendSpace property-layer routes are declared but not yet active.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("sample collections"),
+						TEXT("sample coordinates"),
+						TEXT("sample animation references"),
+						TEXT("sample add/remove/update"),
+						TEXT("sample layout structure")
+					},
+					{
+						TEXT("/samples")
+					},
+					{},
+					TEXT("BlendSpace sample topology remains declaration-only until the structural writer is implemented.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("triangulation cache"),
+						TEXT("derived analysis cache"),
+						TEXT("import source data")
+					})
+			},
+			TEXT("BlendSpace is now covered by the three-layer model with both writable layers declared.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1462,11 +1510,16 @@ namespace
 
 		if (AssetClass == BlendSpaceAssetClass)
 		{
-			return MakeSupport(TEXT("BlendSpace"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/axis_settings"),
-				TEXT("/samples")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("BlendSpace"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/axis_settings"),
+					TEXT("/samples")
+				},
+				{},
+				MakeBlendSpaceThreeLayerModel());
 		}
 
 		if (AssetClass == CurveFloatAssetClass)
