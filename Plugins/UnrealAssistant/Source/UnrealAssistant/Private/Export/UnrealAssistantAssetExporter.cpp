@@ -1842,6 +1842,52 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeBlackboardDataThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("existing key default values"),
+						TEXT("type parameters"),
+						TEXT("instance-synced flags"),
+						TEXT("general metadata")
+					},
+					{
+						TEXT("/parent"),
+						TEXT("/keys/<key>/properties/<field>")
+					},
+					{},
+					TEXT("BlackboardData property-layer routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("key add/remove/update"),
+						TEXT("key rename"),
+						TEXT("parent-table inheritance"),
+						TEXT("synced-key structure")
+					},
+					{
+						TEXT("/keys"),
+						TEXT("/parent")
+					},
+					{},
+					TEXT("BlackboardData structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("runtime key-index cache"),
+						TEXT("resolved blackboard layout")
+					})
+			},
+			TEXT("BlackboardData is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2170,10 +2216,15 @@ namespace
 
 		if (AssetClass == BlackboardDataAssetClass)
 		{
-			return MakeSupport(TEXT("BlackboardData"), TEXT("deep_structured"), {
-				TEXT("/parent"),
-				TEXT("/keys")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("BlackboardData"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/parent"),
+					TEXT("/keys")
+				},
+				{},
+				MakeBlackboardDataThreeLayerModel());
 		}
 
 		if (AssetClass == StateTreeAssetClass)
