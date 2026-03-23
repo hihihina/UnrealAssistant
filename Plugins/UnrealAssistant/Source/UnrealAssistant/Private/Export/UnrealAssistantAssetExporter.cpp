@@ -955,6 +955,65 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeAnimBlueprintThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("partial"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("partial"),
+					{
+						TEXT("reflected default values"),
+						TEXT("variable default values"),
+						TEXT("existing animation node exposed parameters"),
+						TEXT("existing animation group and asset override values"),
+						TEXT("safe values on existing states or transitions")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/animation/groups/<group>/..."),
+						TEXT("/animation/asset_overrides/<entry>/..."),
+						TEXT("/graphs/.../nodes/<node>/properties/<field>")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/variables/<variable>/default_value")
+					},
+					TEXT("AnimBlueprint property writes are still concentrated on reflected defaults and variable defaults; graph-node safe-property routes are declared but not yet isolated.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("partial"),
+					{
+						TEXT("AnimGraph topology"),
+						TEXT("state machines, states, transitions, and entry routing"),
+						TEXT("animation node link structure"),
+						TEXT("slot routing"),
+						TEXT("nested animation subgraphs"),
+						TEXT("animation group and asset override structure")
+					},
+					{
+						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/..."),
+						TEXT("/animation/groups"),
+						TEXT("/animation/asset_overrides")
+					},
+					{
+						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
+					},
+					TEXT("AnimGraph structural patches are live through the shared Blueprint graph writer. Animation-group and asset-override structural writers are still pending.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compiled animation class layout"),
+						TEXT("runtime animation node caches"),
+						TEXT("generated class and compile artifacts")
+					})
+			},
+			TEXT("AnimBlueprint now has a formal three-layer declaration. Topology edits already exist, but the property layer is still only partially initialized.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1029,12 +1088,22 @@ namespace
 
 		if (AssetClass == AnimBlueprintAssetClass)
 		{
-			return MakeSupport(TEXT("AnimBlueprint"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/variables"),
-				TEXT("/animation/groups"),
-				TEXT("/animation/asset_overrides")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("AnimBlueprint"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/animation/groups"),
+					TEXT("/animation/asset_overrides"),
+					TEXT("/graphs")
+				},
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/graphs")
+				},
+				MakeAnimBlueprintThreeLayerModel());
 		}
 
 		if (AssetClass == ControlRigBlueprintAssetClass)
