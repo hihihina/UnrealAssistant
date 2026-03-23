@@ -311,6 +311,7 @@ $export
 - `defaults`
 - `variables`
 - `components`
+- `graphs`
 - `editor_state`
 
 本次导出摘要：
@@ -318,11 +319,14 @@ $export
 - `variable_count = 8`
 - `component_count = 2`
 - `first_component_id = Box`
+- `graphs.ubergraph_pages[0].node_count = 39`
+- `graphs.ubergraph_pages[0].link_count = 45`
+- `graphs.ubergraph_pages[0].nodes[0].pins` 非空
 
 结论：
 
 - Blueprint 已可按设计导出为结构化 JSON
-- 导出结果包含默认值、变量、组件和编辑器状态
+- 导出结果包含默认值、变量、组件、图表节点、pin 连线和编辑器状态
 - 导出结果格式稳定，适合作为后续 patch 输入参考
 
 ### 5.7 `export_asset_json`：AnimMontage 导出

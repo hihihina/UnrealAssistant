@@ -11,6 +11,7 @@ public class UnrealAssistant : ModuleRules
 			{
 				"AIModule",
 				"AssetRegistry",
+				"BlueprintGraph",
 				"Core",
 				"CoreUObject",
 				"ControlRig",

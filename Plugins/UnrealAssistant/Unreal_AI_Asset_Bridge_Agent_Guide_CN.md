@@ -303,6 +303,8 @@
 - Blueprint 新定义变量默认值 `variables`
 - 组件信息 `components`
 - 常见组件属性白名单字段
+- `graphs` 下的 `ubergraph_pages`、`function_graphs`、`delegate_signature_graphs`、`macro_graphs`
+- 图表内节点、pin、links 与节点级语义细节
 - 编辑器状态 `editor_state`
 
 #### AnimMontage 当前可读取
