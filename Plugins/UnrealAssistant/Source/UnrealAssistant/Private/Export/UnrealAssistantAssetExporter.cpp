@@ -2096,35 +2096,36 @@ namespace
 	FUnrealAssistantThreeLayerModel MakePrimaryDataAssetThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			false,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("all editable reflected properties"),
-						TEXT("general structs"),
-						TEXT("asset references"),
-						TEXT("safe arrays, maps, and sets"),
-						TEXT("primary asset metadata")
+						TEXT("scalar and enum properties"),
+						TEXT("text, string, and name properties"),
+						TEXT("hard object reference properties"),
+						TEXT("arrays of supported values")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/primary_asset/<field>"),
 						TEXT("/properties/<field>")
 					},
-					{},
-					TEXT("PrimaryDataAsset currently exposes declaration-only property routes.")
+					{
+						TEXT("/properties/<field>")
+					},
+					TEXT("PrimaryDataAsset now has a live reflected layer-1 writer for top-level editable properties. primary_asset identity data remains derived and non-writable.")
 				),
 				MakeLayerTwoNotApplicableDescriptor(TEXT("PrimaryDataAsset has no independent layer-2 topology by default. Named item collections inside a specific asset class may later opt into a lightweight structural layer.")),
 				MakeLayerThreeDescriptor(
 					{
 						TEXT("instanced subobject graph"),
 						TEXT("unknown custom BulkData"),
-						TEXT("package and class identity internals")
+						TEXT("package and class identity internals"),
+						TEXT("primary asset id derivation")
 					})
 			},
-			TEXT("PrimaryDataAsset is now explicitly classified as a layer-1-only asset unless a concrete subclass introduces a named structural collection.")
+			TEXT("PrimaryDataAsset now has an executable reflected layer-1 writer while primary asset identity remains non-writable derived metadata.")
 		);
 	}
 
@@ -2866,11 +2867,11 @@ namespace
 				TEXT("PrimaryDataAsset"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
-					TEXT("/primary_asset"),
 					TEXT("/properties")
 				},
-				{},
+				{
+					TEXT("/properties")
+				},
 				MakePrimaryDataAssetThreeLayerModel());
 		}
 

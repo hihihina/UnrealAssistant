@@ -38,6 +38,11 @@ namespace
 			&& !AssetData.IsInstanceOf(UPrimaryDataAsset::StaticClass(), EResolveClass::Yes);
 	}
 
+	bool IsPatchablePrimaryDataAsset(const FAssetData& AssetData)
+	{
+		return AssetData.IsInstanceOf(UPrimaryDataAsset::StaticClass(), EResolveClass::Yes);
+	}
+
 	FString GetBlueprintPatchAssetLabel(const FString& AssetClass)
 	{
 		if (AssetClass == AnimBlueprintAssetClass)
@@ -52,7 +57,7 @@ namespace
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || IsPatchableDataAsset(AssetData);
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || IsPatchablePrimaryDataAsset(AssetData) || IsPatchableDataAsset(AssetData);
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -229,6 +234,32 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 			OutResult);
 	}
 
+	if (IsPatchablePrimaryDataAsset(AssetData))
+	{
+		UPrimaryDataAsset* PrimaryDataAsset = Cast<UPrimaryDataAsset>(AssetData.GetAsset());
+		if (PrimaryDataAsset == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("PrimaryDataAsset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the PrimaryDataAsset once in the editor or ensure it loads cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantDataAssetWriter::ExecutePatch(
+			AssetData,
+			PrimaryDataAsset,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
 	if (IsPatchableDataAsset(AssetData))
 	{
 		UDataAsset* DataAsset = Cast<UDataAsset>(AssetData.GetAsset());
@@ -260,7 +291,7 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
 		AssetData.PackageName.ToString(),
 		TEXT("asset_path"),
-		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, MaterialInstance, Texture2D, InputAction, InputMappingContext, and DataAsset assets.")
+		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, MaterialInstance, Texture2D, InputAction, InputMappingContext, DataAsset, and PrimaryDataAsset assets.")
 	};
 	return false;
 }
