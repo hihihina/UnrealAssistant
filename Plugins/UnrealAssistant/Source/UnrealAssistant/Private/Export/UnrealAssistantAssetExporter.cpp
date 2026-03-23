@@ -69,7 +69,9 @@
 #include "Engine/World.h"
 #include "EnhancedActionKeyMapping.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/WorldSettings.h"
 #include "InputAction.h"
@@ -3780,6 +3782,22 @@ namespace
 				ComponentExport.Properties.Add({
 					TEXT("can_character_step_up_on"),
 					FUnrealAssistantExportValue::MakeString(GetEnumValueName(static_cast<ECanBeCharacterBase>(PrimitiveComponent->CanCharacterStepUpOn.GetValue())))
+				});
+			}
+
+			if (const USpringArmComponent* SpringArmComponent = Cast<USpringArmComponent>(ComponentTemplate))
+			{
+				ComponentExport.Properties.Add({
+					TEXT("target_arm_length"),
+					FUnrealAssistantExportValue::MakeNumber(SpringArmComponent->TargetArmLength)
+				});
+			}
+
+			if (const UCharacterMovementComponent* CharacterMovementComponent = Cast<UCharacterMovementComponent>(ComponentTemplate))
+			{
+				ComponentExport.Properties.Add({
+					TEXT("max_walk_speed"),
+					FUnrealAssistantExportValue::MakeNumber(CharacterMovementComponent->MaxWalkSpeed)
 				});
 			}
 

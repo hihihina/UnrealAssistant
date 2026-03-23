@@ -12,7 +12,9 @@
 #include "Export/UnrealAssistantAssetExporter.h"
 #include "FileHelpers.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -242,7 +244,9 @@ namespace
 			TEXT("generate_overlap_events"),
 			TEXT("collision_enabled"),
 			TEXT("collision_profile_name"),
-			TEXT("can_character_step_up_on")
+			TEXT("can_character_step_up_on"),
+			TEXT("target_arm_length"),
+			TEXT("max_walk_speed")
 		};
 	}
 
@@ -1341,6 +1345,26 @@ namespace
 		if (FieldName == TEXT("can_character_step_up_on"))
 		{
 			return TryResolvePropertyBinding(ComponentObject, { TEXT("CanCharacterStepUpOn") }, OutStep.Binding, OutReason);
+		}
+
+		if (FieldName == TEXT("target_arm_length"))
+		{
+			if (!ComponentObject->IsA<USpringArmComponent>())
+			{
+				OutReason = TEXT("Field 'target_arm_length' is only writable on SpringArmComponent.");
+				return false;
+			}
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("TargetArmLength") }, OutStep.Binding, OutReason);
+		}
+
+		if (FieldName == TEXT("max_walk_speed"))
+		{
+			if (!ComponentObject->IsA<UCharacterMovementComponent>())
+			{
+				OutReason = TEXT("Field 'max_walk_speed' is only writable on CharacterMovementComponent.");
+				return false;
+			}
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("MaxWalkSpeed") }, OutStep.Binding, OutReason);
 		}
 
 		OutReason = FString::Printf(TEXT("Component field '%s' is not writable."), *FieldName);

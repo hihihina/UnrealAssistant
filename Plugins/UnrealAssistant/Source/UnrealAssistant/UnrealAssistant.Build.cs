@@ -5,6 +5,7 @@ public class UnrealAssistant : ModuleRules
 	public UnrealAssistant(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		bUseUnity = false;
 
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
