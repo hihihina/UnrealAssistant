@@ -2191,6 +2191,61 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeLevelSequenceThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("playback settings"),
+						TEXT("director blueprint references"),
+						TEXT("existing track and section scalar properties"),
+						TEXT("display-rate and other general settings")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/tracks/<track>/properties/<field>"),
+						TEXT("/bindings/.../sections/<section>/properties/<field>")
+					},
+					{},
+					TEXT("LevelSequence layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("bindings"),
+						TEXT("tracks"),
+						TEXT("sections"),
+						TEXT("channels"),
+						TEXT("keys"),
+						TEXT("folders"),
+						TEXT("subsequences"),
+						TEXT("camera cuts"),
+						TEXT("event-track structure")
+					},
+					{
+						TEXT("/bindings"),
+						TEXT("/tracks"),
+						TEXT("/folders"),
+						TEXT("/sub_sequences"),
+						TEXT("/camera_cuts")
+					},
+					{},
+					TEXT("LevelSequence structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compiled evaluation field"),
+						TEXT("runtime spawn and binding caches")
+					})
+			},
+			TEXT("LevelSequence is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2616,13 +2671,19 @@ namespace
 
 		if (AssetClass == LevelSequenceAssetClass)
 		{
-			return MakeSupport(TEXT("LevelSequence"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/bindings/spawnables"),
-				TEXT("/bindings/possessables"),
-				TEXT("/bindings/object_bindings"),
-				TEXT("/tracks")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("LevelSequence"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/bindings"),
+					TEXT("/tracks"),
+					TEXT("/folders"),
+					TEXT("/sub_sequences"),
+					TEXT("/camera_cuts")
+				},
+				{},
+				MakeLevelSequenceThreeLayerModel());
 		}
 
 		if (AssetClass == WorldAssetClass)
