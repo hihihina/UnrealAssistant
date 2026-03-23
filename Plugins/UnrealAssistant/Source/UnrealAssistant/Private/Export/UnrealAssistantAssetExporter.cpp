@@ -1792,6 +1792,56 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeBehaviorTreeThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("existing node parameters"),
+						TEXT("blackboard references"),
+						TEXT("existing decorator, service, and task scalar properties")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/blackboard"),
+						TEXT("/tree/.../properties/<field>"),
+						TEXT("/root_decorators/<decorator>/properties/<field>")
+					},
+					{},
+					TEXT("BehaviorTree layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("tree topology"),
+						TEXT("child ordering"),
+						TEXT("composite structure"),
+						TEXT("decorator and service attachment relations"),
+						TEXT("decorator logic")
+					},
+					{
+						TEXT("/tree"),
+						TEXT("/root_decorators"),
+						TEXT("/root_decorator_logic")
+					},
+					{},
+					TEXT("BehaviorTree structural edits remain declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("instance memory layout"),
+						TEXT("runtime caches"),
+						TEXT("graph-editor transient data")
+					})
+			},
+			TEXT("BehaviorTree is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2104,13 +2154,18 @@ namespace
 
 		if (AssetClass == BehaviorTreeAssetClass)
 		{
-			return MakeSupport(TEXT("BehaviorTree"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/blackboard"),
-				TEXT("/root_decorators"),
-				TEXT("/root_decorator_logic"),
-				TEXT("/tree")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("BehaviorTree"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/blackboard"),
+					TEXT("/root_decorators"),
+					TEXT("/root_decorator_logic"),
+					TEXT("/tree")
+				},
+				{},
+				MakeBehaviorTreeThreeLayerModel());
 		}
 
 		if (AssetClass == BlackboardDataAssetClass)
