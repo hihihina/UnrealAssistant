@@ -2035,11 +2035,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeInputMappingContextThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("description"),
 						TEXT("registration settings"),
@@ -2047,12 +2047,24 @@ namespace
 						TEXT("existing mapping scalar properties")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/input_mode_filter/<field>"),
-						TEXT("/mappings/<mapping>/properties/<field>")
+						TEXT("/defaults/context_description"),
+						TEXT("/defaults/registration_tracking_mode"),
+						TEXT("/input_mode_filter/options"),
+						TEXT("/input_mode_filter/query_override"),
+						TEXT("/mappings/<mapping>/display_name"),
+						TEXT("/mappings/<mapping>/display_category"),
+						TEXT("/mappings/<mapping>/should_be_ignored"),
+						TEXT("/mappings/<mapping>/setting_behavior"),
+						TEXT("/mappings/<mapping>/player_mappable_settings/<field>"),
+						TEXT("/mappings/<mapping>/triggers/<trigger>/properties/<field>"),
+						TEXT("/mappings/<mapping>/modifiers/<modifier>/properties/<field>")
 					},
-					{},
-					TEXT("InputMappingContext layer-1 routes are declared only.")
+					{
+						TEXT("/defaults/context_description"),
+						TEXT("/defaults/registration_tracking_mode"),
+						TEXT("/input_mode_filter/options")
+					},
+					TEXT("InputMappingContext now has a live layer-1 writer for defaults and filter-option fields. query_override and per-mapping property routes remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2062,7 +2074,11 @@ namespace
 						TEXT("mapping ordering structure")
 					},
 					{
-						TEXT("/mappings")
+						TEXT("/mappings"),
+						TEXT("/mappings/<mapping>/key"),
+						TEXT("/mappings/<mapping>/action"),
+						TEXT("/mappings/<mapping>/triggers"),
+						TEXT("/mappings/<mapping>/modifiers")
 					},
 					{},
 					TEXT("InputMappingContext structural editing remains declaration-only.")
@@ -2073,7 +2089,7 @@ namespace
 						TEXT("platform input derived data")
 					})
 			},
-			TEXT("InputMappingContext is now initialized into the three-layer model.")
+			TEXT("InputMappingContext now has an executable defaults/filter layer-1 writer while mapping structure edits remain declaration-only.")
 		);
 	}
 
@@ -2814,13 +2830,13 @@ namespace
 				TEXT("InputAction"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults")
-				},
-				{
 					TEXT("/defaults"),
 					TEXT("/player_mappable_settings"),
 					TEXT("/triggers"),
 					TEXT("/modifiers")
+				},
+				{
+					TEXT("/defaults")
 				},
 				MakeInputActionThreeLayerModel());
 		}
@@ -2835,7 +2851,10 @@ namespace
 					TEXT("/input_mode_filter"),
 					TEXT("/mappings")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/input_mode_filter")
+				},
 				MakeInputMappingContextThreeLayerModel());
 		}
 
