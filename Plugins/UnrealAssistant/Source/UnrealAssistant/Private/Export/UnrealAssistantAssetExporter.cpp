@@ -1014,6 +1014,63 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeWidgetBlueprintThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("partial"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("partial"),
+					{
+						TEXT("existing widget properties"),
+						TEXT("existing slot layout properties"),
+						TEXT("reflected widget blueprint defaults"),
+						TEXT("widget variable default values"),
+						TEXT("safe editor-facing widget settings")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/widget_tree/widgets/<widget>/properties/<field>"),
+						TEXT("/widget_tree/widgets/<widget>/slot/properties/<field>")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/widget_tree/widgets/<widget>/properties/<field>"),
+						TEXT("/widget_tree/widgets/<widget>/slot/properties/<field>")
+					},
+					TEXT("WidgetBlueprint currently has live property-layer routes for defaults, widget properties, and slot layout properties.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("widget tree add/remove/reparent/reorder"),
+						TEXT("binding collections"),
+						TEXT("widget animation timeline structure"),
+						TEXT("widget blueprint graph structure")
+					},
+					{
+						TEXT("/widget_tree"),
+						TEXT("/bindings"),
+						TEXT("/animations"),
+						TEXT("/graphs")
+					},
+					{},
+					TEXT("Structural widget-tree, binding, animation, and graph writers are declared in the three-layer model but are not yet wired into the shared dispatcher.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("generated class template tree caches"),
+						TEXT("binding compilation caches"),
+						TEXT("runtime Slate data")
+					})
+			},
+			TEXT("WidgetBlueprint is now classified by the three-layer model. The property layer is active, while the structural layer is still declaration-only.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1348,13 +1405,23 @@ namespace
 
 		if (AssetClass == WidgetBlueprintAssetClass)
 		{
-			return MakeSupport(TEXT("WidgetBlueprint"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/variables"),
-				TEXT("/widget_tree"),
-				TEXT("/bindings"),
-				TEXT("/animations")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("WidgetBlueprint"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/widget_tree"),
+					TEXT("/bindings"),
+					TEXT("/animations"),
+					TEXT("/graphs")
+				},
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/widget_tree")
+				},
+				MakeWidgetBlueprintThreeLayerModel());
 		}
 
 		if (AssetClass == NiagaraEmitterAssetClass)
