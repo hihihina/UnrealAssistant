@@ -1332,6 +1332,63 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeMaterialThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("material domain"),
+						TEXT("blend mode"),
+						TEXT("shading model"),
+						TEXT("two-sided flag"),
+						TEXT("usage flags"),
+						TEXT("existing expression scalar properties"),
+						TEXT("root input constant values")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/usage/<flag>"),
+						TEXT("/parameters/<parameter>/value"),
+						TEXT("/graph/root_inputs/<input>"),
+						TEXT("/graph/expressions/<expression>/properties/<field>")
+					},
+					{},
+					TEXT("Material is formally declared in the three-layer model, but write routes are not yet activated.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("expression node add/remove/update"),
+						TEXT("graph links"),
+						TEXT("comment blocks"),
+						TEXT("function-call topology"),
+						TEXT("parameter node collections")
+					},
+					{
+						TEXT("/graph/expressions"),
+						TEXT("/graph/links"),
+						TEXT("/graph/comments"),
+						TEXT("/parameters")
+					},
+					{},
+					TEXT("Material graph-structure editing remains declaration-only until the structural writer and rollback flow are implemented.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("ShaderMap"),
+						TEXT("compiled HLSL and bytecode"),
+						TEXT("uniform expression cache"),
+						TEXT("platform-derived resources")
+					})
+			},
+			TEXT("Material now has an explicit three-layer declaration matching the matrix document.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1476,12 +1533,17 @@ namespace
 
 		if (AssetClass == MaterialAssetClass)
 		{
-			return MakeSupport(TEXT("Material"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/usage"),
-				TEXT("/parameters"),
-				TEXT("/graph/root_inputs")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("Material"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/usage"),
+					TEXT("/parameters"),
+					TEXT("/graph")
+				},
+				{},
+				MakeMaterialThreeLayerModel());
 		}
 
 		if (IsMaterialFunctionAssetClass(AssetClass))
