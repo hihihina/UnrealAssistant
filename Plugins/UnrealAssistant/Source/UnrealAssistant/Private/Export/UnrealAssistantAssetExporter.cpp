@@ -2037,6 +2037,41 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakePrimaryDataAssetThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			false,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("all editable reflected properties"),
+						TEXT("general structs"),
+						TEXT("asset references"),
+						TEXT("safe arrays, maps, and sets"),
+						TEXT("primary asset metadata")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/primary_asset/<field>"),
+						TEXT("/properties/<field>")
+					},
+					{},
+					TEXT("PrimaryDataAsset currently exposes declaration-only property routes.")
+				),
+				MakeLayerTwoNotApplicableDescriptor(TEXT("PrimaryDataAsset has no independent layer-2 topology by default. Named item collections inside a specific asset class may later opt into a lightweight structural layer.")),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("instanced subobject graph"),
+						TEXT("unknown custom BulkData"),
+						TEXT("package and class identity internals")
+					})
+			},
+			TEXT("PrimaryDataAsset is now explicitly classified as a layer-1-only asset unless a concrete subclass introduces a named structural collection.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2425,11 +2460,16 @@ namespace
 
 		if (AssetClass == PrimaryDataAssetAssetClass)
 		{
-			return MakeSupport(TEXT("PrimaryDataAsset"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/primary_asset"),
-				TEXT("/properties")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("PrimaryDataAsset"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/primary_asset"),
+					TEXT("/properties")
+				},
+				{},
+				MakePrimaryDataAssetThreeLayerModel());
 		}
 
 		if (AssetClass == DataAssetAssetClass)
