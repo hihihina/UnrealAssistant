@@ -1871,23 +1871,29 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeBlackboardDataThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("existing key default values"),
-						TEXT("type parameters"),
 						TEXT("instance-synced flags"),
-						TEXT("general metadata")
+						TEXT("existing key metadata"),
+						TEXT("existing key type parameters")
 					},
 					{
-						TEXT("/parent"),
-						TEXT("/keys/<key>/properties/<field>")
+						TEXT("/keys/<key>/description"),
+						TEXT("/keys/<key>/category"),
+						TEXT("/keys/<key>/instance_synced"),
+						TEXT("/keys/<key>/key_type/properties/BaseClass"),
+						TEXT("/keys/<key>/key_type/properties/DefaultValue")
 					},
-					{},
-					TEXT("BlackboardData property-layer routes are declared only.")
+					{
+						TEXT("/keys/<key>/description"),
+						TEXT("/keys/<key>/category"),
+						TEXT("/keys/<key>/instance_synced")
+					},
+					TEXT("BlackboardData now has a live layer-1 writer for existing key metadata. parent changes and key-type parameter edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1899,7 +1905,7 @@ namespace
 					},
 					{
 						TEXT("/keys"),
-						TEXT("/parent")
+						TEXT("/parent/asset_path")
 					},
 					{},
 					TEXT("BlackboardData structural editing remains declaration-only.")
@@ -1910,7 +1916,7 @@ namespace
 						TEXT("resolved blackboard layout")
 					})
 			},
-			TEXT("BlackboardData is now initialized into the three-layer model.")
+			TEXT("BlackboardData now has an executable key-metadata layer-1 writer while key structure and parent changes remain declaration-only.")
 		);
 	}
 
@@ -2805,7 +2811,9 @@ namespace
 					TEXT("/parent"),
 					TEXT("/keys")
 				},
-				{},
+				{
+					TEXT("/keys")
+				},
 				MakeBlackboardDataThreeLayerModel());
 		}
 
