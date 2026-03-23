@@ -291,6 +291,9 @@
 - `/defaults/tags`
 - `/defaults/actor_hidden_in_game`
 - `/defaults/can_be_damaged`
+- `/defaults/use_controller_rotation_pitch`
+- `/defaults/use_controller_rotation_yaw`
+- `/defaults/use_controller_rotation_roll`
 - `/variables/<variable_name>/default_value`
 - `/components/<component_id>/properties/component_tags`
 - `/components/<component_id>/properties/generate_overlap_events`

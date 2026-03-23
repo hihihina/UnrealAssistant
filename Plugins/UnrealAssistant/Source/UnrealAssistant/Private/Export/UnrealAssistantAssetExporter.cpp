@@ -69,6 +69,7 @@
 #include "Engine/World.h"
 #include "EnhancedActionKeyMapping.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/WorldSettings.h"
 #include "InputAction.h"
@@ -7306,9 +7307,13 @@ namespace
 		}
 
 		const AActor* ActorCDO = Cast<AActor>(BlueprintCDO);
+		const APawn* PawnCDO = Cast<APawn>(BlueprintCDO);
 		TArray<FString> ActorTags;
 		bool bActorHiddenInGame = false;
 		bool bCanBeDamaged = false;
+		bool bUseControllerRotationPitch = false;
+		bool bUseControllerRotationYaw = false;
+		bool bUseControllerRotationRoll = false;
 		if (ActorCDO != nullptr)
 		{
 			ActorTags.Reserve(ActorCDO->Tags.Num());
@@ -7319,6 +7324,12 @@ namespace
 			Algo::Sort(ActorTags);
 			bActorHiddenInGame = ActorCDO->IsHidden();
 			bCanBeDamaged = ActorCDO->CanBeDamaged();
+		}
+		if (PawnCDO != nullptr)
+		{
+			bUseControllerRotationPitch = PawnCDO->bUseControllerRotationPitch;
+			bUseControllerRotationYaw = PawnCDO->bUseControllerRotationYaw;
+			bUseControllerRotationRoll = PawnCDO->bUseControllerRotationRoll;
 		}
 
 		TArray<FUnrealAssistantBlueprintVariableExport> Variables;
@@ -7354,6 +7365,12 @@ namespace
 			WriteStringArrayField(TEXT("tags"), ActorTags, Writer);
 			Writer->WriteValue(TEXT("actor_hidden_in_game"), bActorHiddenInGame);
 			Writer->WriteValue(TEXT("can_be_damaged"), bCanBeDamaged);
+			if (PawnCDO != nullptr)
+			{
+				Writer->WriteValue(TEXT("use_controller_rotation_pitch"), bUseControllerRotationPitch);
+				Writer->WriteValue(TEXT("use_controller_rotation_yaw"), bUseControllerRotationYaw);
+				Writer->WriteValue(TEXT("use_controller_rotation_roll"), bUseControllerRotationRoll);
+			}
 			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectStart(TEXT("variables"));

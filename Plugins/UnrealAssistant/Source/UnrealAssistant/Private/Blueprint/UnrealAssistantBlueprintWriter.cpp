@@ -11,6 +11,7 @@
 #include "Export/UnrealAssistantAssetExporter.h"
 #include "FileHelpers.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Pawn.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -218,7 +219,10 @@ namespace
 		return {
 			TEXT("tags"),
 			TEXT("actor_hidden_in_game"),
-			TEXT("can_be_damaged")
+			TEXT("can_be_damaged"),
+			TEXT("use_controller_rotation_pitch"),
+			TEXT("use_controller_rotation_yaw"),
+			TEXT("use_controller_rotation_roll")
 		};
 	}
 
@@ -1203,6 +1207,7 @@ namespace
 			OutReason = TEXT("Only actor-based Blueprints currently support default field patching.");
 			return false;
 		}
+		APawn* PawnCDO = Cast<APawn>(ActorCDO);
 
 		OutStep.TargetKind = EUnrealAssistantBlueprintTargetKind::DefaultField;
 		OutStep.FieldName = FieldName;
@@ -1220,6 +1225,36 @@ namespace
 		if (FieldName == TEXT("can_be_damaged"))
 		{
 			return TryResolvePropertyBinding(ActorCDO, { TEXT("bCanBeDamaged") }, OutStep.Binding, OutReason);
+		}
+
+		if (FieldName == TEXT("use_controller_rotation_pitch"))
+		{
+			if (PawnCDO == nullptr)
+			{
+				OutReason = TEXT("Field 'use_controller_rotation_pitch' is only writable on Pawn/Character Blueprints.");
+				return false;
+			}
+			return TryResolvePropertyBinding(PawnCDO, { TEXT("bUseControllerRotationPitch") }, OutStep.Binding, OutReason);
+		}
+
+		if (FieldName == TEXT("use_controller_rotation_yaw"))
+		{
+			if (PawnCDO == nullptr)
+			{
+				OutReason = TEXT("Field 'use_controller_rotation_yaw' is only writable on Pawn/Character Blueprints.");
+				return false;
+			}
+			return TryResolvePropertyBinding(PawnCDO, { TEXT("bUseControllerRotationYaw") }, OutStep.Binding, OutReason);
+		}
+
+		if (FieldName == TEXT("use_controller_rotation_roll"))
+		{
+			if (PawnCDO == nullptr)
+			{
+				OutReason = TEXT("Field 'use_controller_rotation_roll' is only writable on Pawn/Character Blueprints.");
+				return false;
+			}
+			return TryResolvePropertyBinding(PawnCDO, { TEXT("bUseControllerRotationRoll") }, OutStep.Binding, OutReason);
 		}
 
 		OutReason = FString::Printf(TEXT("Default field '%s' is not writable."), *FieldName);

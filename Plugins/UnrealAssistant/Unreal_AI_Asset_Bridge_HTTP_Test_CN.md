@@ -52,6 +52,7 @@
 - `apply_patch(dry_run=true)` 可返回 `preview_diff` 和 `after_preview_snapshot`
 - `get_audit` 可查询正式写回生成的审计记录
 - `revert_audit` 可基于历史 `audit_id` 恢复普通 Blueprint
+- 普通角色蓝图的 `use_controller_rotation_yaw` 已通过真实写回与回滚验证
 - `inspect_asset` 现可返回 `export_profile` 和 `supported_patch_roots`
 - `Material` 已从 `summary_structured` 升级为 `deep_structured`
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
@@ -101,6 +102,7 @@
 | TC-026 | list_assets + inspect_asset + export_asset_json | 验证 PrimaryDataAsset 深度结构化导出 | 通过 |
 | TC-027 | list_assets + inspect_asset + export_asset_json | 验证 WidgetBlueprint UMG 可读闭环补全 | 通过 |
 | TC-028 | export_asset_json + apply_patch + get_audit + revert_audit | 验证普通 Blueprint 写能力闭环 | 通过 |
+| TC-029 | export_asset_json + apply_patch + get_audit + revert_audit | 验证角色蓝图 `use_controller_rotation_yaw` 写回与回滚 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -1318,3 +1320,47 @@ Invoke-RestMethod -Method Post `
 - 普通 Blueprint 已完成最小写能力闭环
 - `apply_patch`、`get_audit`、`revert_audit` 已通过真实 HTTP 联调
 - 当前写入方案已具备 `dry_run -> 正式写入 -> 审计 -> 回滚` 的完整链路
+
+### 5.29 `export_asset_json + apply_patch + get_audit + revert_audit`：角色蓝图 `use_controller_rotation_yaw` 写回验证
+
+测试时间：
+
+- `2026-03-23 19:40 +08:00`
+
+测试资产：
+
+- `/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter`
+
+测试写入路径：
+
+- `/defaults/use_controller_rotation_yaw`
+
+测试方式：
+
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 先导出当前角色蓝图，确认 `defaults.use_controller_rotation_yaw = false`
+- 通过 `apply_patch(dry_run=true)` 预览把它改为 `true`
+- 正式执行 `apply_patch`
+- 用 `get_audit(include_snapshots=true)` 读取审计快照
+- 再用 `revert_audit` 按审计回滚
+- 最后再次导出确认值恢复为 `false`
+
+关键结果：
+
+- `before_value = false`
+- `dry_run.success = true`
+- `dry_run.preview_diff.changes[0].before = false`
+- `dry_run.preview_diff.changes[0].after = true`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 9f6d259f-4dac-bf47-e851-29be02429a64`
+- `get_audit.items[0].before_snapshot.defaults.use_controller_rotation_yaw = false`
+- `get_audit.items[0].after_snapshot.defaults.use_controller_rotation_yaw = true`
+- 正式写回后的再次导出结果：`after_apply_value = true`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 6cdb7db4-4127-c0df-d87e-53bf2b92b771`
+- 回滚后的再次导出结果：`after_revert_value = false`
+
+结论：
+
+- 普通角色蓝图的控制器旋转开关已进入正式可写范围
+- 智能体现在可以基于命令行把 `Use Controller Rotation Yaw` 从关闭改为开启，并保留审计与回滚链路
