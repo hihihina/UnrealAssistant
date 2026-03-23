@@ -1071,6 +1071,61 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeControlRigBlueprintThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("member variables"),
+						TEXT("default transforms"),
+						TEXT("limits and metadata"),
+						TEXT("preview asset references"),
+						TEXT("runtime settings"),
+						TEXT("existing unit parameter values")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/hierarchy/elements/<element>/properties/<field>"),
+						TEXT("/graphs/model_graphs/<graph>/nodes/<node>/properties/<field>")
+					},
+					{},
+					TEXT("ControlRigBlueprint has a formal layer-1 declaration but no live writer routes yet.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("hierarchy element add/remove/update"),
+						TEXT("control, space, and null relationships"),
+						TEXT("module references"),
+						TEXT("connection structure"),
+						TEXT("RigVM graph topology"),
+						TEXT("pose entry collections")
+					},
+					{
+						TEXT("/hierarchy/elements"),
+						TEXT("/modules/references"),
+						TEXT("/graphs/model_graphs")
+					},
+					{},
+					TEXT("ControlRig structural writes are intentionally declaration-only until the dedicated writer and rollback flow are initialized.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("RigVM compiled bytecode"),
+						TEXT("execution cache"),
+						TEXT("runtime VM memory layout"),
+						TEXT("generated class internals")
+					})
+			},
+			TEXT("ControlRigBlueprint is now enrolled in the three-layer model with both writable layers declared but not yet activated.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1165,13 +1220,18 @@ namespace
 
 		if (AssetClass == ControlRigBlueprintAssetClass)
 		{
-			return MakeSupport(TEXT("ControlRigBlueprint"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/variables"),
-				TEXT("/hierarchy/elements"),
-				TEXT("/modules/references"),
-				TEXT("/graphs/model_graphs")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("ControlRigBlueprint"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/hierarchy/elements"),
+					TEXT("/modules/references"),
+					TEXT("/graphs/model_graphs")
+				},
+				{},
+				MakeControlRigBlueprintThreeLayerModel());
 		}
 
 		if (AssetClass == AnimMontageAssetClass)
