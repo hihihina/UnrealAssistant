@@ -1554,6 +1554,41 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeTextureRenderTarget2DThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			false,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("size"),
+						TEXT("format"),
+						TEXT("clear color"),
+						TEXT("sampling settings"),
+						TEXT("mip-related configuration"),
+						TEXT("addressing mode")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/sampling/<field>")
+					},
+					{},
+					TEXT("TextureRenderTarget2D currently exposes declaration-only property routes.")
+				),
+				MakeLayerTwoNotApplicableDescriptor(TEXT("TextureRenderTarget2D does not have an independent structural layer.")),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("render target runtime content"),
+						TEXT("GPU resources"),
+						TEXT("transient render results")
+					})
+			},
+			TEXT("TextureRenderTarget2D is now explicitly modeled as a layer-1-only asset.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1695,10 +1730,15 @@ namespace
 
 		if (AssetClass == TextureRenderTarget2DAssetClass)
 		{
-			return MakeSupport(TEXT("TextureRenderTarget2D"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/sampling")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("TextureRenderTarget2D"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/sampling")
+				},
+				{},
+				MakeTextureRenderTarget2DThreeLayerModel());
 		}
 
 		if (AssetClass == MaterialAssetClass)
