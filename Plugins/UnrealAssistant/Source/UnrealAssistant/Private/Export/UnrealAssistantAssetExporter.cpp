@@ -2297,6 +2297,61 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeNiagaraEmitterThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("metadata"),
+						TEXT("library visibility"),
+						TEXT("version information"),
+						TEXT("existing module parameter values"),
+						TEXT("existing renderer parameter values")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/fixed_bounds/<field>"),
+						TEXT("/renderers/<renderer>/properties/<field>"),
+						TEXT("/event_handlers/<handler>/properties/<field>"),
+						TEXT("/simulation_stages/<stage>/properties/<field>")
+					},
+					{},
+					TEXT("NiagaraEmitter layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("module stacks"),
+						TEXT("renderer collections"),
+						TEXT("event handler collections"),
+						TEXT("simulation stages"),
+						TEXT("script graph structure")
+					},
+					{
+						TEXT("/scripts"),
+						TEXT("/dependencies"),
+						TEXT("/renderers"),
+						TEXT("/event_handlers"),
+						TEXT("/simulation_stages")
+					},
+					{},
+					TEXT("NiagaraEmitter structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compiled VM bytecode"),
+						TEXT("script caches"),
+						TEXT("shader derived cache")
+					})
+			},
+			TEXT("NiagaraEmitter is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2789,15 +2844,20 @@ namespace
 
 		if (AssetClass == NiagaraEmitterAssetClass)
 		{
-			return MakeSupport(TEXT("NiagaraEmitter"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/fixed_bounds"),
-				TEXT("/scripts"),
-				TEXT("/dependencies"),
-				TEXT("/renderers"),
-				TEXT("/event_handlers"),
-				TEXT("/simulation_stages")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("NiagaraEmitter"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/fixed_bounds"),
+					TEXT("/scripts"),
+					TEXT("/dependencies"),
+					TEXT("/renderers"),
+					TEXT("/event_handlers"),
+					TEXT("/simulation_stages")
+				},
+				{},
+				MakeNiagaraEmitterThreeLayerModel());
 		}
 
 		if (AssetClass == NiagaraParameterCollectionAssetClass)
