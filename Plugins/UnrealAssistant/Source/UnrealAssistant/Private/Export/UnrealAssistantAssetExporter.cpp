@@ -1389,6 +1389,55 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeMaterialFunctionThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("function metadata"),
+						TEXT("existing expression properties"),
+						TEXT("existing input and output node scalar properties")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/parameters/<parameter>/value"),
+						TEXT("/interface/inputs/<input>/properties/<field>"),
+						TEXT("/interface/outputs/<output>/properties/<field>"),
+						TEXT("/graph/expressions/<expression>/properties/<field>")
+					},
+					{},
+					TEXT("MaterialFunction layer-1 routes are declared but not active yet.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("expression graph structure"),
+						TEXT("input definition collections"),
+						TEXT("output definition collections"),
+						TEXT("function-call topology")
+					},
+					{
+						TEXT("/graph/expressions"),
+						TEXT("/interface/inputs"),
+						TEXT("/interface/outputs")
+					},
+					{},
+					TEXT("MaterialFunction structural editing is declaration-only until its writer is implemented.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compile cache"),
+						TEXT("shader derived cache")
+					})
+			},
+			TEXT("MaterialFunction is now mapped into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1548,13 +1597,18 @@ namespace
 
 		if (IsMaterialFunctionAssetClass(AssetClass))
 		{
-			return MakeSupport(TEXT("MaterialFunction"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/parameters"),
-				TEXT("/interface/inputs"),
-				TEXT("/interface/outputs"),
-				TEXT("/graph/expressions")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("MaterialFunction"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/parameters"),
+					TEXT("/interface/inputs"),
+					TEXT("/interface/outputs"),
+					TEXT("/graph/expressions")
+				},
+				{},
+				MakeMaterialFunctionThreeLayerModel());
 		}
 
 		if (AssetClass == MaterialParameterCollectionAssetClass)
