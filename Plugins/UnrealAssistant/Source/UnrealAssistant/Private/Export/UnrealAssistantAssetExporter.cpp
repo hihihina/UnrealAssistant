@@ -1641,6 +1641,57 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeSkeletalMeshThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("material references"),
+						TEXT("physics asset references"),
+						TEXT("post-process anim blueprint references"),
+						TEXT("LOD and bounds settings"),
+						TEXT("existing mesh socket properties")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/material_slots/<slot>/properties/<field>"),
+						TEXT("/sockets/<socket>/properties/<field>")
+					},
+					{},
+					TEXT("SkeletalMesh property-layer routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("mesh socket collections"),
+						TEXT("section material mapping collections"),
+						TEXT("editor-maintained named element collections")
+					},
+					{
+						TEXT("/sockets"),
+						TEXT("/material_slots"),
+						TEXT("/named_elements")
+					},
+					{},
+					TEXT("SkeletalMesh structural edits remain declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("mesh geometry"),
+						TEXT("skin weights"),
+						TEXT("render data"),
+						TEXT("cloth BulkData"),
+						TEXT("import source model")
+					})
+			},
+			TEXT("SkeletalMesh is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1869,11 +1920,17 @@ namespace
 
 		if (AssetClass == SkeletalMeshAssetClass)
 		{
-			return MakeSupport(TEXT("SkeletalMesh"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/material_slots"),
-				TEXT("/sockets")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("SkeletalMesh"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/material_slots"),
+					TEXT("/sockets"),
+					TEXT("/named_elements")
+				},
+				{},
+				MakeSkeletalMeshThreeLayerModel());
 		}
 
 		if (AssetClass == SkeletonAssetClass)
