@@ -10386,6 +10386,11 @@ namespace
 		UWidgetTree* WidgetTree = WidgetBlueprintClass->GetWidgetTreeArchetype();
 
 		TArray<FUnrealAssistantBlueprintVariableExport> Variables;
+		TArray<FUnrealAssistantBlueprintGraphExport> UbergraphPages;
+		TArray<FUnrealAssistantBlueprintGraphExport> FunctionGraphs;
+		TArray<FUnrealAssistantBlueprintGraphExport> DelegateSignatureGraphs;
+		TArray<FUnrealAssistantBlueprintGraphExport> MacroGraphs;
+		TArray<FString> ImplementedInterfaces;
 		TArray<FDelegateEditorBinding> Bindings;
 		TArray<UWidgetAnimation*> Animations;
 		bool bHasLatentActions = false;
@@ -10394,6 +10399,11 @@ namespace
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			CollectBlueprintVariables(WidgetBlueprint, Variables);
+			CollectBlueprintGraphs(WidgetBlueprint->UbergraphPages, UbergraphPages);
+			CollectBlueprintGraphs(WidgetBlueprint->FunctionGraphs, FunctionGraphs);
+			CollectBlueprintGraphs(WidgetBlueprint->DelegateSignatureGraphs, DelegateSignatureGraphs);
+			CollectBlueprintGraphs(WidgetBlueprint->MacroGraphs, MacroGraphs);
+			CollectBlueprintImplementedInterfaces(WidgetBlueprint, ImplementedInterfaces);
 			Bindings = WidgetBlueprint->Bindings;
 			Animations.Reserve(WidgetBlueprint->Animations.Num());
 			for (const TObjectPtr<UWidgetAnimation>& Animation : WidgetBlueprint->Animations)
@@ -10527,6 +10537,38 @@ namespace
 				Writer->WriteObjectEnd();
 			}
 			Writer->WriteArrayEnd();
+
+			Writer->WriteObjectStart(TEXT("graphs"));
+			Writer->WriteArrayStart(TEXT("ubergraph_pages"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : UbergraphPages)
+			{
+				WriteBlueprintGraphObject(Graph, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("function_graphs"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : FunctionGraphs)
+			{
+				WriteBlueprintGraphObject(Graph, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("delegate_signature_graphs"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : DelegateSignatureGraphs)
+			{
+				WriteBlueprintGraphObject(Graph, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("macro_graphs"));
+			for (const FUnrealAssistantBlueprintGraphExport& Graph : MacroGraphs)
+			{
+				WriteBlueprintGraphObject(Graph, Writer);
+			}
+			Writer->WriteArrayEnd();
+
+			WriteStringArrayField(TEXT("implemented_interfaces"), ImplementedInterfaces, Writer);
+			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectStart(TEXT("editor_state"));
 			Writer->WriteValue(TEXT("is_dirty"), WidgetBlueprint->GetOutermost()->IsDirty());

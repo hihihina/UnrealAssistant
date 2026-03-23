@@ -476,7 +476,7 @@ $export
 - `BlendSpace`：`/defaults`、`/axis_settings`、`/samples`
 - `World`：`/defaults`、`/world_settings`、`/streaming_levels`
 - `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
-- `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
+- `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`、`/graphs`
 - `NiagaraEmitter`：`/defaults`、`/fixed_bounds`、`/scripts`、`/dependencies`、`/renderers`、`/event_handlers`、`/simulation_stages`
 - `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
@@ -507,7 +507,7 @@ $export
 - `BlendSpace`：`metadata`、`defaults`、`axis_settings`、`samples`
 - `World`：`metadata`、`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`metadata`、`defaults`、`bodies`、`constraints`
-- `WidgetBlueprint`：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
+- `WidgetBlueprint`：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`
 - `NiagaraEmitter`：`metadata`、`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
 - `NiagaraParameterCollection`：`metadata`、`defaults`、`parameters`、`default_instance`、`editor_state`
 - `NiagaraSystem`：`metadata`、`defaults`、`fixed_bounds`、`emitters`、`user_parameters`

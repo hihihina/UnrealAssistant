@@ -358,7 +358,7 @@
 - `PrimaryDataAsset`：`defaults`、`primary_asset`、`properties`、`editor_state`
 - `World`：`defaults`、`world_settings`、`streaming_levels`
 - `PhysicsAsset`：`defaults`、`bodies`、`constraints`
-- `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`editor_state`
+- `WidgetBlueprint`：`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`
 - `NiagaraEmitter`：`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
 - `NiagaraParameterCollection`：`defaults`、`parameters`、`default_instance`、`editor_state`
 - `NiagaraSystem`：`defaults`、`fixed_bounds`、`emitters`、`user_parameters`
