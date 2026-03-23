@@ -1741,6 +1741,57 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakePhysicsAssetThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("existing body numeric parameters"),
+						TEXT("existing constraint numeric parameters"),
+						TEXT("limits"),
+						TEXT("drives"),
+						TEXT("profile values")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/bodies/<body>/properties/<field>"),
+						TEXT("/constraints/<constraint>/properties/<field>"),
+						TEXT("/profiles/<profile>/properties/<field>")
+					},
+					{},
+					TEXT("PhysicsAsset layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("body collections"),
+						TEXT("constraint collections"),
+						TEXT("profile collections"),
+						TEXT("relationship adjustments")
+					},
+					{
+						TEXT("/bodies"),
+						TEXT("/constraints"),
+						TEXT("/profiles")
+					},
+					{},
+					TEXT("PhysicsAsset structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("physics derived caches"),
+						TEXT("import collision rebuild regions"),
+						TEXT("runtime solver caches")
+					})
+			},
+			TEXT("PhysicsAsset is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2146,11 +2197,17 @@ namespace
 
 		if (AssetClass == PhysicsAssetClass)
 		{
-			return MakeSupport(TEXT("PhysicsAsset"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/bodies"),
-				TEXT("/constraints")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("PhysicsAsset"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/bodies"),
+					TEXT("/constraints"),
+					TEXT("/profiles")
+				},
+				{},
+				MakePhysicsAssetThreeLayerModel());
 		}
 
 		if (AssetClass == WidgetBlueprintAssetClass)
