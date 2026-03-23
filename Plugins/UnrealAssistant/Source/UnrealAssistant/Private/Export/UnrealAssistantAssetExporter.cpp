@@ -2246,6 +2246,57 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeNiagaraSystemThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("system parameters"),
+						TEXT("warmup settings"),
+						TEXT("fixed bounds"),
+						TEXT("random seed"),
+						TEXT("existing emitter instance parameters"),
+						TEXT("existing exposed parameter defaults")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/fixed_bounds/<field>"),
+						TEXT("/user_parameters/<parameter>"),
+						TEXT("/emitters/<emitter>/properties/<field>")
+					},
+					{},
+					TEXT("NiagaraSystem layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("emitter handle collections"),
+						TEXT("system-level binding structure"),
+						TEXT("system script and structure relationships")
+					},
+					{
+						TEXT("/emitters"),
+						TEXT("/user_parameters"),
+						TEXT("/system_bindings")
+					},
+					{},
+					TEXT("NiagaraSystem structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compiled VM bytecode"),
+						TEXT("shader cache"),
+						TEXT("runtime rapid-iteration cache")
+					})
+			},
+			TEXT("NiagaraSystem is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2760,12 +2811,18 @@ namespace
 
 		if (AssetClass == NiagaraSystemAssetClass)
 		{
-			return MakeSupport(TEXT("NiagaraSystem"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/fixed_bounds"),
-				TEXT("/emitters"),
-				TEXT("/user_parameters")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("NiagaraSystem"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/fixed_bounds"),
+					TEXT("/emitters"),
+					TEXT("/user_parameters"),
+					TEXT("/system_bindings")
+				},
+				{},
+				MakeNiagaraSystemThreeLayerModel());
 		}
 
 		return MakeSupport(GetClassShortNameFromPathString(AssetClass), TEXT("generic"), {});
