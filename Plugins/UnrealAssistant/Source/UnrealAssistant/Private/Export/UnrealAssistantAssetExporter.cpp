@@ -13,6 +13,14 @@
 #include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
 #include "Animation/WidgetAnimation.h"
+#include "AnimationStateMachineGraph.h"
+#include "AnimGraphNode_StateMachineBase.h"
+#include "AnimStateAliasNode.h"
+#include "AnimStateConduitNode.h"
+#include "AnimStateEntryNode.h"
+#include "AnimStateNode.h"
+#include "AnimStateNodeBase.h"
+#include "AnimStateTransitionNode.h"
 #include "AssetRegistry/AssetData.h"
 #include "BehaviorTree/BehaviorTree.h"
 #include "BehaviorTree/BlackboardData.h"
@@ -3612,6 +3620,31 @@ namespace
 			return FString();
 		}
 
+		if (Cast<UAnimGraphNode_StateMachineBase>(Node) != nullptr)
+		{
+			return TEXT("AnimStateMachine");
+		}
+		if (Cast<UAnimStateTransitionNode>(Node) != nullptr)
+		{
+			return TEXT("AnimStateTransition");
+		}
+		if (Cast<UAnimStateEntryNode>(Node) != nullptr)
+		{
+			return TEXT("AnimStateEntry");
+		}
+		if (Cast<UAnimStateAliasNode>(Node) != nullptr)
+		{
+			return TEXT("AnimStateAlias");
+		}
+		if (Cast<UAnimStateConduitNode>(Node) != nullptr)
+		{
+			return TEXT("AnimStateConduit");
+		}
+		if (Cast<UAnimStateNode>(Node) != nullptr)
+		{
+			return TEXT("AnimState");
+		}
+
 		if (Cast<UK2Node_CallFunction>(Node) != nullptr)
 		{
 			return TEXT("CallFunction");
@@ -3684,6 +3717,16 @@ namespace
 		OutDetails.Add({ Name, FUnrealAssistantExportValue::MakeNumber(Value) });
 	}
 
+	void AddBlueprintNodeDetail(TArray<FUnrealAssistantBlueprintNodeDetailExport>& OutDetails, const TCHAR* Name, TArray<FString> Values)
+	{
+		if (Name == nullptr || Values.Num() == 0)
+		{
+			return;
+		}
+
+		OutDetails.Add({ Name, FUnrealAssistantExportValue::MakeStringArray(MoveTemp(Values)) });
+	}
+
 	void AddBlueprintMemberReferenceDetails(
 		const FMemberReference& MemberReference,
 		const FString& Prefix,
@@ -3736,6 +3779,139 @@ namespace
 
 	void CollectBlueprintNodeDetails(const UEdGraphNode* Node, FUnrealAssistantBlueprintNodeExport& OutNode)
 	{
+		if (const UAnimGraphNode_StateMachineBase* StateMachineNode = Cast<UAnimGraphNode_StateMachineBase>(Node))
+		{
+			AddBlueprintNodeDetail(
+				OutNode.Details,
+				TEXT("state_machine_name"),
+				const_cast<UAnimGraphNode_StateMachineBase*>(StateMachineNode)->GetStateMachineName());
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("editor_state_machine_graph"), GetStableAssetReference(StateMachineNode->EditorStateMachineGraph));
+
+			if (const UAnimationStateMachineGraph* StateMachineGraph = StateMachineNode->EditorStateMachineGraph)
+			{
+				int64 StateCount = 0;
+				int64 TransitionCount = 0;
+				int64 ConduitCount = 0;
+				int64 AliasCount = 0;
+				for (UEdGraphNode* StateMachineGraphNode : StateMachineGraph->Nodes)
+				{
+					if (Cast<UAnimStateTransitionNode>(StateMachineGraphNode) != nullptr)
+					{
+						++TransitionCount;
+					}
+					else if (Cast<UAnimStateAliasNode>(StateMachineGraphNode) != nullptr)
+					{
+						++AliasCount;
+					}
+					else if (Cast<UAnimStateConduitNode>(StateMachineGraphNode) != nullptr)
+					{
+						++ConduitCount;
+					}
+					else if (Cast<UAnimStateNode>(StateMachineGraphNode) != nullptr)
+					{
+						++StateCount;
+					}
+				}
+
+				AddBlueprintNodeDetail(OutNode.Details, TEXT("state_count"), StateCount);
+				AddBlueprintNodeDetail(OutNode.Details, TEXT("transition_count"), TransitionCount);
+				AddBlueprintNodeDetail(OutNode.Details, TEXT("conduit_count"), ConduitCount);
+				AddBlueprintNodeDetail(OutNode.Details, TEXT("alias_count"), AliasCount);
+				AddBlueprintNodeDetail(OutNode.Details, TEXT("entry_node_id"), GetBlueprintNodeId(StateMachineGraph->EntryNode));
+			}
+		}
+
+		if (const UAnimStateEntryNode* EntryNode = Cast<UAnimStateEntryNode>(Node))
+		{
+			const UEdGraphNode* OutputNode = EntryNode->GetOutputNode();
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("entry_output_node_id"), GetBlueprintNodeId(OutputNode));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("entry_output_node_name"), OutputNode != nullptr ? OutputNode->GetName() : FString());
+		}
+
+		if (const UAnimStateNodeBase* StateNodeBase = Cast<UAnimStateNodeBase>(Node))
+		{
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("state_name"), StateNodeBase->GetStateName());
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("bound_graph"), GetStableAssetReference(StateNodeBase->GetBoundGraph()));
+
+			TArray<UAnimStateTransitionNode*> Transitions;
+			StateNodeBase->GetTransitionList(Transitions, true);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("outgoing_transition_count"), static_cast<int64>(Transitions.Num()));
+
+			TArray<FString> OutgoingTransitionIds;
+			TArray<FString> OutgoingTransitionNames;
+			OutgoingTransitionIds.Reserve(Transitions.Num());
+			OutgoingTransitionNames.Reserve(Transitions.Num());
+			for (const UAnimStateTransitionNode* Transition : Transitions)
+			{
+				if (Transition == nullptr)
+				{
+					continue;
+				}
+
+				OutgoingTransitionIds.Add(GetBlueprintNodeId(Transition));
+				OutgoingTransitionNames.Add(Transition->GetStateName());
+			}
+			Algo::Sort(OutgoingTransitionIds);
+			Algo::Sort(OutgoingTransitionNames);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("outgoing_transition_ids"), MoveTemp(OutgoingTransitionIds));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("outgoing_transition_names"), MoveTemp(OutgoingTransitionNames));
+		}
+
+		if (const UAnimStateNode* StateNode = Cast<UAnimStateNode>(Node))
+		{
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("state_type"), GetEnumValueName(static_cast<EAnimStateType>(StateNode->StateType)));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("always_reset_on_entry"), StateNode->bAlwaysResetOnEntry);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("state_entered_notify"), GetNotifyName(StateNode->StateEntered));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("state_left_notify"), GetNotifyName(StateNode->StateLeft));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("state_fully_blended_notify"), GetNotifyName(StateNode->StateFullyBlended));
+		}
+
+		if (const UAnimStateAliasNode* AliasNode = Cast<UAnimStateAliasNode>(Node))
+		{
+			TArray<FString> AliasedStateNames;
+			for (const TWeakObjectPtr<UAnimStateNodeBase>& AliasedState : AliasNode->GetAliasedStates())
+			{
+				if (AliasedState.IsValid())
+				{
+					AliasedStateNames.Add(AliasedState->GetStateName());
+				}
+			}
+			Algo::Sort(AliasedStateNames);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("aliased_state_count"), static_cast<int64>(AliasedStateNames.Num()));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("aliased_state_names"), MoveTemp(AliasedStateNames));
+		}
+
+		if (const UAnimStateTransitionNode* TransitionNode = Cast<UAnimStateTransitionNode>(Node))
+		{
+			const UAnimStateNodeBase* PreviousState = TransitionNode->GetPreviousState();
+			const UAnimStateNodeBase* NextState = TransitionNode->GetNextState();
+
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("previous_state_id"), GetBlueprintNodeId(PreviousState));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("previous_state_name"), PreviousState != nullptr ? PreviousState->GetStateName() : FString());
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("next_state_id"), GetBlueprintNodeId(NextState));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("next_state_name"), NextState != nullptr ? NextState->GetStateName() : FString());
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("priority_order"), static_cast<int64>(TransitionNode->PriorityOrder));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("crossfade_duration"), static_cast<double>(TransitionNode->CrossfadeDuration));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("blend_mode"), GetEnumValueName(TransitionNode->BlendMode));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("automatic_rule_based_on_sequence_player_in_state"), TransitionNode->bAutomaticRuleBasedOnSequencePlayerInState);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("automatic_rule_trigger_time"), static_cast<double>(TransitionNode->AutomaticRuleTriggerTime));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("sync_group_name_to_require_valid_markers_rule"), TransitionNode->SyncGroupNameToRequireValidMarkersRule.ToString());
+			AddBlueprintNodeDetail(
+				OutNode.Details,
+				TEXT("logic_type"),
+				GetEnumValueName(static_cast<ETransitionLogicType::Type>(TransitionNode->LogicType.GetValue())));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("bidirectional"), TransitionNode->Bidirectional);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("disabled"), TransitionNode->bDisabled);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("shared_rules"), TransitionNode->bSharedRules);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("shared_rules_name"), TransitionNode->SharedRulesName);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("shared_crossfade"), TransitionNode->bSharedCrossfade);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("shared_crossfade_name"), TransitionNode->SharedCrossfadeName);
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("shared_rules_guid"), GetGuidString(TransitionNode->SharedRulesGuid));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("shared_crossfade_guid"), GetGuidString(TransitionNode->SharedCrossfadeGuid));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("transition_rule_graph"), GetStableAssetReference(TransitionNode->GetBoundGraph()));
+			AddBlueprintNodeDetail(OutNode.Details, TEXT("custom_transition_graph"), GetStableAssetReference(TransitionNode->GetCustomTransitionGraph()));
+		}
+
 		const UK2Node* K2Node = Cast<UK2Node>(Node);
 		if (K2Node != nullptr)
 		{
@@ -6481,64 +6657,28 @@ namespace
 			Writer->WriteArrayStart(TEXT("ubergraph_pages"));
 			for (const FUnrealAssistantBlueprintGraphExport& Graph : UbergraphPages)
 			{
-				Writer->WriteObjectStart();
-				Writer->WriteValue(TEXT("name"), Graph.Name);
-				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
-				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
-				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
-				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
-				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
-				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
-				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
-				Writer->WriteObjectEnd();
+				WriteBlueprintGraphObject(Graph, Writer);
 			}
 			Writer->WriteArrayEnd();
 
 			Writer->WriteArrayStart(TEXT("function_graphs"));
 			for (const FUnrealAssistantBlueprintGraphExport& Graph : FunctionGraphs)
 			{
-				Writer->WriteObjectStart();
-				Writer->WriteValue(TEXT("name"), Graph.Name);
-				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
-				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
-				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
-				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
-				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
-				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
-				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
-				Writer->WriteObjectEnd();
+				WriteBlueprintGraphObject(Graph, Writer);
 			}
 			Writer->WriteArrayEnd();
 
 			Writer->WriteArrayStart(TEXT("delegate_signature_graphs"));
 			for (const FUnrealAssistantBlueprintGraphExport& Graph : DelegateSignatureGraphs)
 			{
-				Writer->WriteObjectStart();
-				Writer->WriteValue(TEXT("name"), Graph.Name);
-				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
-				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
-				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
-				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
-				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
-				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
-				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
-				Writer->WriteObjectEnd();
+				WriteBlueprintGraphObject(Graph, Writer);
 			}
 			Writer->WriteArrayEnd();
 
 			Writer->WriteArrayStart(TEXT("macro_graphs"));
 			for (const FUnrealAssistantBlueprintGraphExport& Graph : MacroGraphs)
 			{
-				Writer->WriteObjectStart();
-				Writer->WriteValue(TEXT("name"), Graph.Name);
-				Writer->WriteValue(TEXT("schema_class"), Graph.SchemaClass);
-				Writer->WriteValue(TEXT("graph_guid"), Graph.GraphGuid);
-				Writer->WriteValue(TEXT("node_count"), Graph.NodeCount);
-				Writer->WriteValue(TEXT("subgraph_count"), Graph.SubgraphCount);
-				Writer->WriteValue(TEXT("editable"), Graph.bEditable);
-				Writer->WriteValue(TEXT("allow_deletion"), Graph.bAllowDeletion);
-				Writer->WriteValue(TEXT("allow_renaming"), Graph.bAllowRenaming);
-				Writer->WriteObjectEnd();
+				WriteBlueprintGraphObject(Graph, Writer);
 			}
 			Writer->WriteArrayEnd();
 

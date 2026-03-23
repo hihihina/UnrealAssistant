@@ -320,7 +320,8 @@
 - 默认值 `defaults`
 - Blueprint 变量默认值 `variables`
 - 动画蓝图同步组与父节点资产覆盖 `animation`
-- 图表清单与接口信息 `graphs`
+- 图表清单、节点、pin、links、递归子图与接口信息 `graphs`
+- 状态机图、状态过渡前后状态、Transition Rule 图路径
 - 编辑器状态 `editor_state`
 
 #### ControlRigBlueprint 当前可读取

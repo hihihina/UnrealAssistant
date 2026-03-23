@@ -653,6 +653,8 @@ $export
 - `defaults` 下已包含 `target_skeleton`、预览设置、模板标记、多线程更新开关以及动画蓝图继承关系
 - `animation` 下已包含 `groups` 与 `asset_overrides`
 - `graphs` 下已包含 `ubergraph_pages`、`function_graphs`、`delegate_signature_graphs`、`macro_graphs`、`implemented_interfaces`
+- `graphs.*` 现已包含节点、pin、links 和递归 `subgraphs`
+- 状态机图会以 `AnimationStateMachineGraph` 嵌套子图导出，过渡节点可直接读取前后状态与规则图路径
 
 实际抽样结果：
 - `variable_count = 6`
@@ -660,11 +662,17 @@ $export
 - `asset_override_count = 0`
 - `ubergraph_page_count = 1`
 - `function_graph_count = 1`
+- `state_machine_graph_count = 2`
+- `first_state_machine_node_count = 5`
+- `first_state_machine_link_count = 5`
+- `transition_node_count = 8`
+- `first_transition.details.previous_state_name` 与 `next_state_name` 非空
+- `first_transition.details.transition_rule_graph = /Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed.ABP_Unarmed:AnimGraph.AnimGraphNode_StateMachine_0.Locomotion.AnimStateTransitionNode_0.Transition`
 - `first_ubergraph_name = EventGraph`
 - `target_skeleton = /Game/Characters/Mannequins/Meshes/SK_Mannequin`
 
 结论：
-- `AnimBlueprint` 已不再走 `generic` 兜底，而是能让 AI 直接读取动画蓝图的目标骨架、变量、同步组、父节点资产覆盖和图表清单，适合做动画状态机与资产替换规划
+- `AnimBlueprint` 已不再只是图表清单级别可读，而是能让 AI 直接读取动画蓝图的目标骨架、变量、同步组、状态机子图、状态过渡连接和规则图路径，适合做动画状态机与资产替换规划
 
 ### 5.14 `list_assets + inspect_asset + export_asset_json`：ControlRigBlueprint 深度结构化验证
 
