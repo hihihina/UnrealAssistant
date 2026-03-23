@@ -1126,6 +1126,59 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeAnimMontageThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("play rate"),
+						TEXT("blend in and blend out settings"),
+						TEXT("root motion configuration"),
+						TEXT("existing section and track scalar properties")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/slot_tracks/<track>/properties/<field>"),
+						TEXT("/sections/<section>/properties/<field>")
+					},
+					{},
+					TEXT("AnimMontage layer-1 fields are declared, but no formal writer is active yet.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("slot tracks"),
+						TEXT("segments"),
+						TEXT("sections"),
+						TEXT("section jump relations"),
+						TEXT("notify and notify-state arrangement"),
+						TEXT("sync marker arrangement")
+					},
+					{
+						TEXT("/slot_tracks"),
+						TEXT("/segments"),
+						TEXT("/sections"),
+						TEXT("/notifies"),
+						TEXT("/sync_markers")
+					},
+					{},
+					TEXT("AnimMontage structural editing is declared in the model but remains disabled until the dedicated writer, audit snapshots, and rollback path are in place.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("compressed animation data"),
+						TEXT("raw track BulkData"),
+						TEXT("imported source animation data")
+					})
+			},
+			TEXT("AnimMontage now has a full three-layer declaration; both writable layers are currently declaration-only.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1236,9 +1289,19 @@ namespace
 
 		if (AssetClass == AnimMontageAssetClass)
 		{
-			return MakeSupport(TEXT("AnimMontage"), TEXT("deep_structured"), {
-				TEXT("/defaults")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("AnimMontage"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/slot_tracks"),
+					TEXT("/segments"),
+					TEXT("/sections"),
+					TEXT("/notifies"),
+					TEXT("/sync_markers")
+				},
+				{},
+				MakeAnimMontageThreeLayerModel());
 		}
 
 		if (AssetClass == Texture2DAssetClass)
