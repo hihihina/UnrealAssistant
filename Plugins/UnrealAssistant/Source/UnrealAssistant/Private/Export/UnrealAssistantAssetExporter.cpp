@@ -1692,6 +1692,55 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeWorldThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("WorldSettings"),
+						TEXT("GameMode references"),
+						TEXT("gravity"),
+						TEXT("WorldToMeters"),
+						TEXT("existing streaming-level configuration fields")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/world_settings/<field>"),
+						TEXT("/streaming_levels/<level>/properties/<field>")
+					},
+					{},
+					TEXT("World layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("streaming level add/remove/update"),
+						TEXT("streaming level ordering"),
+						TEXT("streaming load relationships"),
+						TEXT("future actor placement and reorder structure")
+					},
+					{
+						TEXT("/streaming_levels")
+					},
+					{},
+					TEXT("World structural editing remains declaration-only until the dedicated writer exists.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("map package serialized data"),
+						TEXT("BSP and model data"),
+						TEXT("World Partition derived data"),
+						TEXT("build caches")
+					})
+			},
+			TEXT("World is now explicitly represented in the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2083,11 +2132,16 @@ namespace
 
 		if (AssetClass == WorldAssetClass)
 		{
-			return MakeSupport(TEXT("World"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/world_settings"),
-				TEXT("/streaming_levels")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("World"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/world_settings"),
+					TEXT("/streaming_levels")
+				},
+				{},
+				MakeWorldThreeLayerModel());
 		}
 
 		if (AssetClass == PhysicsAssetClass)
