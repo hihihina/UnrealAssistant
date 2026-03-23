@@ -1516,6 +1516,44 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeTexture2DThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			false,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("sRGB"),
+						TEXT("compression settings"),
+						TEXT("LOD group"),
+						TEXT("filter"),
+						TEXT("addressing"),
+						TEXT("adjustment parameters"),
+						TEXT("streaming-related editor configuration")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/compression/<field>"),
+						TEXT("/sampling/<field>")
+					},
+					{},
+					TEXT("Texture2D currently exposes a declaration-only property layer.")
+				),
+				MakeLayerTwoNotApplicableDescriptor(TEXT("Texture2D does not have an independent layer-2 topology; safe edits are property-only.")),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("source art"),
+						TEXT("pixel BulkData"),
+						TEXT("mip data"),
+						TEXT("platform-derived texture resources")
+					})
+			},
+			TEXT("Texture2D is now explicitly classified as a layer-1-only asset in the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1643,11 +1681,16 @@ namespace
 
 		if (AssetClass == Texture2DAssetClass)
 		{
-			return MakeSupport(TEXT("Texture2D"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/compression"),
-				TEXT("/sampling")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("Texture2D"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/compression"),
+					TEXT("/sampling")
+				},
+				{},
+				MakeTexture2DThreeLayerModel());
 		}
 
 		if (AssetClass == TextureRenderTarget2DAssetClass)
