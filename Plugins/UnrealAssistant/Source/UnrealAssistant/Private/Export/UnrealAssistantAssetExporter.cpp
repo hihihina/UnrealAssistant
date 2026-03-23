@@ -2145,6 +2145,52 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeCurveLinearColorThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("color adjustment parameters"),
+						TEXT("general descriptive fields")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/adjustments/<field>")
+					},
+					{},
+					TEXT("CurveLinearColor layer-1 routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("R curve key collections"),
+						TEXT("G curve key collections"),
+						TEXT("B curve key collections"),
+						TEXT("A curve key collections")
+					},
+					{
+						TEXT("/curves/r"),
+						TEXT("/curves/g"),
+						TEXT("/curves/b"),
+						TEXT("/curves/a")
+					},
+					{},
+					TEXT("CurveLinearColor structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("cook lookup cache"),
+						TEXT("derived curve cache")
+					})
+			},
+			TEXT("CurveLinearColor is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -2450,14 +2496,19 @@ namespace
 
 		if (AssetClass == CurveLinearColorAssetClass)
 		{
-			return MakeSupport(TEXT("CurveLinearColor"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/adjustments"),
-				TEXT("/curves/r"),
-				TEXT("/curves/g"),
-				TEXT("/curves/b"),
-				TEXT("/curves/a")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("CurveLinearColor"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/adjustments"),
+					TEXT("/curves/r"),
+					TEXT("/curves/g"),
+					TEXT("/curves/b"),
+					TEXT("/curves/a")
+				},
+				{},
+				MakeCurveLinearColorThreeLayerModel());
 		}
 
 		if (AssetClass == BehaviorTreeAssetClass)
