@@ -1589,6 +1589,58 @@ namespace
 		);
 	}
 
+	FUnrealAssistantThreeLayerModel MakeStaticMeshThreeLayerModel()
+	{
+		return MakeThreeLayerModel(
+			TEXT("declared_only"),
+			true,
+			{
+				MakeLayerOneDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("material references"),
+						TEXT("LOD screen sizes"),
+						TEXT("lightmap and build settings"),
+						TEXT("existing socket properties"),
+						TEXT("editor collision configuration")
+					},
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/material_slots/<slot>/properties/<field>"),
+						TEXT("/sockets/<socket>/properties/<field>")
+					},
+					{},
+					TEXT("StaticMesh property-layer routes are declared only.")
+				),
+				MakeLayerTwoDescriptor(
+					TEXT("declared_only"),
+					{
+						TEXT("socket collections"),
+						TEXT("simple collision body collections"),
+						TEXT("section material mapping collections")
+					},
+					{
+						TEXT("/sockets"),
+						TEXT("/simple_collision"),
+						TEXT("/material_slots")
+					},
+					{},
+					TEXT("StaticMesh structural editing remains declaration-only.")
+				),
+				MakeLayerThreeDescriptor(
+					{
+						TEXT("raw geometry"),
+						TEXT("LOD vertex data"),
+						TEXT("RenderData"),
+						TEXT("Nanite data"),
+						TEXT("complex collision derived data"),
+						TEXT("import source data")
+					})
+			},
+			TEXT("StaticMesh is now initialized into the three-layer model.")
+		);
+	}
+
 	FUnrealAssistantAssetSupport MakeSupport(
 		const FString& AssetType,
 		const TCHAR* ExportProfile,
@@ -1802,11 +1854,17 @@ namespace
 
 		if (AssetClass == StaticMeshAssetClass)
 		{
-			return MakeSupport(TEXT("StaticMesh"), TEXT("deep_structured"), {
-				TEXT("/defaults"),
-				TEXT("/material_slots"),
-				TEXT("/sockets")
-			});
+			return MakeSupportWithThreeLayerModel(
+				TEXT("StaticMesh"),
+				TEXT("deep_structured"),
+				{
+					TEXT("/defaults"),
+					TEXT("/material_slots"),
+					TEXT("/sockets"),
+					TEXT("/simple_collision")
+				},
+				{},
+				MakeStaticMeshThreeLayerModel());
 		}
 
 		if (AssetClass == SkeletalMeshAssetClass)
