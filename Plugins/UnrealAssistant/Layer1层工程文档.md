@@ -60,6 +60,43 @@
 - 已验证 `BT_UnrealAssistantSmokeNode` 上 `/tree/root_node/properties/bApplyDecoratorScope`、`/tree/root_node/children/0/node/properties/WaitTime`、`/root_decorators/0/properties/CoolDownTime` 的 live 写入与回滚。
 - 本次烟测使用新增的最小非空行为树样本资产，覆盖了复合节点布尔属性、任务节点 `FValueOrBBKey_Float` 结构属性和根装饰器 `FValueOrBBKey_Float` 结构属性三类 Layer 1 写入。
 - 当前项目设置里 `BehaviorTree` auto-save 关闭，因此真实 apply/revert 是基于编辑器内 live 资产与审计记录完成，未把烟测改动自动落盘到资产文件；但 after_snapshot、导出复查和 revert 均已验证正确。
+- 2026-03-24 `StateTree` 已完成 Layer 1 收口，`context_data`、`external_data`、`bindings` 和状态结构编辑继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/parameters/properties/<parameter>/value`
+  `/evaluators/<entry>/node/<field>`
+  `/evaluators/<entry>/instance/<field>`
+  `/global_tasks/<entry>/node/<field>`
+  `/global_tasks/<entry>/instance/<field>`
+  `/states/.../description`
+  `/states/.../selection_behavior`
+  `/states/.../tasks_completion`
+  `/states/.../enabled`
+  `/states/.../weight`
+  `/states/.../has_custom_tick_rate`
+  `/states/.../custom_tick_rate`
+  `/states/.../check_prerequisites_when_activating_child_directly`
+  `/states/.../has_required_event_to_enter`
+  `/states/.../parameters/bag/properties/<parameter>/value`
+  `/states/.../enter_conditions/<entry>/node/<field>`
+  `/states/.../enter_conditions/<entry>/instance/<field>`
+  `/states/.../tasks/<entry>/node/<field>`
+  `/states/.../tasks/<entry>/instance/<field>`
+  `/states/.../considerations/<entry>/node/<field>`
+  `/states/.../considerations/<entry>/instance/<field>`
+  `/states/.../single_task/node/<field>`
+  `/states/.../single_task/instance/<field>`
+  `/states/.../transitions/<transition>/trigger`
+  `/states/.../transitions/<transition>/priority`
+  `/states/.../transitions/<transition>/transition_enabled`
+  `/states/.../transitions/<transition>/delay_enabled`
+  `/states/.../transitions/<transition>/delay_duration`
+  `/states/.../transitions/<transition>/delay_random_variance`
+  `/states/.../transitions/<transition>/conditions/<entry>/node/<field>`
+  `/states/.../transitions/<transition>/conditions/<entry>/instance/<field>`
+- 已完成编译、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/Variant_SideScrolling/Blueprints/AI/ST_SideScrollingNPC` 上 `/parameters/properties/RangeMax/value`、`/global_tasks/0/instance/RangeMax`、`/states/0/children/0/weight`、`/states/0/children/0/enter_conditions/0/node/bInvert`、`/states/0/children/0/transitions/0/delay_enabled`、`/states/0/children/0/transitions/0/delay_duration`、`/states/0/children/0/transitions/0/conditions/0/instance/bRight`、`/states/0/children/0/children/0/tasks/0/instance/AcceptableRadius` 的 live 写入与回滚。
+- 本次修正同时把 `node`/`instance` 路由从错误的 `/properties/<field>` 形状收口为与真实导出一致的扁平字段形状，并把 `supported_patch_roots` 同步扩展为 `/parameters`、`/evaluators`、`/global_tasks`、`/states`。
+- 当前项目样本里没有带实际 state parameter bag 的非空状态，因此 `/states/.../parameters/bag/properties/<parameter>/value` 已完成 writer 接入与模型对齐，但本轮仍以导出对齐和实现检查覆盖，待后续有样本时再补正向 live 烟测。
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
@@ -72,6 +109,7 @@
 -  InputMappingContext：defaults、existing mapping `setting_behavior`、existing local `player_mappable_settings` field/direct display alias、existing trigger/modifier property 路由均已接入 writer；`query_override` 继续保持 declaration-only，避免伪装成可执行写入。
 -  BlackboardData：existing key metadata 与 existing `key_type` reflected property 路由均已接入 writer；`/parent` 与 key 增删改仍留在 Layer 2，不需要回头重做 Layer 1。
 -  BehaviorTree：`/blackboard/asset_path`、existing `/tree/.../properties/<field>`、existing `/root_decorators/<decorator>/properties/<field>` 路由均已接入 writer；树拓扑和 decorator logic 继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  StateTree：root parameters、global evaluator/task node-instance 字段、state direct fields、transition direct fields、state task/condition node-instance 字段都已接入 writer；`/bindings`、`/context_data`、`/external_data` 与状态结构编辑继续留在 Layer 2，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -84,7 +122,6 @@
 -  AnimMontage 964f111：当前偏向播放参数、blend 默认项；section、notify、slot track 等还没进 writer。
 -  AnimSequence e14538b：当前偏向 defaults、additive、root_motion；notify、marker、curve、attribute track 还没进 writer。
 -  BlendSpace 69d7358：当前偏向 defaults 和 axis；sample 布局仍未接通。
--  StateTree 3169a2f：当前主要是 root parameters；state、transition、node instance 属性还没接通。
 
 **D 类：只有三层模型声明，Layer 1 还没真正开始**
 

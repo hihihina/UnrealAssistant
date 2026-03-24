@@ -328,11 +328,11 @@
 ### `StateTree`
 
 - 真实输出块：`metadata`、`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`。
-- 第 1 层真实内容：Schema、默认参数、已有 Evaluator / Task / Condition 的参数值、普通设置。
+- 第 1 层真实内容：根参数包 `parameters.properties[*].value`；已有 `evaluators[*].node/<field>`、`evaluators[*].instance/<field>`、`global_tasks[*].node/<field>`、`global_tasks[*].instance/<field>`；已有状态直接设置如 `description`、`selection_behavior`、`tasks_completion`、`enabled`、`weight`、`has_custom_tick_rate`、`custom_tick_rate`、`check_prerequisites_when_activating_child_directly`、`has_required_event_to_enter`；已有状态参数包 `states/.../parameters/bag/properties/<parameter>/value`；已有 `enter_conditions`、`tasks`、`considerations`、`single_task` 的 `node/<field>` 与 `instance/<field>`；已有 transition 直接设置如 `trigger`、`priority`、`transition_enabled`、`delay_enabled`、`delay_duration`、`delay_random_variance`；已有 transition conditions 的 `node/<field>` 与 `instance/<field>`。
 - 第 2 层真实内容：State 层级、Transition、Task/Evaluator/Condition 集合、Property Binding 集合、子树结构。
 - 第 3 层真实内容：编译后状态表、节点表、哈希缓存、运行时布局。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，声明路由已覆盖 `/schema`、`/parameters`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`，但 `can_patch=false`。
-- 未初始化项与原因：StateTree 已经读得很深，但它天然就是“结构资产”，没有专用 writer 就无法安全写；同时 `runtime_summary` 必须完全归第 3 层禁止写。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`can_patch=true`；`supported_patch_roots` 已对齐为 `/parameters`、`/evaluators`、`/global_tasks`、`/states`；Layer 1 writer、审计快照、回滚 inverse patch 和 compile-after-apply 已全部接通，真实烟测已覆盖根参数、global task instance、state 直接字段、enter condition node、transition 直接字段、transition condition instance、task instance 七类路径。
+- 未初始化项与原因：`context_data`、`external_data`、`bindings`、state hierarchy、transition 集合和 task/evaluator/condition 集合增删改仍是 Layer 2 declaration-only，因为这些都涉及结构安全与链接一致性；`runtime_summary`、compiled tables、hash caches 继续完全归第 3 层硬阻断；项目当前样本里没有非空 state parameter bag，所以上述状态参数路径已完成实现与声明对齐，但还缺项目内正向 live 样本烟测。
 
 ### `InputAction`
 
@@ -435,7 +435,7 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialInstance`、`MaterialParameterCollection`、`Texture2D`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`World`、`PhysicsAsset`、`BehaviorTree`、`BlackboardData`、`StateTree`、`InputAction`、`InputMappingContext`、`PrimaryDataAsset`、`DataAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -445,6 +445,7 @@
 - `AnimBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`。
 - `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `WidgetBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
+- `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 

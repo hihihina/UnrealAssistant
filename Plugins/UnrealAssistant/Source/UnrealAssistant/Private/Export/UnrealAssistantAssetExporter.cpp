@@ -2012,7 +2012,8 @@ namespace
 					TEXT("active"),
 					{
 						TEXT("root parameter values"),
-						TEXT("existing evaluator, task, and condition node values"),
+						TEXT("state settings and transition settings"),
+						TEXT("existing evaluator, task, and condition node-instance values"),
 						TEXT("state parameter values")
 					},
 					{
@@ -2021,7 +2022,16 @@ namespace
 						TEXT("/evaluators/<entry>/instance/<field>"),
 						TEXT("/global_tasks/<entry>/node/<field>"),
 						TEXT("/global_tasks/<entry>/instance/<field>"),
-						TEXT("/states/.../parameters/properties/<parameter>/value"),
+						TEXT("/states/.../description"),
+						TEXT("/states/.../selection_behavior"),
+						TEXT("/states/.../tasks_completion"),
+						TEXT("/states/.../enabled"),
+						TEXT("/states/.../weight"),
+						TEXT("/states/.../has_custom_tick_rate"),
+						TEXT("/states/.../custom_tick_rate"),
+						TEXT("/states/.../check_prerequisites_when_activating_child_directly"),
+						TEXT("/states/.../has_required_event_to_enter"),
+						TEXT("/states/.../parameters/bag/properties/<parameter>/value"),
 						TEXT("/states/.../enter_conditions/<entry>/node/<field>"),
 						TEXT("/states/.../enter_conditions/<entry>/instance/<field>"),
 						TEXT("/states/.../tasks/<entry>/node/<field>"),
@@ -2029,12 +2039,50 @@ namespace
 						TEXT("/states/.../considerations/<entry>/node/<field>"),
 						TEXT("/states/.../considerations/<entry>/instance/<field>"),
 						TEXT("/states/.../single_task/node/<field>"),
-						TEXT("/states/.../single_task/instance/<field>")
+						TEXT("/states/.../single_task/instance/<field>"),
+						TEXT("/states/.../transitions/<transition>/trigger"),
+						TEXT("/states/.../transitions/<transition>/priority"),
+						TEXT("/states/.../transitions/<transition>/transition_enabled"),
+						TEXT("/states/.../transitions/<transition>/delay_enabled"),
+						TEXT("/states/.../transitions/<transition>/delay_duration"),
+						TEXT("/states/.../transitions/<transition>/delay_random_variance"),
+						TEXT("/states/.../transitions/<transition>/conditions/<entry>/node/<field>"),
+						TEXT("/states/.../transitions/<transition>/conditions/<entry>/instance/<field>")
 					},
 					{
-						TEXT("/parameters/properties/<parameter>/value")
+						TEXT("/parameters/properties/<parameter>/value"),
+						TEXT("/evaluators/<entry>/node/<field>"),
+						TEXT("/evaluators/<entry>/instance/<field>"),
+						TEXT("/global_tasks/<entry>/node/<field>"),
+						TEXT("/global_tasks/<entry>/instance/<field>"),
+						TEXT("/states/.../description"),
+						TEXT("/states/.../selection_behavior"),
+						TEXT("/states/.../tasks_completion"),
+						TEXT("/states/.../enabled"),
+						TEXT("/states/.../weight"),
+						TEXT("/states/.../has_custom_tick_rate"),
+						TEXT("/states/.../custom_tick_rate"),
+						TEXT("/states/.../check_prerequisites_when_activating_child_directly"),
+						TEXT("/states/.../has_required_event_to_enter"),
+						TEXT("/states/.../parameters/bag/properties/<parameter>/value"),
+						TEXT("/states/.../enter_conditions/<entry>/node/<field>"),
+						TEXT("/states/.../enter_conditions/<entry>/instance/<field>"),
+						TEXT("/states/.../tasks/<entry>/node/<field>"),
+						TEXT("/states/.../tasks/<entry>/instance/<field>"),
+						TEXT("/states/.../considerations/<entry>/node/<field>"),
+						TEXT("/states/.../considerations/<entry>/instance/<field>"),
+						TEXT("/states/.../single_task/node/<field>"),
+						TEXT("/states/.../single_task/instance/<field>"),
+						TEXT("/states/.../transitions/<transition>/trigger"),
+						TEXT("/states/.../transitions/<transition>/priority"),
+						TEXT("/states/.../transitions/<transition>/transition_enabled"),
+						TEXT("/states/.../transitions/<transition>/delay_enabled"),
+						TEXT("/states/.../transitions/<transition>/delay_duration"),
+						TEXT("/states/.../transitions/<transition>/delay_random_variance"),
+						TEXT("/states/.../transitions/<transition>/conditions/<entry>/node/<field>"),
+						TEXT("/states/.../transitions/<transition>/conditions/<entry>/instance/<field>")
 					},
-					TEXT("StateTree now has a live layer-1 writer for root parameter values. node-instance, state-parameter, and transition property routes remain declaration-only.")
+					TEXT("StateTree now has live layer-1 writers for root/state parameter values, executable state and transition settings, and existing evaluator/task/condition node-instance properties. bindings, state hierarchy edits, and link-structure edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2065,7 +2113,7 @@ namespace
 						TEXT("runtime layout")
 					})
 			},
-			TEXT("StateTree now has an executable root-parameter layer-1 writer while node, transition, binding, and structural edits remain declaration-only.")
+			TEXT("StateTree now has executable layer-1 writers for parameters, state/transition settings, and existing node-instance properties, while bindings and structural edits remain declaration-only.")
 		);
 	}
 
@@ -2949,7 +2997,10 @@ namespace
 					TEXT("/states")
 				},
 				{
-					TEXT("/parameters")
+					TEXT("/parameters"),
+					TEXT("/evaluators"),
+					TEXT("/global_tasks"),
+					TEXT("/states")
 				},
 				MakeStateTreeThreeLayerModel());
 		}
