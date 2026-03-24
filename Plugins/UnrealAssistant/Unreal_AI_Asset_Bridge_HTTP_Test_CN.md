@@ -21,6 +21,7 @@
 - 最新增补测试：`2026-03-23 05:55:22 +08:00`
 - 最新增补测试：`2026-03-23 06:02:43 +08:00`
 - 最新增补测试：`2026-03-23 19:26:33 +08:00`
+- 最新增补测试：`2026-03-25 02:52:10 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -29,6 +30,7 @@
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 若某资产类型在当前项目里没有可复用的合法样本，且裸建最小资产会触发引擎级 ensure、崩溃或无法保存，则该类型的真实烟测状态记为“保留”，并在文档中明确记录未进行烟测的原因与后续补测条件。
 
 测试前确认：
 
@@ -787,6 +789,7 @@ $export
 - `BehaviorTree` 深度结构化导出
 - `BlackboardData` 深度结构化导出
 - `StateTree` 深度结构化导出
+- `NiagaraSystem` Layer 1 写能力闭环
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
 
@@ -1365,3 +1368,70 @@ Invoke-RestMethod -Method Post `
 
 - 普通角色蓝图的控制器旋转开关已进入正式可写范围
 - 智能体现在可以基于命令行把 `Use Controller Rotation Yaw` 从关闭改为开启，并保留审计与回滚链路
+
+### 5.30 `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`NiagaraSystem` Layer 1 写回验证
+
+测试时间：
+
+- `2026-03-25 02:52:10 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke`
+
+测试准备：
+
+- 先通过后台命令 `UnrealAssistant.CreateNiagaraSystemSmoke` 创建或刷新烟测资产
+- `NiagaraSystem` 烟测资产创建方式已从非法裸建改为复制合法模板系统 `/Niagara/DefaultAssets/DefaultSystem.DefaultSystem`
+
+测试写入路径：
+
+- `/defaults/determinism`
+- `/defaults/random_seed`
+- `/defaults/warmup_time`
+- `/defaults/warmup_tick_delta`
+- `/defaults/has_fixed_tick_delta`
+- `/defaults/fixed_tick_delta_time`
+- `/fixed_bounds/enabled`
+- `/fixed_bounds/box/min/x`
+- `/fixed_bounds/box/min/y`
+- `/fixed_bounds/box/min/z`
+- `/fixed_bounds/box/max/x`
+- `/fixed_bounds/box/max/y`
+- `/fixed_bounds/box/max/z`
+
+测试方式：
+
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 先执行 `inspect_asset`，确认 `asset_type = NiagaraSystem`、`supported_patch_roots = [/defaults, /fixed_bounds]`
+- 再执行 `export_asset_json`，记录初始 warmup 与 fixed bounds 值
+- 对上述 13 条 Layer 1 路由执行 `apply_patch(dry_run=true)`
+- 正式执行 `apply_patch`
+- 用 `get_audit(include_snapshots=true)` 读取审计快照
+- 再用 `revert_audit` 按审计回滚
+- 最后再次导出确认所有值恢复
+
+关键结果：
+
+- `inspect_asset.success = true`
+- `inspect_asset.result.three_layer_model.status = active`
+- `inspect_asset.result.supported_patch_roots = [/defaults, /fixed_bounds]`
+- 初始导出结果：`determinism = false`、`random_seed = 7`、`warmup_time = 2.5`、`warmup_tick_delta = 0.1`、`fixed_bounds.enabled = 0`
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 13`
+- dry-run 后再次导出结果未变化
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 4970b311-4910-f60c-58c9-019028b80049`
+- 正式写回后的再次导出结果：`determinism = true`、`random_seed = 99`、`warmup_time = 3.0`、`warmup_tick_delta = 0.2`、`fixed_bounds.enabled = 1`
+- `get_audit.success = true`
+- `get_audit.result.items[0].before_snapshot.defaults.warmup_time = 2.5`
+- `get_audit.result.items[0].after_snapshot.defaults.warmup_time = 3.0`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = d5384b25-432e-a04f-cc64-2da1b65f2ce4`
+- 回滚后的再次导出结果：`determinism = false`、`random_seed = 7`、`warmup_time = 2.5`、`warmup_tick_delta = 0.1`、`fixed_bounds.enabled = 0`
+
+结论：
+
+- `NiagaraSystem` 已完成 Layer 1 最小写能力闭环
+- 当前 `/defaults` 与 `/fixed_bounds` 下的 13 条安全路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- 本轮同时验证了两个关键兼容点：`fixed_bounds.enabled` 回滚时兼容审计快照里的 `0/1` 布尔值，`warmup_tick_delta -> warmup_time` 的写入顺序可以避免 warmup 时间在回滚时被错误量化

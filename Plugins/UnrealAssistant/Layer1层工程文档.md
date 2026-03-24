@@ -8,6 +8,7 @@
 - 底层协议、dispatcher、审计、回滚和 writer 机制设计，以 [Unreal_AI_Asset_Bridge_Technical_Design_CN.md](./Unreal_AI_Asset_Bridge_Technical_Design_CN.md) 为准。
 - 智能体调用方式与接口使用习惯，以 [Unreal_AI_Asset_Bridge_Agent_Guide_CN.md](./Unreal_AI_Asset_Bridge_Agent_Guide_CN.md) 为准。
 - 资产命令与运行时命令边界，以 `Unreal_AI_Asset_Bridge_Asset_Runtime_Command_Boundary_CN.md` 为准。
+- 若某资产类型在当前项目中没有可复用的合法样本，且“裸建最小资产”会触发引擎级报错、ensure 或崩溃，则该资产本轮 Layer 1 只允许记录为“代码接入/编译完成，真实烟测保留”，并必须在本文档中明确写出未烟测原因、阻塞条件和后续补测方式，不能误记为已完成闭环。
 
 ## 当前推进记录
 
@@ -308,6 +309,7 @@
 -  BlendSpace：当前导出里 defaults 与 axis_settings 下的安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`samples` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  AnimBlueprint：当前导出里 selected safe defaults、variables 与 existing graph-node reflected properties 路由均已接入 writer，并已完成真实 apply/revert 烟测；`animation/groups`、`animation/asset_overrides` 与状态机/AnimGraph 拓扑编辑继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  LevelSequence：当前导出里 `/defaults/playback` 下的 playback_range、view/working_range、tick/display rate、evaluation_type、clock_source、playback_range_locked 这 13 条安全路由均已接入 writer，并已完成编译、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、审计查询、revert 与导出复查烟测；`bindings`、`tracks`、`folders`、`marked_frames` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
+-  NiagaraSystem：`/defaults` 与 `/fixed_bounds` 下的 13 条 Layer 1 安全路由现已全部接入 writer，dispatcher / exporter / three-layer model 也已对齐；本轮已把 smoke helper 从非法裸建 `UNiagaraSystem` 改为复制合法模板系统，并完成编译、`inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测。期间还补了两个回滚收口点：一是 `fixed_bounds.enabled` 现在兼容审计快照里的 `0/1` 布尔值回放，二是 warmup 写回顺序改为“先 `warmup_tick_delta` 后 `warmup_time`”，避免 Niagara 内部重算 `WarmupTickCount` 时把 `2.5s @ 0.1` 错量化成 `2.4s`。`emitters` 与 `user_parameters` 继续留在 Layer 2 结构块，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -321,7 +323,6 @@
 -  ControlRigBlueprint
 -  Material
 -  MaterialFunction
--  NiagaraSystem
 -  NiagaraEmitter
 
 基于 Layer1层工程文档.md 和当前代码状态，最快路线不是“按文档顺序全铺开”，而是“先把已经半接通的资产收口，再做最便宜的新资产，最后再碰图资产”。
@@ -351,14 +352,15 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第六批已完成 `LevelSequence`，下一项是 `NiagaraSystem`。
+当前执行位置：第六批已完成 `NiagaraSystem`，下一项是 `NiagaraEmitter`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。
 每做完一个资产，就同时补 4 件事：active routes、layer_summary、审计快照、回滚烟测。
+若该资产当前只能做到“烟测保留”，就必须同步补一条保留说明，写清楚为什么不能做真实烟测，以及后续怎样补测。
 继续保持“一种资产一次提交”，不要把多个资产搅在一个提交里。
 只有在多个资产明显共用同一套 helper 时，才允许先插一个小的基础设施提交，否则就跟着第一个资产一起落地。
 如果按这条路线走，第一阶段的最优目标
 
 当前已经完成 C 类清零，系统里大多数常见可编辑资产已经进入“可稳定写、可审计、可回滚”的状态。
-下一阶段继续按第六批推进 D 类起步组，先做 `NiagaraSystem`，再继续 `NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint`，之后再回头处理 B 类统一结构收口。
+下一阶段继续按第六批推进 D 类起步组，先做 `NiagaraEmitter`，再继续 `Material -> MaterialFunction -> ControlRigBlueprint`，之后再回头处理 B 类统一结构收口。

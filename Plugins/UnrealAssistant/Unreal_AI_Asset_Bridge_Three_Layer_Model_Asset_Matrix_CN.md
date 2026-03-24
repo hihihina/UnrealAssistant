@@ -419,8 +419,8 @@
 - 第 1 层真实内容：系统级参数、Warmup、Fixed Bounds、随机种子、已有发射器实例参数、已有用户参数默认值。
 - 第 2 层真实内容：Emitter Handle 集合、系统级绑定结构、系统层脚本与结构关系。
 - 第 3 层真实内容：编译后 VM 字节码、Shader 缓存、运行时快速迭代缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明路由里有 `/system_bindings`，但当前真实导出顶层没有单独 `system_bindings` 块；`can_patch=false`。
-- 未初始化项与原因：NiagaraSystem 的读取深度已经不错，但系统绑定结构还没独立导出，导致 Layer 2 还只是声明层。
+- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /fixed_bounds`，`declared_patch_roots = /defaults, /fixed_bounds, /emitters, /user_parameters`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
+- 未初始化项与原因：`emitters` 与 `user_parameters` 仍然停留在 Layer 2 declaration-only，因为这些修改会牵涉 Emitter Handle 身份、系统结构关系和结构级回滚；此前声明中的 `/system_bindings` 已移除，避免继续与真实导出块错位。
 
 ### `NiagaraEmitter`
 
@@ -447,8 +447,8 @@
 截至 `2026-03-25`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Material`、`MaterialFunction`、`NiagaraSystem`、`NiagaraEmitter`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Material`、`MaterialFunction`、`NiagaraEmitter`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -465,6 +465,7 @@
 - `CurveLinearColor` Layer 1：`/adjustments/adjust_hue`、`/adjustments/adjust_saturation`、`/adjustments/adjust_brightness`、`/adjustments/adjust_brightness_curve`、`/adjustments/adjust_vibrance`、`/adjustments/adjust_min_alpha`、`/adjustments/adjust_max_alpha`。
 - `MaterialParameterCollection` Layer 1：`/parameters/scalar/<parameter>/default_value`、`/parameters/vector/<parameter>/default_value`。
 - `NiagaraParameterCollection` Layer 1：`/parameters/<parameter>/default_value`。
+- `NiagaraSystem` Layer 1：`/defaults/determinism`、`/defaults/random_seed`、`/defaults/warmup_time`、`/defaults/warmup_tick_delta`、`/defaults/has_fixed_tick_delta`、`/defaults/fixed_tick_delta_time`、`/fixed_bounds/enabled`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`。
 - `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
@@ -477,7 +478,7 @@
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：例如 `Material`、`MaterialFunction` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
 - Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
-- 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
+- 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences` 等仍存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展

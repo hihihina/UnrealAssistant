@@ -2597,39 +2597,59 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeNiagaraSystemThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("system parameters"),
 						TEXT("warmup settings"),
 						TEXT("fixed bounds"),
-						TEXT("random seed"),
-						TEXT("existing emitter instance parameters"),
-						TEXT("existing exposed parameter defaults")
+						TEXT("random seed")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/fixed_bounds/<field>"),
-						TEXT("/user_parameters/<parameter>"),
-						TEXT("/emitters/<emitter>/properties/<field>")
+						TEXT("/defaults/determinism"),
+						TEXT("/defaults/random_seed"),
+						TEXT("/defaults/warmup_time"),
+						TEXT("/defaults/warmup_tick_delta"),
+						TEXT("/defaults/has_fixed_tick_delta"),
+						TEXT("/defaults/fixed_tick_delta_time"),
+						TEXT("/fixed_bounds/enabled"),
+						TEXT("/fixed_bounds/box/min/x"),
+						TEXT("/fixed_bounds/box/min/y"),
+						TEXT("/fixed_bounds/box/min/z"),
+						TEXT("/fixed_bounds/box/max/x"),
+						TEXT("/fixed_bounds/box/max/y"),
+						TEXT("/fixed_bounds/box/max/z")
 					},
-					{},
-					TEXT("NiagaraSystem layer-1 routes are declared only.")
+					{
+						TEXT("/defaults/determinism"),
+						TEXT("/defaults/random_seed"),
+						TEXT("/defaults/warmup_time"),
+						TEXT("/defaults/warmup_tick_delta"),
+						TEXT("/defaults/has_fixed_tick_delta"),
+						TEXT("/defaults/fixed_tick_delta_time"),
+						TEXT("/fixed_bounds/enabled"),
+						TEXT("/fixed_bounds/box/min/x"),
+						TEXT("/fixed_bounds/box/min/y"),
+						TEXT("/fixed_bounds/box/min/z"),
+						TEXT("/fixed_bounds/box/max/x"),
+						TEXT("/fixed_bounds/box/max/y"),
+						TEXT("/fixed_bounds/box/max/z")
+					},
+					TEXT("NiagaraSystem now has a live layer-1 writer for stable defaults and fixed_bounds routes. emitters and user_parameters remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
 					{
 						TEXT("emitter handle collections"),
-						TEXT("system-level binding structure"),
+						TEXT("existing exposed parameter collections"),
 						TEXT("system script and structure relationships")
 					},
 					{
 						TEXT("/emitters"),
-						TEXT("/user_parameters"),
-						TEXT("/system_bindings")
+						TEXT("/user_parameters")
 					},
 					{},
 					TEXT("NiagaraSystem structural editing remains declaration-only.")
@@ -2641,7 +2661,7 @@ namespace
 						TEXT("runtime rapid-iteration cache")
 					})
 			},
-			TEXT("NiagaraSystem is now initialized into the three-layer model.")
+			TEXT("NiagaraSystem now has executable layer-1 defaults and fixed_bounds routes while emitters and user_parameters remain declaration-only.")
 		);
 	}
 
@@ -3329,10 +3349,12 @@ namespace
 					TEXT("/defaults"),
 					TEXT("/fixed_bounds"),
 					TEXT("/emitters"),
-					TEXT("/user_parameters"),
-					TEXT("/system_bindings")
+					TEXT("/user_parameters")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/fixed_bounds")
+				},
 				MakeNiagaraSystemThreeLayerModel());
 		}
 

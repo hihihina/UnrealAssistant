@@ -18,6 +18,7 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInterface.h"
 #include "MovieScene.h"
+#include "NiagaraSystem.h"
 #include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -26,6 +27,7 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "UnrealAssistantLog.h"
+#include "UObject/UnrealType.h"
 
 namespace
 {
@@ -38,6 +40,9 @@ namespace
 	constexpr const TCHAR* LevelSequenceObjectPath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke.LS_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraSystemPackagePath = TEXT("/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraSystemObjectPath = TEXT("/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke.NS_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraSystemSourceObjectPath = TEXT("/Niagara/DefaultAssets/DefaultSystem.DefaultSystem");
 	constexpr const TCHAR* NiagaraParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke.NPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* StaticMeshPackagePath = TEXT("/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke");
@@ -339,6 +344,130 @@ namespace
 			Display,
 			TEXT("LevelSequence smoke asset ready: %s (%s)"),
 			LevelSequenceObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	UNiagaraSystem* LoadOrCreateNiagaraSystemSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UNiagaraSystem* ExistingAsset = LoadObject<UNiagaraSystem>(nullptr, NiagaraSystemObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UNiagaraSystem* SourceSystem = LoadObject<UNiagaraSystem>(nullptr, NiagaraSystemSourceObjectPath);
+		if (SourceSystem == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load NiagaraSystem smoke source asset '%s'."), NiagaraSystemSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(NiagaraSystemPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for NiagaraSystem smoke asset."), NiagaraSystemPackagePath);
+			return nullptr;
+		}
+
+		UNiagaraSystem* NewAsset = DuplicateObject<UNiagaraSystem>(SourceSystem, Package, FName(TEXT("NS_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate NiagaraSystem smoke asset from '%s'."), NiagaraSystemSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureNiagaraSystemSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UNiagaraSystem* NiagaraSystem = LoadOrCreateNiagaraSystemSmokeAsset(bCreatedAsset);
+		if (NiagaraSystem == nullptr)
+		{
+			return;
+		}
+
+		auto SetBoolProperty = [&](const TCHAR* PropertyName, bool bValue) -> bool
+		{
+			const FBoolProperty* Property = FindFProperty<FBoolProperty>(UNiagaraSystem::StaticClass(), PropertyName);
+			if (Property == nullptr)
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to resolve NiagaraSystem bool property '%s' for smoke setup."), PropertyName);
+				return false;
+			}
+
+			void* ValuePtr = Property->ContainerPtrToValuePtr<void>(NiagaraSystem);
+			Property->SetPropertyValue(ValuePtr, bValue);
+			return true;
+		};
+
+		auto SetIntProperty = [&](const TCHAR* PropertyName, int32 IntValue) -> bool
+		{
+			const FIntProperty* Property = FindFProperty<FIntProperty>(UNiagaraSystem::StaticClass(), PropertyName);
+			if (Property == nullptr)
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to resolve NiagaraSystem int property '%s' for smoke setup."), PropertyName);
+				return false;
+			}
+
+			void* ValuePtr = Property->ContainerPtrToValuePtr<void>(NiagaraSystem);
+			Property->SetPropertyValue(ValuePtr, IntValue);
+			return true;
+		};
+
+		auto SetFloatProperty = [&](const TCHAR* PropertyName, float FloatValue) -> bool
+		{
+			const FFloatProperty* Property = FindFProperty<FFloatProperty>(UNiagaraSystem::StaticClass(), PropertyName);
+			if (Property == nullptr)
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to resolve NiagaraSystem float property '%s' for smoke setup."), PropertyName);
+				return false;
+			}
+
+			void* ValuePtr = Property->ContainerPtrToValuePtr<void>(NiagaraSystem);
+			Property->SetPropertyValue(ValuePtr, FloatValue);
+			return true;
+		};
+
+		NiagaraSystem->Modify();
+		NiagaraSystem->PreEditChange(nullptr);
+		if (!SetBoolProperty(TEXT("bDeterminism"), false) ||
+			!SetIntProperty(TEXT("RandomSeed"), 7))
+		{
+			return;
+		}
+
+		NiagaraSystem->SetWarmupTickDelta(0.1f);
+		NiagaraSystem->SetWarmupTime(2.5f);
+		if (!SetBoolProperty(TEXT("bFixedTickDelta"), false) ||
+			!SetFloatProperty(TEXT("FixedTickDeltaTime"), 0.01667f))
+		{
+			return;
+		}
+
+		NiagaraSystem->bFixedBounds = false;
+		NiagaraSystem->SetFixedBounds(FBox(FVector(-10.0f, -20.0f, -30.0f), FVector(40.0f, 50.0f, 60.0f)));
+		NiagaraSystem->PostEditChange();
+		NiagaraSystem->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(NiagaraSystem, TEXT("NiagaraSystem smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save NiagaraSystem smoke asset '%s': %s"), NiagaraSystemObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("NiagaraSystem smoke asset ready: %s (%s)"),
+			NiagaraSystemObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -969,6 +1098,11 @@ namespace
 		TEXT("UnrealAssistant.CreateLevelSequenceSmoke"),
 		TEXT("Create or refresh a LevelSequence smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureLevelSequenceSmokeAsset));
+
+	FAutoConsoleCommand CreateNiagaraSystemSmokeCommand(
+		TEXT("UnrealAssistant.CreateNiagaraSystemSmoke"),
+		TEXT("Create or refresh a NiagaraSystem smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureNiagaraSystemSmokeAsset));
 
 	FAutoConsoleCommand CreateMaterialParameterCollectionSmokeCommand(
 		TEXT("UnrealAssistant.CreateMaterialParameterCollectionSmoke"),
