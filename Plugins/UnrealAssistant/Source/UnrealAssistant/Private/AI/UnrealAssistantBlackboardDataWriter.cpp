@@ -4,12 +4,20 @@
 #include "BehaviorTree/BlackboardData.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "JsonObjectConverter.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
+#include "UObject/UnrealType.h"
 
 namespace
 {
-	constexpr const TCHAR* BlackboardDataPatchHint = TEXT("Use export_asset_json first and patch existing local keys via /keys/<KeyNameOrIndex>/description, /category, or /instance_synced.");
+	constexpr const TCHAR* BlackboardDataPatchHint = TEXT("Use export_asset_json first and patch existing local keys via /keys/<KeyNameOrIndex>/<field> or /keys/<KeyNameOrIndex>/key_type/properties/<field>.");
+
+	enum class EBlackboardResolvedTargetKind : uint8
+	{
+		EntryField,
+		KeyTypeProperty
+	};
 
 	enum class EBlackboardKeyFieldKind : uint8
 	{
@@ -20,10 +28,13 @@ namespace
 
 	struct FResolvedBlackboardKeyBinding
 	{
+		EBlackboardResolvedTargetKind TargetKind = EBlackboardResolvedTargetKind::EntryField;
 		int32 KeyIndex = INDEX_NONE;
 		FString KeyName;
 		EBlackboardKeyFieldKind FieldKind = EBlackboardKeyFieldKind::Description;
 		FString RoutePath;
+		FString PropertyName;
+		FProperty* Property = nullptr;
 	};
 
 	struct FUnrealAssistantBlackboardPatchStep
@@ -42,6 +53,14 @@ namespace
 			Normalized = TEXT("/") + Normalized;
 		}
 		return Normalized;
+	}
+
+	FString DecodeJsonPointerToken(const FString& Token)
+	{
+		FString Decoded = Token;
+		Decoded.ReplaceInline(TEXT("~1"), TEXT("/"), ESearchCase::CaseSensitive);
+		Decoded.ReplaceInline(TEXT("~0"), TEXT("~"), ESearchCase::CaseSensitive);
+		return Decoded;
 	}
 
 	FUnrealAssistantCommandError MakePatchError(
@@ -93,6 +112,189 @@ namespace
 		return false;
 	}
 
+	bool ShouldPatchProperty(const FProperty* Property)
+	{
+		if (Property == nullptr)
+		{
+			return false;
+		}
+
+		if (!Property->HasAnyPropertyFlags(CPF_Edit))
+		{
+			return false;
+		}
+
+		if (Property->HasAnyPropertyFlags(CPF_Deprecated | CPF_Transient | CPF_SkipSerialization))
+		{
+			return false;
+		}
+
+		if (CastField<FDelegateProperty>(Property) != nullptr || CastField<FMulticastDelegateProperty>(Property) != nullptr)
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryResolveObjectPropertyBinding(
+		UObject* TargetObject,
+		const FString& PropertyName,
+		FProperty*& OutProperty,
+		FString& OutReason)
+	{
+		OutProperty = nullptr;
+		if (TargetObject == nullptr)
+		{
+			OutReason = TEXT("Target object is null.");
+			return false;
+		}
+
+		OutProperty = TargetObject->GetClass()->FindPropertyByName(FName(*PropertyName));
+		if (OutProperty == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Property '%s' does not exist on '%s'."), *PropertyName, *TargetObject->GetClass()->GetPathName());
+			return false;
+		}
+
+		if (!ShouldPatchProperty(OutProperty))
+		{
+			OutReason = FString::Printf(TEXT("Property '%s' is not an editable reflected property."), *PropertyName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryExtractReferencePath(
+		const TSharedPtr<FJsonValue>& Value,
+		FString& OutPath,
+		bool& bExplicitNull,
+		FString& OutReason)
+	{
+		OutPath.Reset();
+		bExplicitNull = false;
+
+		if (!Value.IsValid() || Value->Type == EJson::Null || Value->Type == EJson::None)
+		{
+			bExplicitNull = true;
+			return true;
+		}
+
+		if (Value->Type == EJson::String)
+		{
+			OutPath = Value->AsString();
+			return true;
+		}
+
+		if (Value->Type != EJson::Object)
+		{
+			OutReason = TEXT("Expected a string, null, or exported object reference object.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> Object = Value->AsObject();
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("The object reference value is invalid.");
+			return false;
+		}
+
+		if (Object->TryGetStringField(TEXT("object_path"), OutPath) && !OutPath.IsEmpty())
+		{
+			return true;
+		}
+
+		if (Object->TryGetStringField(TEXT("reference"), OutPath) && !OutPath.IsEmpty())
+		{
+			return true;
+		}
+
+		OutReason = TEXT("Object reference values must include object_path or reference.");
+		return false;
+	}
+
+	bool TryLoadReferencedObject(
+		const FString& ReferencePath,
+		const UClass* ExpectedClass,
+		UObject*& OutObject,
+		FString& OutReason)
+	{
+		OutObject = nullptr;
+		if (ReferencePath.IsEmpty())
+		{
+			return true;
+		}
+
+		OutObject = FSoftObjectPath(ReferencePath).TryLoad();
+		if (OutObject == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Referenced asset '%s' could not be loaded."), *ReferencePath);
+			return false;
+		}
+
+		if (ExpectedClass != nullptr && !OutObject->IsA(ExpectedClass))
+		{
+			OutReason = FString::Printf(TEXT("Referenced asset '%s' is not compatible with expected class '%s'."), *ReferencePath, *ExpectedClass->GetPathName());
+			return false;
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonValue> MakeObjectReferenceJsonValue(UObject* LoadedObject, const FString& ReferencePath)
+	{
+		if (LoadedObject == nullptr)
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		TSharedPtr<FJsonObject> ReferenceObject = MakeShared<FJsonObject>();
+		ReferenceObject->SetStringField(TEXT("reference"), LoadedObject->IsAsset() ? LoadedObject->GetOutermost()->GetName() : ReferencePath);
+		ReferenceObject->SetStringField(TEXT("object_class"), LoadedObject->GetClass()->GetPathName());
+		ReferenceObject->SetStringField(TEXT("object_name"), LoadedObject->GetName());
+		ReferenceObject->SetStringField(TEXT("object_path"), LoadedObject->GetPathName());
+		ReferenceObject->SetBoolField(TEXT("is_asset"), LoadedObject->IsAsset());
+		return MakeShared<FJsonValueObject>(ReferenceObject);
+	}
+
+	bool TryGetObjectField(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TCHAR* FieldName,
+		TSharedPtr<FJsonObject>& OutObject)
+	{
+		OutObject.Reset();
+		if (!Snapshot.IsValid())
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* ObjectValue = Snapshot->Values.Find(FieldName);
+		if (ObjectValue == nullptr || !ObjectValue->IsValid() || (*ObjectValue)->Type != EJson::Object)
+		{
+			return false;
+		}
+
+		OutObject = (*ObjectValue)->AsObject();
+		return OutObject.IsValid();
+	}
+
+	TSharedPtr<FJsonObject> GetPropertiesObject(const TSharedPtr<FJsonObject>& Object)
+	{
+		if (!Object.IsValid())
+		{
+			return nullptr;
+		}
+
+		const TSharedPtr<FJsonValue>* PropertiesValue = Object->Values.Find(TEXT("properties"));
+		if (PropertiesValue == nullptr || !PropertiesValue->IsValid() || (*PropertiesValue)->Type != EJson::Object)
+		{
+			return nullptr;
+		}
+
+		return (*PropertiesValue)->AsObject();
+	}
+
 	bool TryResolveKeyIndex(UBlackboardData* BlackboardData, const FString& Selector, int32& OutKeyIndex, FString& OutReason)
 	{
 		OutKeyIndex = INDEX_NONE;
@@ -138,39 +340,78 @@ namespace
 		const FString NormalizedPath = NormalizePatchPath(Path);
 		TArray<FString> Tokens;
 		NormalizedPath.Mid(1).ParseIntoArray(Tokens, TEXT("/"), true);
-		if (Tokens.Num() != 3 || !Tokens[0].Equals(TEXT("keys"), ESearchCase::CaseSensitive))
+		if (Tokens.IsEmpty() || !Tokens[0].Equals(TEXT("keys"), ESearchCase::CaseSensitive))
 		{
-			OutReason = TEXT("BlackboardData writable routes must be shaped like /keys/<KeyNameOrIndex>/<field>.");
+			OutReason = TEXT("BlackboardData writable routes must begin with /keys.");
 			return false;
 		}
 
-		if (!TryResolveKeyIndex(BlackboardData, Tokens[1], OutBinding.KeyIndex, OutReason))
+		if (!TryResolveKeyIndex(BlackboardData, Tokens.IsValidIndex(1) ? Tokens[1] : FString(), OutBinding.KeyIndex, OutReason))
 		{
 			return false;
 		}
 
 		OutBinding.KeyName = BlackboardData->Keys[OutBinding.KeyIndex].EntryName.ToString();
-		OutBinding.RoutePath = FString::Printf(TEXT("/keys/%s/%s"), *Tokens[1], *Tokens[2]);
+		OutBinding.RoutePath = NormalizedPath;
 
-		if (Tokens[2].Equals(TEXT("description"), ESearchCase::CaseSensitive))
+		if (Tokens.Num() == 3)
 		{
-			OutBinding.FieldKind = EBlackboardKeyFieldKind::Description;
+			if (Tokens[2].Equals(TEXT("description"), ESearchCase::CaseSensitive))
+			{
+				OutBinding.TargetKind = EBlackboardResolvedTargetKind::EntryField;
+				OutBinding.FieldKind = EBlackboardKeyFieldKind::Description;
+				return true;
+			}
+
+			if (Tokens[2].Equals(TEXT("category"), ESearchCase::CaseSensitive))
+			{
+				OutBinding.TargetKind = EBlackboardResolvedTargetKind::EntryField;
+				OutBinding.FieldKind = EBlackboardKeyFieldKind::Category;
+				return true;
+			}
+
+			if (Tokens[2].Equals(TEXT("instance_synced"), ESearchCase::CaseSensitive))
+			{
+				OutBinding.TargetKind = EBlackboardResolvedTargetKind::EntryField;
+				OutBinding.FieldKind = EBlackboardKeyFieldKind::InstanceSynced;
+				return true;
+			}
+
+			OutReason = TEXT("Only /description, /category, and /instance_synced are currently writable on existing blackboard keys.");
+			return false;
+		}
+
+		if (Tokens.Num() == 5 &&
+			Tokens[2].Equals(TEXT("key_type"), ESearchCase::CaseSensitive) &&
+			Tokens[3].Equals(TEXT("properties"), ESearchCase::CaseSensitive))
+		{
+			UBlackboardKeyType* KeyType = BlackboardData->Keys[OutBinding.KeyIndex].KeyType;
+			if (KeyType == nullptr)
+			{
+				OutReason = TEXT("This blackboard key has no key_type object.");
+				return false;
+			}
+
+			const FString PropertyName = DecodeJsonPointerToken(Tokens[4]);
+			if (PropertyName.IsEmpty())
+			{
+				OutReason = TEXT("Blackboard key_type property name is empty.");
+				return false;
+			}
+
+			FProperty* Property = nullptr;
+			if (!TryResolveObjectPropertyBinding(KeyType, PropertyName, Property, OutReason))
+			{
+				return false;
+			}
+
+			OutBinding.TargetKind = EBlackboardResolvedTargetKind::KeyTypeProperty;
+			OutBinding.PropertyName = PropertyName;
+			OutBinding.Property = Property;
 			return true;
 		}
 
-		if (Tokens[2].Equals(TEXT("category"), ESearchCase::CaseSensitive))
-		{
-			OutBinding.FieldKind = EBlackboardKeyFieldKind::Category;
-			return true;
-		}
-
-		if (Tokens[2].Equals(TEXT("instance_synced"), ESearchCase::CaseSensitive))
-		{
-			OutBinding.FieldKind = EBlackboardKeyFieldKind::InstanceSynced;
-			return true;
-		}
-
-		OutReason = TEXT("Only /description, /category, and /instance_synced are currently writable on existing blackboard keys.");
+		OutReason = TEXT("BlackboardData writable routes must be shaped like /keys/<KeyNameOrIndex>/<field> or /keys/<KeyNameOrIndex>/key_type/properties/<field>.");
 		return false;
 	}
 
@@ -191,7 +432,7 @@ namespace
 		return EntryValue.IsValid() && EntryValue->Type == EJson::Object ? EntryValue->AsObject() : nullptr;
 	}
 
-	TSharedPtr<FJsonValue> GetCurrentKeyFieldValue(const TSharedPtr<FJsonObject>& Snapshot, const FResolvedBlackboardKeyBinding& Binding)
+	TSharedPtr<FJsonValue> GetCurrentRouteValue(const TSharedPtr<FJsonObject>& Snapshot, const FResolvedBlackboardKeyBinding& Binding)
 	{
 		const TSharedPtr<FJsonObject> EntryObject = GetKeyEntryObject(Snapshot, Binding.KeyIndex);
 		if (!EntryObject.IsValid())
@@ -199,22 +440,112 @@ namespace
 			return MakeShared<FJsonValueNull>();
 		}
 
-		const TCHAR* FieldName = TEXT("description");
-		switch (Binding.FieldKind)
+		if (Binding.TargetKind == EBlackboardResolvedTargetKind::EntryField)
 		{
-		case EBlackboardKeyFieldKind::Description:
-			FieldName = TEXT("description");
-			break;
-		case EBlackboardKeyFieldKind::Category:
-			FieldName = TEXT("category");
-			break;
-		case EBlackboardKeyFieldKind::InstanceSynced:
-			FieldName = TEXT("instance_synced");
-			break;
+			const TCHAR* FieldName = TEXT("description");
+			switch (Binding.FieldKind)
+			{
+			case EBlackboardKeyFieldKind::Description:
+				FieldName = TEXT("description");
+				break;
+			case EBlackboardKeyFieldKind::Category:
+				FieldName = TEXT("category");
+				break;
+			case EBlackboardKeyFieldKind::InstanceSynced:
+				FieldName = TEXT("instance_synced");
+				break;
+			}
+
+			const TSharedPtr<FJsonValue>* FieldValue = EntryObject->Values.Find(FieldName);
+			return FieldValue != nullptr ? UnrealAssistant::Patching::CloneJsonValue(*FieldValue) : MakeShared<FJsonValueNull>();
 		}
 
-		const TSharedPtr<FJsonValue>* FieldValue = EntryObject->Values.Find(FieldName);
-		return FieldValue != nullptr ? UnrealAssistant::Patching::CloneJsonValue(*FieldValue) : MakeShared<FJsonValueNull>();
+		TSharedPtr<FJsonObject> KeyTypeObject;
+		if (!TryGetObjectField(EntryObject, TEXT("key_type"), KeyTypeObject))
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		const TSharedPtr<FJsonObject> PropertiesObject = GetPropertiesObject(KeyTypeObject);
+		if (!PropertiesObject.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		const TSharedPtr<FJsonValue>* Value = PropertiesObject->Values.Find(Binding.PropertyName);
+		return Value != nullptr ? UnrealAssistant::Patching::CloneJsonValue(*Value) : MakeShared<FJsonValueNull>();
+	}
+
+	bool TryCanonicalizeReflectedPropertyValue(
+		FProperty* Property,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason)
+	{
+		OutCanonicalValue.Reset();
+		if (Property == nullptr)
+		{
+			OutReason = TEXT("Target property is null.");
+			return false;
+		}
+
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			FString ReferencePath;
+			bool bExplicitNull = false;
+			if (!TryExtractReferencePath(InputValue, ReferencePath, bExplicitNull, OutReason))
+			{
+				return false;
+			}
+
+			if (bExplicitNull || ReferencePath.IsEmpty())
+			{
+				OutCanonicalValue = MakeShared<FJsonValueNull>();
+				return true;
+			}
+
+			UObject* LoadedObject = nullptr;
+			if (!TryLoadReferencedObject(ReferencePath, ObjectProperty->PropertyClass, LoadedObject, OutReason))
+			{
+				return false;
+			}
+
+			OutCanonicalValue = MakeObjectReferenceJsonValue(LoadedObject, ReferencePath);
+			return true;
+		}
+
+		TArray<uint8> Buffer;
+		Buffer.SetNumUninitialized(Property->GetSize());
+		Property->InitializeValue(Buffer.GetData());
+
+		FText FailReason;
+		const bool bSuccess = FJsonObjectConverter::JsonValueToUProperty(
+			InputValue,
+			const_cast<FProperty*>(Property),
+			Buffer.GetData(),
+			0,
+			0,
+			false,
+			&FailReason);
+		if (!bSuccess)
+		{
+			Property->DestroyValue(Buffer.GetData());
+			OutReason = FailReason.IsEmpty()
+				? FString::Printf(TEXT("Unable to convert JSON value for property '%s'."), *Property->GetName())
+				: FailReason.ToString();
+			return false;
+		}
+
+		OutCanonicalValue = FJsonObjectConverter::UPropertyToJsonValue(const_cast<FProperty*>(Property), Buffer.GetData(), 0, 0);
+		Property->DestroyValue(Buffer.GetData());
+
+		if (!OutCanonicalValue.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("Unable to serialize canonical JSON for property '%s'."), *Property->GetName());
+			return false;
+		}
+
+		return true;
 	}
 
 	bool TryCanonicalizeValue(
@@ -223,6 +554,11 @@ namespace
 		TSharedPtr<FJsonValue>& OutValue,
 		FString& OutReason)
 	{
+		if (Binding.TargetKind == EBlackboardResolvedTargetKind::KeyTypeProperty)
+		{
+			return TryCanonicalizeReflectedPropertyValue(Binding.Property, InputValue, OutValue, OutReason);
+		}
+
 		switch (Binding.FieldKind)
 		{
 		case EBlackboardKeyFieldKind::Description:
@@ -247,13 +583,59 @@ namespace
 				return false;
 			}
 
-			OutValue = MakeShared<FJsonValueNumber>(bValue ? 1.0 : 0.0);
+			OutValue = MakeShared<FJsonValueBoolean>(bValue);
 			return true;
 		}
 		default:
 			OutReason = TEXT("Unsupported blackboard key field.");
 			return false;
 		}
+	}
+
+	bool TryApplyPreviewStep(
+		const TSharedPtr<FJsonObject>& PreviewSnapshot,
+		const FUnrealAssistantBlackboardPatchStep& Step,
+		FString& OutReason)
+	{
+		const TSharedPtr<FJsonObject> EntryObject = GetKeyEntryObject(PreviewSnapshot, Step.Binding.KeyIndex);
+		if (!EntryObject.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("Preview snapshot is missing blackboard key '%s'."), *Step.Binding.KeyName);
+			return false;
+		}
+
+		if (Step.Binding.TargetKind == EBlackboardResolvedTargetKind::EntryField)
+		{
+			switch (Step.Binding.FieldKind)
+			{
+			case EBlackboardKeyFieldKind::Description:
+				EntryObject->SetField(TEXT("description"), UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+				return true;
+			case EBlackboardKeyFieldKind::Category:
+				EntryObject->SetField(TEXT("category"), UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+				return true;
+			case EBlackboardKeyFieldKind::InstanceSynced:
+				EntryObject->SetField(TEXT("instance_synced"), UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+				return true;
+			}
+		}
+
+		TSharedPtr<FJsonObject> KeyTypeObject;
+		if (!TryGetObjectField(EntryObject, TEXT("key_type"), KeyTypeObject))
+		{
+			OutReason = FString::Printf(TEXT("Preview snapshot is missing key_type for blackboard key '%s'."), *Step.Binding.KeyName);
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> PropertiesObject = GetPropertiesObject(KeyTypeObject);
+		if (!PropertiesObject.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("Preview snapshot is missing key_type properties for blackboard key '%s'."), *Step.Binding.KeyName);
+			return false;
+		}
+
+		PropertiesObject->SetField(Step.Binding.PropertyName, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+		return true;
 	}
 
 	bool TryGeneratePreviewSnapshot(
@@ -265,24 +647,9 @@ namespace
 		OutPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(BeforeSnapshot);
 		for (const FUnrealAssistantBlackboardPatchStep& Step : Steps)
 		{
-			const TSharedPtr<FJsonObject> EntryObject = GetKeyEntryObject(OutPreviewSnapshot, Step.Binding.KeyIndex);
-			if (!EntryObject.IsValid())
+			if (!TryApplyPreviewStep(OutPreviewSnapshot, Step, OutReason))
 			{
-				OutReason = FString::Printf(TEXT("Preview snapshot is missing blackboard key '%s'."), *Step.Binding.KeyName);
 				return false;
-			}
-
-			switch (Step.Binding.FieldKind)
-			{
-			case EBlackboardKeyFieldKind::Description:
-				EntryObject->SetField(TEXT("description"), UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
-				break;
-			case EBlackboardKeyFieldKind::Category:
-				EntryObject->SetField(TEXT("category"), UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
-				break;
-			case EBlackboardKeyFieldKind::InstanceSynced:
-				EntryObject->SetField(TEXT("instance_synced"), UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
-				break;
 			}
 		}
 
@@ -311,8 +678,8 @@ namespace
 		for (const FUnrealAssistantBlackboardPatchStep& Step : Steps)
 		{
 			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
-				GetCurrentKeyFieldValue(LeftSnapshot, Step.Binding),
-				GetCurrentKeyFieldValue(RightSnapshot, Step.Binding)))
+				GetCurrentRouteValue(LeftSnapshot, Step.Binding),
+				GetCurrentRouteValue(RightSnapshot, Step.Binding)))
 			{
 				return false;
 			}
@@ -362,7 +729,7 @@ namespace
 				return false;
 			}
 
-			const TSharedPtr<FJsonValue> OldValue = GetCurrentKeyFieldValue(BeforeSnapshot, Binding);
+			const TSharedPtr<FJsonValue> OldValue = GetCurrentRouteValue(BeforeSnapshot, Binding);
 			if (UnrealAssistant::Patching::AreJsonValuesEqual(OldValue, CanonicalValue))
 			{
 				OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current BlackboardData value and was skipped."), *Operation.Path));
@@ -378,6 +745,63 @@ namespace
 		return true;
 	}
 
+	bool TryApplyReflectedPropertyValue(
+		FProperty* Property,
+		void* ValuePtr,
+		const TSharedPtr<FJsonValue>& CanonicalValue,
+		FString& OutReason)
+	{
+		if (Property == nullptr || ValuePtr == nullptr)
+		{
+			OutReason = TEXT("Target property storage is invalid.");
+			return false;
+		}
+
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			UObject* LoadedObject = nullptr;
+			if (CanonicalValue.IsValid() && CanonicalValue->Type != EJson::Null && CanonicalValue->Type != EJson::None)
+			{
+				FString ReferencePath;
+				bool bExplicitNull = false;
+				if (!TryExtractReferencePath(CanonicalValue, ReferencePath, bExplicitNull, OutReason))
+				{
+					return false;
+				}
+
+				if (!bExplicitNull && !ReferencePath.IsEmpty())
+				{
+					if (!TryLoadReferencedObject(ReferencePath, ObjectProperty->PropertyClass, LoadedObject, OutReason))
+					{
+						return false;
+					}
+				}
+			}
+
+			ObjectProperty->SetObjectPropertyValue(ValuePtr, LoadedObject);
+			return true;
+		}
+
+		FText FailReason;
+		const bool bSuccess = FJsonObjectConverter::JsonValueToUProperty(
+			CanonicalValue,
+			const_cast<FProperty*>(Property),
+			ValuePtr,
+			0,
+			0,
+			false,
+			&FailReason);
+		if (!bSuccess)
+		{
+			OutReason = FailReason.IsEmpty()
+				? FString::Printf(TEXT("Unable to apply JSON value to property '%s'."), *Property->GetName())
+				: FailReason.ToString();
+			return false;
+		}
+
+		return true;
+	}
+
 	bool TryApplyPatchSteps(UBlackboardData* BlackboardData, const TArray<FUnrealAssistantBlackboardPatchStep>& Steps, FString& OutReason)
 	{
 		if (BlackboardData == nullptr)
@@ -388,6 +812,7 @@ namespace
 
 		BlackboardData->Modify();
 		BlackboardData->PreEditChange(nullptr);
+
 		for (const FUnrealAssistantBlackboardPatchStep& Step : Steps)
 		{
 			if (!BlackboardData->Keys.IsValidIndex(Step.Binding.KeyIndex))
@@ -397,28 +822,59 @@ namespace
 			}
 
 			FBlackboardEntry& Entry = BlackboardData->Keys[Step.Binding.KeyIndex];
-			switch (Step.Binding.FieldKind)
+			if (Step.Binding.TargetKind == EBlackboardResolvedTargetKind::EntryField)
 			{
-			case EBlackboardKeyFieldKind::Description:
+				switch (Step.Binding.FieldKind)
+				{
+				case EBlackboardKeyFieldKind::Description:
 #if WITH_EDITORONLY_DATA
-				Entry.EntryDescription = Step.NewValue->AsString();
+					Entry.EntryDescription = Step.NewValue->AsString();
 #else
-				OutReason = TEXT("Blackboard key descriptions are editor-only and not writable in this build.");
-				return false;
+					OutReason = TEXT("Blackboard key descriptions are editor-only and not writable in this build.");
+					return false;
 #endif
-				break;
-			case EBlackboardKeyFieldKind::Category:
+					break;
+
+				case EBlackboardKeyFieldKind::Category:
 #if WITH_EDITORONLY_DATA
-				Entry.EntryCategory = FName(*Step.NewValue->AsString());
+					Entry.EntryCategory = FName(*Step.NewValue->AsString());
 #else
-				OutReason = TEXT("Blackboard key categories are editor-only and not writable in this build.");
-				return false;
+					OutReason = TEXT("Blackboard key categories are editor-only and not writable in this build.");
+					return false;
 #endif
-				break;
-			case EBlackboardKeyFieldKind::InstanceSynced:
-				Entry.bInstanceSynced = Step.NewValue->AsNumber() > 0.5 ? 1 : 0;
-				break;
+					break;
+
+				case EBlackboardKeyFieldKind::InstanceSynced:
+					Entry.bInstanceSynced = Step.NewValue->AsBool() ? 1 : 0;
+					break;
+				}
+
+				continue;
 			}
+
+			if (Entry.KeyType == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Blackboard key '%s' has no key_type object."), *Step.Binding.KeyName);
+				return false;
+			}
+
+			FProperty* LiveProperty = nullptr;
+			if (!TryResolveObjectPropertyBinding(Entry.KeyType, Step.Binding.PropertyName, LiveProperty, OutReason))
+			{
+				return false;
+			}
+
+			Entry.KeyType->Modify();
+			FPropertyChangedEvent PropertyChangedEvent(LiveProperty, EPropertyChangeType::ValueSet);
+			Entry.KeyType->PreEditChange(LiveProperty);
+
+			void* ValuePtr = LiveProperty->ContainerPtrToValuePtr<void>(Entry.KeyType);
+			if (!TryApplyReflectedPropertyValue(LiveProperty, ValuePtr, Step.NewValue, OutReason))
+			{
+				return false;
+			}
+
+			Entry.KeyType->PostEditChangeProperty(PropertyChangedEvent);
 		}
 
 		BlackboardData->UpdateIfHasSynchronizedKeys();

@@ -1965,15 +1965,15 @@ namespace
 						TEXT("/keys/<key>/description"),
 						TEXT("/keys/<key>/category"),
 						TEXT("/keys/<key>/instance_synced"),
-						TEXT("/keys/<key>/key_type/properties/BaseClass"),
-						TEXT("/keys/<key>/key_type/properties/DefaultValue")
+						TEXT("/keys/<key>/key_type/properties/<field>")
 					},
 					{
 						TEXT("/keys/<key>/description"),
 						TEXT("/keys/<key>/category"),
-						TEXT("/keys/<key>/instance_synced")
+						TEXT("/keys/<key>/instance_synced"),
+						TEXT("/keys/<key>/key_type/properties/<field>")
 					},
-					TEXT("BlackboardData now has a live layer-1 writer for existing key metadata. parent changes and key-type parameter edits remain declaration-only.")
+					TEXT("BlackboardData now has a live layer-1 writer for existing key metadata and existing key_type reflected properties. parent changes remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1996,7 +1996,7 @@ namespace
 						TEXT("resolved blackboard layout")
 					})
 			},
-			TEXT("BlackboardData now has an executable key-metadata layer-1 writer while key structure and parent changes remain declaration-only.")
+			TEXT("BlackboardData now has executable local-key layer-1 routes while key structure and parent changes remain declaration-only.")
 		);
 	}
 

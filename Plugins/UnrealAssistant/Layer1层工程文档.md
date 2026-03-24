@@ -42,6 +42,15 @@
 - 已完成编译、dry-run、真实 apply、审计查询、revert 回滚烟测。
 - 已验证 `IMC_Default` 上 `/defaults/context_description`、`/mappings/2/setting_behavior`、`/mappings/10/modifiers/0/properties/LowerThreshold` 的 live 写入与回滚；当前项目里没有带 local `player_mappable_settings` override 的 mapping 样本，因此 direct display alias 和 `/player_mappable_settings/<field>` 目前通过导出对齐与明确错误烟测覆盖。
 - 当前项目设置里 `InputMappingContext` auto-save 关闭，因此真实 apply/revert 是基于编辑器内 live 资产与审计记录完成，未把烟测改动落盘到资产文件。
+- 2026-03-24 `BlackboardData` 已完成 Layer 1 收口，`parent` 与 key 结构变更继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/keys/<key>/description`
+  `/keys/<key>/category`
+  `/keys/<key>/instance_synced`
+  `/keys/<key>/key_type/properties/<field>`
+- 已完成编译、dry-run、真实 apply、审计查询、revert 回滚烟测。
+- 已验证 `BB_UnrealAssistantSmoke` 上 `/keys/TargetActor/description`、`/keys/TargetActor/instance_synced`、`/keys/TargetActor/key_type/properties/BaseClass` 的 live 写入与回滚。
+- 当前 `key_type.properties` 导出真实形状是对象而不是属性数组，writer 已按该形状对齐；同时 `BaseClass` 这类类引用字段在 dry-run 预览里会以 canonical object reference 展示，在 live 导出快照里会回到稳定字符串路径，因此服务会给出 preview/live mismatch warning，但实际 after_snapshot、审计和 revert 都已验证正确。
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
@@ -52,6 +61,7 @@
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
 -  InputMappingContext：defaults、existing mapping `setting_behavior`、existing local `player_mappable_settings` field/direct display alias、existing trigger/modifier property 路由均已接入 writer；`query_override` 继续保持 declaration-only，避免伪装成可执行写入。
+-  BlackboardData：existing key metadata 与 existing `key_type` reflected property 路由均已接入 writer；`/parent` 与 key 增删改仍留在 Layer 2，不需要回头重做 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -64,7 +74,6 @@
 -  AnimMontage 964f111：当前偏向播放参数、blend 默认项；section、notify、slot track 等还没进 writer。
 -  AnimSequence e14538b：当前偏向 defaults、additive、root_motion；notify、marker、curve、attribute track 还没进 writer。
 -  BlendSpace 69d7358：当前偏向 defaults 和 axis；sample 布局仍未接通。
--  BlackboardData f3abb05：当前主要是已有 key 的元数据；parent 变更、key-type 细项还没接通。
 -  BehaviorTree a6f9655：当前主要是 blackboard 引用；节点属性和树内部更细节的 Layer 1 还没接通。
 -  StateTree 3169a2f：当前主要是 root parameters；state、transition、node instance 属性还没接通。
 
