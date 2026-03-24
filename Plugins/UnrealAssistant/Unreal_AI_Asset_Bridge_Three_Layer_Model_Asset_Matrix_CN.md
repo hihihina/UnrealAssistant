@@ -278,11 +278,12 @@
 ### `StaticMesh`
 
 - 真实输出块：`metadata`、`defaults`、`bounds`、`lods`、`material_slots`、`sockets`、`collision`。
-- 第 1 层真实内容：材质引用、LOD 屏幕尺寸、Lightmap/构建设置、已有 socket 的普通属性、编辑器级碰撞配置。
+- 第 1 层真实内容：既有 lightmap 默认值、既有材质槽材质引用、既有 socket 的 tag/transform 属性、既有 BodySetup 上的碰撞配置。
 - 第 2 层真实内容：Socket 集合、Section 材质映射集合、简单碰撞体集合。
 - 第 3 层真实内容：原始几何、LOD 顶点数据、RenderData、Nanite 数据、复杂碰撞派生数据、导入源数据。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明路由里写的是 `/simple_collision`，但当前真实导出顶层叫 `collision`；`can_patch=false`。
-- 未初始化项与原因：网格类资产的第一难点不是“字段怎么写”，而是“哪些碰撞和 RenderData 必须绝对禁止”；第二难点是导出路径与声明命名需要先对齐。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 都已对齐为 `/defaults`、`/material_slots`、`/sockets`、`/collision`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 light map resolution、material slot material、socket tag、socket location、BodySetup physical material 与 double-sided geometry 六类路径。
+- 当前 Layer 1 已执行路由：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location`、`/sockets/<socket>/relative_transform/rotation`、`/sockets/<socket>/relative_transform/scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
+- 当前仍未初始化项与原因：Socket 集合、简单碰撞体集合、Section 材质映射集合都还是 Layer 2 declaration-only；Raw geometry、RenderData、Nanite、复杂碰撞派生数据与导入源数据仍必须保持 Layer 3 硬禁写。
 
 ### `SkeletalMesh`
 
@@ -443,8 +444,8 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`SkeletalMesh`、`PhysicsAsset`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -461,15 +462,16 @@
 - `CurveLinearColor` Layer 1：`/adjustments/adjust_hue`、`/adjustments/adjust_saturation`、`/adjustments/adjust_brightness`、`/adjustments/adjust_brightness_curve`、`/adjustments/adjust_vibrance`、`/adjustments/adjust_min_alpha`、`/adjustments/adjust_max_alpha`。
 - `MaterialParameterCollection` Layer 1：`/parameters/scalar/<parameter>/default_value`、`/parameters/vector/<parameter>/default_value`。
 - `NiagaraParameterCollection` Layer 1：`/parameters/<parameter>/default_value`。
+- `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
-- Layer 1 无正式 writer：例如 `Material`、`MaterialFunction`、`StaticMesh` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
+- Layer 1 无正式 writer：例如 `Material`、`MaterialFunction` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
 - Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
-- 导出块与声明路由未完全对齐：`Skeleton:/slots`、`PhysicsAsset:/profiles`、`StaticMesh:/simple_collision`、`SkeletalMesh:/named_elements`、`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
+- 导出块与声明路由未完全对齐：`Skeleton:/slots`、`PhysicsAsset:/profiles`、`SkeletalMesh:/named_elements`、`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展

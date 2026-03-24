@@ -1717,25 +1717,40 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeStaticMeshThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("material references"),
-						TEXT("LOD screen sizes"),
-						TEXT("lightmap and build settings"),
-						TEXT("existing socket properties"),
-						TEXT("editor collision configuration")
+						TEXT("existing lightmap defaults"),
+						TEXT("existing material slot references"),
+						TEXT("existing socket tag and transform properties"),
+						TEXT("existing BodySetup collision configuration")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/material_slots/<slot>/properties/<field>"),
-						TEXT("/sockets/<socket>/properties/<field>")
+						TEXT("/defaults/light_map_resolution"),
+						TEXT("/defaults/light_map_coordinate_index"),
+						TEXT("/material_slots/<slot>/material"),
+						TEXT("/sockets/<socket>/tag"),
+						TEXT("/sockets/<socket>/relative_transform/location"),
+						TEXT("/sockets/<socket>/relative_transform/rotation"),
+						TEXT("/sockets/<socket>/relative_transform/scale"),
+						TEXT("/collision/simple_physical_material"),
+						TEXT("/collision/double_sided_geometry")
 					},
-					{},
-					TEXT("StaticMesh property-layer routes are declared only.")
+					{
+						TEXT("/defaults/light_map_resolution"),
+						TEXT("/defaults/light_map_coordinate_index"),
+						TEXT("/material_slots/<slot>/material"),
+						TEXT("/sockets/<socket>/tag"),
+						TEXT("/sockets/<socket>/relative_transform/location"),
+						TEXT("/sockets/<socket>/relative_transform/rotation"),
+						TEXT("/sockets/<socket>/relative_transform/scale"),
+						TEXT("/collision/simple_physical_material"),
+						TEXT("/collision/double_sided_geometry")
+					},
+					TEXT("StaticMesh now has a live layer-1 writer for existing lightmap defaults, existing material slot references, existing socket tag/transform properties, and existing BodySetup collision settings. Summary-only fields such as lod_count, material_slot_count, socket_count, nanite_enabled, bounds, collision primitive counts, and LOD statistics remain read-only export data.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1746,11 +1761,11 @@ namespace
 					},
 					{
 						TEXT("/sockets"),
-						TEXT("/simple_collision"),
+						TEXT("/collision"),
 						TEXT("/material_slots")
 					},
 					{},
-					TEXT("StaticMesh structural editing remains declaration-only.")
+					TEXT("StaticMesh structural editing for socket collections, collision primitive collections, and section/material mapping remains declaration-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1762,7 +1777,7 @@ namespace
 						TEXT("import source data")
 					})
 			},
-			TEXT("StaticMesh is now initialized into the three-layer model.")
+			TEXT("StaticMesh now has an executable layer-1 writer while structural socket/collision/material-slot editing remains declaration-only.")
 		);
 	}
 
@@ -2905,9 +2920,14 @@ namespace
 					TEXT("/defaults"),
 					TEXT("/material_slots"),
 					TEXT("/sockets"),
-					TEXT("/simple_collision")
+					TEXT("/collision")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/material_slots"),
+					TEXT("/sockets"),
+					TEXT("/collision")
+				},
 				MakeStaticMeshThreeLayerModel());
 		}
 

@@ -11,6 +11,20 @@
 
 ## 当前推进记录
 
+- 2026-03-24 `StaticMesh` 已完成 Layer 1 收口，`/defaults`、`/material_slots`、`/sockets`、`/collision` 下的既有属性路由已接入 writer，socket 集合、碰撞体集合与 section/material 映射结构继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/defaults/light_map_resolution`
+  `/defaults/light_map_coordinate_index`
+  `/material_slots/<slot>/material`
+  `/sockets/<socket>/tag`
+  `/sockets/<socket>/relative_transform/location`
+  `/sockets/<socket>/relative_transform/rotation`
+  `/sockets/<socket>/relative_transform/scale`
+  `/collision/simple_physical_material`
+  `/collision/double_sided_geometry`
+- 已完成编译、inspect 复查、真实 smoke 资产创建、正确协议形状下的 dry-run、真实 apply、审计查询、revert 回滚与导出复查烟测。
+- 已验证 `/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke` 上 light map resolution、material slot material、socket tag、socket location、BodySetup physical material 与 double-sided geometry 的 live 写入与回滚。
+- 本轮同时修正了两处兼容问题：一是把 `StaticMesh` 三层声明中的 `/simple_collision` 正式对齐为真实导出顶层 `/collision`；二是让 `double_sided_geometry` 同时兼容正向 `bool` 输入和审计回滚时的 `0/1` 导出值，从而保证 Layer 1 inverse patch 可回滚。
 - 2026-03-24 `NiagaraParameterCollection` 已完成 Layer 1 收口，`/parameters/<parameter>/default_value` 已接入 writer，参数定义增删改与命名结构调整继续保留在 Layer 2 declaration-only。
 - 已激活路由：
   `/parameters/<parameter>/default_value`
@@ -237,6 +251,7 @@
 -  CurveLinearColor：Layer 1 已完成收口，`/adjustments` 下的色彩调整参数路由已接入 writer，并已完成真实 apply/revert 烟测；`/curves/r|g|b|a` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  MaterialParameterCollection：Layer 1 已完成收口，已有 scalar/vector 参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；参数定义集合的增删改、重命名与顺序调整继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  NiagaraParameterCollection：Layer 1 已完成收口，支持类型的已有参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；参数定义集合的增删改与命名结构调整继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  StaticMesh：Layer 1 已完成收口，既有 lightmap defaults、material slot material、socket tag/transform 与 BodySetup collision 配置路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合、碰撞体集合与 section/material 映射结构继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
@@ -262,7 +277,6 @@
 -  ControlRigBlueprint
 -  Material
 -  MaterialFunction
--  StaticMesh
 -  SkeletalMesh
 -  Skeleton
 -  PhysicsAsset
@@ -297,7 +311,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第四批已完成 `NiagaraParameterCollection`，下一项是 `StaticMesh`。
+当前执行位置：第五批已完成 `StaticMesh`，下一项是 `SkeletalMesh`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。

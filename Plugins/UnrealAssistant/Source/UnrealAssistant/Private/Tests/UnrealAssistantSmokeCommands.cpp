@@ -9,9 +9,13 @@
 #include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
 #include "Curves/CurveLinearColor.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSocket.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialInterface.h"
 #include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "UnrealAssistantLog.h"
 
@@ -26,6 +30,10 @@ namespace
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke.NPC_UnrealAssistantSmoke");
+	constexpr const TCHAR* StaticMeshPackagePath = TEXT("/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke");
+	constexpr const TCHAR* StaticMeshObjectPath = TEXT("/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke.SM_UnrealAssistantSmoke");
+	constexpr const TCHAR* StaticMeshSourceObjectPath = TEXT("/Engine/BasicShapes/Cube.Cube");
+	constexpr const TCHAR* StaticMeshBaseMaterialObjectPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -386,6 +394,126 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	UStaticMesh* LoadOrCreateStaticMeshSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UStaticMesh* ExistingAsset = LoadObject<UStaticMesh>(nullptr, StaticMeshObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UStaticMesh* SourceMesh = LoadObject<UStaticMesh>(nullptr, StaticMeshSourceObjectPath);
+		if (SourceMesh == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load StaticMesh smoke source asset '%s'."), StaticMeshSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(StaticMeshPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for StaticMesh smoke asset."), StaticMeshPackagePath);
+			return nullptr;
+		}
+
+		UStaticMesh* NewAsset = DuplicateObject<UStaticMesh>(SourceMesh, Package, FName(TEXT("SM_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate StaticMesh smoke asset from '%s'."), StaticMeshSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureStaticMeshSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UStaticMesh* StaticMesh = LoadOrCreateStaticMeshSmokeAsset(bCreatedAsset);
+		if (StaticMesh == nullptr)
+		{
+			return;
+		}
+
+		UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, StaticMeshBaseMaterialObjectPath);
+		if (BaseMaterial == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load StaticMesh smoke base material '%s'."), StaticMeshBaseMaterialObjectPath);
+			return;
+		}
+
+		StaticMesh->Modify();
+		StaticMesh->PreEditChange(nullptr);
+		StaticMesh->SetLightMapResolution(64);
+		StaticMesh->SetLightMapCoordinateIndex(0);
+
+		TArray<FStaticMaterial> StaticMaterials = StaticMesh->GetStaticMaterials();
+		if (StaticMaterials.IsEmpty())
+		{
+			StaticMaterials.Add(FStaticMaterial(BaseMaterial, FName(TEXT("SmokeSlot")), FName(TEXT("SmokeSlot"))));
+		}
+		else
+		{
+			StaticMaterials[0].MaterialInterface = BaseMaterial;
+		}
+		StaticMesh->SetStaticMaterials(StaticMaterials);
+
+		StaticMesh->Sockets.Reset();
+		UStaticMeshSocket* Socket = NewObject<UStaticMeshSocket>(StaticMesh, FName(TEXT("SmokeSocket")), RF_Transactional);
+		if (Socket == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate StaticMesh smoke socket."));
+			return;
+		}
+
+		Socket->SocketName = TEXT("SmokeSocket");
+		Socket->Tag = TEXT("BaseSmokeTag");
+		Socket->RelativeLocation = FVector(10.0f, 20.0f, 30.0f);
+		Socket->RelativeRotation = FRotator(5.0f, 35.0f, 10.0f);
+		Socket->RelativeScale = FVector(1.0f, 1.0f, 1.0f);
+		StaticMesh->Sockets.Add(Socket);
+
+		if (StaticMesh->GetBodySetup() == nullptr)
+		{
+			StaticMesh->CreateBodySetup();
+		}
+
+		UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+		if (BodySetup == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("StaticMesh smoke asset '%s' does not have a BodySetup."), StaticMeshObjectPath);
+			return;
+		}
+
+		BodySetup->Modify();
+		BodySetup->PhysMaterial = nullptr;
+		BodySetup->bDoubleSidedGeometry = false;
+		BodySetup->InvalidatePhysicsData();
+		BodySetup->CreatePhysicsMeshes();
+
+		StaticMesh->PostEditChange();
+		StaticMesh->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(StaticMesh, TEXT("StaticMesh smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save StaticMesh smoke asset '%s': %s"), StaticMeshObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("StaticMesh smoke asset ready: %s (%s)"),
+			StaticMeshObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
 		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
 		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
@@ -405,4 +533,9 @@ namespace
 		TEXT("UnrealAssistant.CreateNiagaraParameterCollectionSmoke"),
 		TEXT("Create or refresh a NiagaraParameterCollection smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureNiagaraParameterCollectionSmokeAsset));
+
+	FAutoConsoleCommand CreateStaticMeshSmokeCommand(
+		TEXT("UnrealAssistant.CreateStaticMeshSmoke"),
+		TEXT("Create or refresh a StaticMesh smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureStaticMeshSmokeAsset));
 }
