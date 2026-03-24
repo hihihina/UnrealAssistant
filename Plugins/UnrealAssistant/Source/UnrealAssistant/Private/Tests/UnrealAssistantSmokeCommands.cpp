@@ -9,12 +9,15 @@
 #include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
 #include "Curves/CurveLinearColor.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/SkeletalMeshSocket.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSocket.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInterface.h"
 #include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
+#include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "UnrealAssistantLog.h"
@@ -34,6 +37,11 @@ namespace
 	constexpr const TCHAR* StaticMeshObjectPath = TEXT("/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke.SM_UnrealAssistantSmoke");
 	constexpr const TCHAR* StaticMeshSourceObjectPath = TEXT("/Engine/BasicShapes/Cube.Cube");
 	constexpr const TCHAR* StaticMeshBaseMaterialObjectPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
+	constexpr const TCHAR* SkeletalMeshPackagePath = TEXT("/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke");
+	constexpr const TCHAR* SkeletalMeshObjectPath = TEXT("/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke.SKM_UnrealAssistantSmoke");
+	constexpr const TCHAR* SkeletalMeshSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple");
+	constexpr const TCHAR* SkeletalMeshBaseMaterialObjectPath = TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial");
+	constexpr const TCHAR* SkeletalMeshPhysicsAssetObjectPath = TEXT("/Game/Characters/Mannequins/Rigs/PA_Mannequin.PA_Mannequin");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -514,6 +522,123 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	USkeletalMesh* LoadOrCreateSkeletalMeshSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (USkeletalMesh* ExistingAsset = LoadObject<USkeletalMesh>(nullptr, SkeletalMeshObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		USkeletalMesh* SourceMesh = LoadObject<USkeletalMesh>(nullptr, SkeletalMeshSourceObjectPath);
+		if (SourceMesh == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load SkeletalMesh smoke source asset '%s'."), SkeletalMeshSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(SkeletalMeshPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for SkeletalMesh smoke asset."), SkeletalMeshPackagePath);
+			return nullptr;
+		}
+
+		USkeletalMesh* NewAsset = DuplicateObject<USkeletalMesh>(SourceMesh, Package, FName(TEXT("SKM_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate SkeletalMesh smoke asset from '%s'."), SkeletalMeshSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureSkeletalMeshSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		USkeletalMesh* SkeletalMesh = LoadOrCreateSkeletalMeshSmokeAsset(bCreatedAsset);
+		if (SkeletalMesh == nullptr)
+		{
+			return;
+		}
+
+		UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, SkeletalMeshBaseMaterialObjectPath);
+		if (BaseMaterial == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load SkeletalMesh smoke base material '%s'."), SkeletalMeshBaseMaterialObjectPath);
+			return;
+		}
+
+		UPhysicsAsset* PhysicsAsset = LoadObject<UPhysicsAsset>(nullptr, SkeletalMeshPhysicsAssetObjectPath);
+		if (PhysicsAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load SkeletalMesh smoke physics asset '%s'."), SkeletalMeshPhysicsAssetObjectPath);
+			return;
+		}
+
+		SkeletalMesh->Modify();
+		SkeletalMesh->PreEditChange(nullptr);
+		SkeletalMesh->SetPositiveBoundsExtension(FVector(1.0f, 2.0f, 3.0f));
+		SkeletalMesh->SetNegativeBoundsExtension(FVector(4.0f, 5.0f, 6.0f));
+		SkeletalMesh->SetPhysicsAsset(PhysicsAsset);
+
+		TArray<FSkeletalMaterial> Materials = SkeletalMesh->GetMaterials();
+		if (Materials.IsEmpty())
+		{
+			Materials.Add(FSkeletalMaterial(BaseMaterial, true, false, FName(TEXT("SmokeSlot")), FName(TEXT("SmokeSlot"))));
+		}
+		else
+		{
+			Materials[0].MaterialInterface = BaseMaterial;
+		}
+		SkeletalMesh->SetMaterials(Materials);
+
+		if (FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(0))
+		{
+			LODInfo->ScreenSize.Default = 1.0f;
+		}
+
+		TArray<TObjectPtr<USkeletalMeshSocket>>& MeshSockets = SkeletalMesh->GetMeshOnlySocketList();
+		MeshSockets.Reset();
+		USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(SkeletalMesh, FName(TEXT("SmokeSocket")), RF_Transactional);
+		if (Socket == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate SkeletalMesh smoke socket."));
+			return;
+		}
+
+		Socket->SocketName = TEXT("SmokeSocket");
+		Socket->BoneName = TEXT("root");
+		Socket->bForceAlwaysAnimated = false;
+		Socket->RelativeLocation = FVector(10.0f, 20.0f, 30.0f);
+		Socket->RelativeRotation = FRotator(5.0f, 10.0f, 15.0f);
+		Socket->RelativeScale = FVector(1.0f, 1.0f, 1.0f);
+		MeshSockets.Add(Socket);
+
+		SkeletalMesh->PostEditChange();
+		SkeletalMesh->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(SkeletalMesh, TEXT("SkeletalMesh smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save SkeletalMesh smoke asset '%s': %s"), SkeletalMeshObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("SkeletalMesh smoke asset ready: %s (%s)"),
+			SkeletalMeshObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
 		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
 		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
@@ -538,4 +663,9 @@ namespace
 		TEXT("UnrealAssistant.CreateStaticMeshSmoke"),
 		TEXT("Create or refresh a StaticMesh smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureStaticMeshSmokeAsset));
+
+	FAutoConsoleCommand CreateSkeletalMeshSmokeCommand(
+		TEXT("UnrealAssistant.CreateSkeletalMeshSmoke"),
+		TEXT("Create or refresh a SkeletalMesh smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureSkeletalMeshSmokeAsset));
 }

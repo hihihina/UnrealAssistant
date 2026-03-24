@@ -1784,37 +1784,52 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeSkeletalMeshThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("material references"),
-						TEXT("physics asset references"),
-						TEXT("post-process anim blueprint references"),
+						TEXT("physics asset reference"),
 						TEXT("LOD and bounds settings"),
 						TEXT("existing mesh socket properties")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/material_slots/<slot>/properties/<field>"),
-						TEXT("/sockets/<socket>/properties/<field>")
+						TEXT("/bounds/positive_extension"),
+						TEXT("/bounds/negative_extension"),
+						TEXT("/bounds/physics_asset"),
+						TEXT("/lods/<lod>/screen_size"),
+						TEXT("/material_slots/<slot>/material"),
+						TEXT("/sockets/<socket>/bone_name"),
+						TEXT("/sockets/<socket>/force_always_animated"),
+						TEXT("/sockets/<socket>/relative_transform/location"),
+						TEXT("/sockets/<socket>/relative_transform/rotation"),
+						TEXT("/sockets/<socket>/relative_transform/scale")
 					},
-					{},
-					TEXT("SkeletalMesh property-layer routes are declared only.")
+					{
+						TEXT("/bounds/positive_extension"),
+						TEXT("/bounds/negative_extension"),
+						TEXT("/bounds/physics_asset"),
+						TEXT("/lods/<lod>/screen_size"),
+						TEXT("/material_slots/<slot>/material"),
+						TEXT("/sockets/<socket>/bone_name"),
+						TEXT("/sockets/<socket>/force_always_animated"),
+						TEXT("/sockets/<socket>/relative_transform/location"),
+						TEXT("/sockets/<socket>/relative_transform/rotation"),
+						TEXT("/sockets/<socket>/relative_transform/scale")
+					},
+					TEXT("SkeletalMesh now has an executable Layer 1 writer for exported bounds, LOD, material-slot, and mesh-owned socket fields.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
 					{
 						TEXT("mesh socket collections"),
-						TEXT("section material mapping collections"),
-						TEXT("editor-maintained named element collections")
+						TEXT("section material mapping collections")
 					},
 					{
 						TEXT("/sockets"),
-						TEXT("/material_slots"),
-						TEXT("/named_elements")
+						TEXT("/material_slots")
 					},
 					{},
 					TEXT("SkeletalMesh structural edits remain declaration-only.")
@@ -1828,7 +1843,7 @@ namespace
 						TEXT("import source model")
 					})
 			},
-			TEXT("SkeletalMesh is now initialized into the three-layer model.")
+			TEXT("SkeletalMesh now has active Layer 1 routes while structural collection edits remain declaration-only.")
 		);
 	}
 
@@ -2937,12 +2952,17 @@ namespace
 				TEXT("SkeletalMesh"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
+					TEXT("/bounds"),
+					TEXT("/lods"),
 					TEXT("/material_slots"),
-					TEXT("/sockets"),
-					TEXT("/named_elements")
+					TEXT("/sockets")
 				},
-				{},
+				{
+					TEXT("/bounds"),
+					TEXT("/lods"),
+					TEXT("/material_slots"),
+					TEXT("/sockets")
+				},
 				MakeSkeletalMeshThreeLayerModel());
 		}
 
