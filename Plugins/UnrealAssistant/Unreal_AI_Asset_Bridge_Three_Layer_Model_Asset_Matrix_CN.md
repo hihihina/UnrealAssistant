@@ -407,11 +407,11 @@
 ### `LevelSequence`
 
 - 真实输出块：`metadata`、`defaults`、`bindings`、`tracks`、`folders`、`marked_frames`、`editor_state`。导出器里 `bindings` 真实细分为 `spawnables`、`possessables`、`object_bindings`，`tracks` 真实细分 `master_tracks`。
-- 第 1 层真实内容：播放设置、导演蓝图引用、已有 Track/Section 的普通属性、显示率等普通配置。
-- 第 2 层真实内容：Binding、Track、Section、Channel、Key、Folder、SubSequence、CameraCut、事件轨结构。
+- 第 1 层真实内容：`/defaults/playback/playback_range/lower/value`、`/defaults/playback/playback_range/upper/value`、`/defaults/playback/view_range/lower/value`、`/defaults/playback/view_range/upper/value`、`/defaults/playback/working_range/lower/value`、`/defaults/playback/working_range/upper/value`、`/defaults/playback/tick_resolution/numerator`、`/defaults/playback/tick_resolution/denominator`、`/defaults/playback/display_rate/numerator`、`/defaults/playback/display_rate/denominator`、`/defaults/playback/evaluation_type`、`/defaults/playback/clock_source`、`/defaults/playback/playback_range_locked`。这些都属于已存在 Playback 默认块里的稳定属性，不涉及 Binding/Track/Section 拓扑。
+- 第 2 层真实内容：`bindings`（`spawnables`、`possessables`、`object_bindings`）、`tracks`（含 master track、section、channel、key）、`folders`、`marked_frames`，以及事件轨结构。
 - 第 3 层真实内容：编译后 Evaluation Field、运行时 Spawn/Binding 缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明根含 `/sub_sequences`、`/camera_cuts`，但真实顶层当前还是统一落在 `tracks` 内；`can_patch=false`。
-- 未初始化项与原因：导出已经足够分析序列结构，但声明路由还需要和真实 track 结构进一步对齐，才能开始做 writer 和结构回滚。
+- 截至 `2026-03-25` 的初始化状态：三层模型 `active`；声明根已经与真实导出对齐为 `/defaults`、`/bindings`、`/tracks`、`/folders`、`/marked_frames`；`supported_patch_roots = [/defaults]`；`can_patch=true`；Layer 1 writer、layer_summary、审计快照与回滚链路已接通。
+- 未初始化项与原因：`bindings`、`tracks`、`folders`、`marked_frames` 仍然停留在 Layer 2 declaration-only，因为这些修改都需要正式的结构 writer、对象身份维护和结构级回滚；导演蓝图引用、Track/Section 普通属性等旧声明项本轮没有继续保留在 Layer 1，因为真实导出目前没有对应的稳定顶层可写块和统一回滚流。
 
 ### `NiagaraSystem`
 
@@ -444,11 +444,11 @@
 
 ## 4.7 初始化核查结果
 
-截至 `2026-03-24`，真实状态可以分成三档：
+截至 `2026-03-25`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Material`、`MaterialFunction`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Material`、`MaterialFunction`、`NiagaraSystem`、`NiagaraEmitter`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：

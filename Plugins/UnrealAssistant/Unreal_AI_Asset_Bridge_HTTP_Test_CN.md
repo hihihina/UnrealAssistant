@@ -123,6 +123,7 @@ Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:31337/api/v1/ping"
 - `http_port = 31337`
 - `bind_address = 127.0.0.1`
 - `available_commands = [ping, list_assets, inspect_asset, export_asset_json, apply_patch, get_audit, revert_audit]`
+- `dry_run` 是请求顶层字段，正确形状是 `{ command, dry_run, payload }`，不要把它放进 `payload` 内。
 
 结论：
 

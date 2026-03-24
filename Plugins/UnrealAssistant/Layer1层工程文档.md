@@ -307,6 +307,7 @@
 -  AnimMontage：当前导出里 defaults 下的播放速率与 Blend In/Out 这 4 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`sections`、`slot_tracks`、`segments`、`notifies`、`sync_markers` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  BlendSpace：当前导出里 defaults 与 axis_settings 下的安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`samples` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  AnimBlueprint：当前导出里 selected safe defaults、variables 与 existing graph-node reflected properties 路由均已接入 writer，并已完成真实 apply/revert 烟测；`animation/groups`、`animation/asset_overrides` 与状态机/AnimGraph 拓扑编辑继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
+-  LevelSequence：当前导出里 `/defaults/playback` 下的 playback_range、view/working_range、tick/display rate、evaluation_type、clock_source、playback_range_locked 这 13 条安全路由均已接入 writer，并已完成编译、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、审计查询、revert 与导出复查烟测；`bindings`、`tracks`、`folders`、`marked_frames` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -320,7 +321,6 @@
 -  ControlRigBlueprint
 -  Material
 -  MaterialFunction
--  LevelSequence
 -  NiagaraSystem
 -  NiagaraEmitter
 
@@ -351,7 +351,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第五批已完成 `StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`，下一项是第六批的 `LevelSequence`。
+当前执行位置：第六批已完成 `LevelSequence`，下一项是 `NiagaraSystem`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。
@@ -361,4 +361,4 @@ D 类里很多资产还只有声明，直接做会分散精力。
 如果按这条路线走，第一阶段的最优目标
 
 当前已经完成 C 类清零，系统里大多数常见可编辑资产已经进入“可稳定写、可审计、可回滚”的状态。
-下一阶段按第四批开始继续推进 D 类起步组，再回头处理 B 类统一结构收口。
+下一阶段继续按第六批推进 D 类起步组，先做 `NiagaraSystem`，再继续 `NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint`，之后再回头处理 B 类统一结构收口。

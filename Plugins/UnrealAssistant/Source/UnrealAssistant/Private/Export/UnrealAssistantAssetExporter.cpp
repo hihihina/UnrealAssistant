@@ -2519,24 +2519,49 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeLevelSequenceThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("playback settings"),
-						TEXT("director blueprint references"),
-						TEXT("existing track and section scalar properties"),
-						TEXT("display-rate and other general settings")
+						TEXT("playback-range values"),
+						TEXT("view and working ranges"),
+						TEXT("tick resolution and display rate"),
+						TEXT("evaluation mode and clock source"),
+						TEXT("playback lock flag")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/tracks/<track>/properties/<field>"),
-						TEXT("/bindings/.../sections/<section>/properties/<field>")
+						TEXT("/defaults/playback/playback_range/lower/value"),
+						TEXT("/defaults/playback/playback_range/upper/value"),
+						TEXT("/defaults/playback/view_range/lower/value"),
+						TEXT("/defaults/playback/view_range/upper/value"),
+						TEXT("/defaults/playback/working_range/lower/value"),
+						TEXT("/defaults/playback/working_range/upper/value"),
+						TEXT("/defaults/playback/tick_resolution/numerator"),
+						TEXT("/defaults/playback/tick_resolution/denominator"),
+						TEXT("/defaults/playback/display_rate/numerator"),
+						TEXT("/defaults/playback/display_rate/denominator"),
+						TEXT("/defaults/playback/evaluation_type"),
+						TEXT("/defaults/playback/clock_source"),
+						TEXT("/defaults/playback/playback_range_locked")
 					},
-					{},
-					TEXT("LevelSequence layer-1 routes are declared only.")
+					{
+						TEXT("/defaults/playback/playback_range/lower/value"),
+						TEXT("/defaults/playback/playback_range/upper/value"),
+						TEXT("/defaults/playback/view_range/lower/value"),
+						TEXT("/defaults/playback/view_range/upper/value"),
+						TEXT("/defaults/playback/working_range/lower/value"),
+						TEXT("/defaults/playback/working_range/upper/value"),
+						TEXT("/defaults/playback/tick_resolution/numerator"),
+						TEXT("/defaults/playback/tick_resolution/denominator"),
+						TEXT("/defaults/playback/display_rate/numerator"),
+						TEXT("/defaults/playback/display_rate/denominator"),
+						TEXT("/defaults/playback/evaluation_type"),
+						TEXT("/defaults/playback/clock_source"),
+						TEXT("/defaults/playback/playback_range_locked")
+					},
+					TEXT("LevelSequence now has a live layer-1 writer for playback defaults under /defaults/playback. bindings, tracks, folders, and marked frames remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2547,16 +2572,14 @@ namespace
 						TEXT("channels"),
 						TEXT("keys"),
 						TEXT("folders"),
-						TEXT("subsequences"),
-						TEXT("camera cuts"),
+						TEXT("marked frames"),
 						TEXT("event-track structure")
 					},
 					{
 						TEXT("/bindings"),
 						TEXT("/tracks"),
 						TEXT("/folders"),
-						TEXT("/sub_sequences"),
-						TEXT("/camera_cuts")
+						TEXT("/marked_frames")
 					},
 					{},
 					TEXT("LevelSequence structural editing remains declaration-only.")
@@ -2567,7 +2590,7 @@ namespace
 						TEXT("runtime spawn and binding caches")
 					})
 			},
-			TEXT("LevelSequence is now initialized into the three-layer model.")
+			TEXT("LevelSequence now has executable layer-1 playback routes while bindings, tracks, folders, and marked frames remain declaration-only.")
 		);
 	}
 
@@ -3204,10 +3227,11 @@ namespace
 					TEXT("/bindings"),
 					TEXT("/tracks"),
 					TEXT("/folders"),
-					TEXT("/sub_sequences"),
-					TEXT("/camera_cuts")
+					TEXT("/marked_frames")
 				},
-				{},
+				{
+					TEXT("/defaults")
+				},
 				MakeLevelSequenceThreeLayerModel());
 		}
 

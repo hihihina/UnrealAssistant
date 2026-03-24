@@ -14,8 +14,10 @@
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSocket.h"
+#include "LevelSequence.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInterface.h"
+#include "MovieScene.h"
 #include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -32,6 +34,8 @@ namespace
 	constexpr const TCHAR* BlackboardObjectPath = TEXT("/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke.BB_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorPackagePath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorObjectPath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke.CLC_UnrealAssistantSmoke");
+	constexpr const TCHAR* LevelSequencePackagePath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke");
+	constexpr const TCHAR* LevelSequenceObjectPath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke.LS_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke");
@@ -246,6 +250,95 @@ namespace
 			Display,
 			TEXT("CurveLinearColor smoke asset ready: %s (%s)"),
 			CurveLinearColorObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	ULevelSequence* LoadOrCreateLevelSequenceSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (ULevelSequence* ExistingAsset = LoadObject<ULevelSequence>(nullptr, LevelSequenceObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UPackage* Package = CreatePackage(LevelSequencePackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for LevelSequence smoke asset."), LevelSequencePackagePath);
+			return nullptr;
+		}
+
+		ULevelSequence* NewAsset = NewObject<ULevelSequence>(
+			Package,
+			ULevelSequence::StaticClass(),
+			FName(TEXT("LS_UnrealAssistantSmoke")),
+			RF_Public | RF_Standalone | RF_Transactional);
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate LevelSequence smoke asset in package '%s'."), LevelSequencePackagePath);
+			return nullptr;
+		}
+
+		NewAsset->Initialize();
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureLevelSequenceSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		ULevelSequence* LevelSequence = LoadOrCreateLevelSequenceSmokeAsset(bCreatedAsset);
+		if (LevelSequence == nullptr)
+		{
+			return;
+		}
+
+		if (LevelSequence->GetMovieScene() == nullptr)
+		{
+			LevelSequence->Initialize();
+		}
+
+		UMovieScene* MovieScene = LevelSequence->GetMovieScene();
+		if (MovieScene == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("LevelSequence smoke asset '%s' does not have a MovieScene."), LevelSequenceObjectPath);
+			return;
+		}
+
+		LevelSequence->Modify();
+		MovieScene->Modify();
+		LevelSequence->PreEditChange(nullptr);
+		MovieScene->PreEditChange(nullptr);
+
+		MovieScene->SetTickResolutionDirectly(FFrameRate(24000, 1));
+		MovieScene->SetDisplayRate(FFrameRate(24, 1));
+		MovieScene->SetEvaluationType(EMovieSceneEvaluationType::WithSubFrames);
+		MovieScene->SetClockSource(EUpdateClockSource::Tick);
+		MovieScene->SetPlaybackRange(TRange<FFrameNumber>(FFrameNumber(100), FFrameNumber(400)));
+		MovieScene->SetViewRange(3.0, 18.0);
+		MovieScene->SetWorkingRange(2.0, 20.0);
+		MovieScene->SetPlaybackRangeLocked(false);
+
+		MovieScene->PostEditChange();
+		MovieScene->MarkPackageDirty();
+		LevelSequence->PostEditChange();
+		LevelSequence->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(LevelSequence, TEXT("LevelSequence smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save LevelSequence smoke asset '%s': %s"), LevelSequenceObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("LevelSequence smoke asset ready: %s (%s)"),
+			LevelSequenceObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -871,6 +964,11 @@ namespace
 		TEXT("UnrealAssistant.CreateCurveLinearColorSmoke"),
 		TEXT("Create or refresh a CurveLinearColor smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureCurveLinearColorSmokeAsset));
+
+	FAutoConsoleCommand CreateLevelSequenceSmokeCommand(
+		TEXT("UnrealAssistant.CreateLevelSequenceSmoke"),
+		TEXT("Create or refresh a LevelSequence smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureLevelSequenceSmokeAsset));
 
 	FAutoConsoleCommand CreateMaterialParameterCollectionSmokeCommand(
 		TEXT("UnrealAssistant.CreateMaterialParameterCollectionSmoke"),
