@@ -190,11 +190,11 @@
 ### `BlendSpace`
 
 - 真实输出块：`metadata`、`defaults`、`axis_settings`、`samples`；`axis_settings` 里真实分成 `axis_x` 和 `axis_y`，`samples` 里真实包含 sample value、动画引用和坐标。
-- 第 1 层真实内容：轴名、最小/最大值、插值速度、循环和同步配置等已有字段。
+- 第 1 层真实内容：`defaults.loop`、`defaults.allow_marker_based_sync`、`defaults.target_weight_interpolation_speed_per_sec`；`axis_settings.axis_x.name|min|max|grid_num|wrap_input`；`axis_settings.axis_y.name|min|max|grid_num|wrap_input`。
 - 第 2 层真实内容：Sample 集合、Sample 坐标、动画引用、样本增删改、样本布局关系。
 - 第 3 层真实内容：底层三角剖分缓存、派生分析缓存、导入源数据。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；`declared_patch_roots` 为 `/defaults`、`/axis_settings`、`/samples`；`can_patch=false`。
-- 未初始化项与原因：读取已经够 AI 规划修改，但没有实际 writer；同时 BlendSpace 的样本拓扑不仅是“值修改”，还涉及布局重建，所以不能只靠通用属性路由。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/defaults`、`/axis_settings`，`can_patch=true`；Layer 1 writer、审计快照、回滚 inverse patch 已接通，真实烟测已覆盖 defaults 和 axis_settings 两组安全路径。
+- 未初始化项与原因：`samples` 仍然是 Layer 2 declaration-only，因为样本布局不仅是字段修改，还会影响 BlendSpace 的采样拓扑与重建缓存；导入源数据和底层分析缓存继续归第 3 层硬阻断。
 
 ### `Skeleton`
 
@@ -435,7 +435,7 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -447,6 +447,7 @@
 - `WidgetBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
 - `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。
 - `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。
+- `BlendSpace` Layer 1：`/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/*`、`/axis_settings/axis_y/*`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：

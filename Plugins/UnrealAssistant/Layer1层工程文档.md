@@ -122,6 +122,24 @@
 - 已完成编译、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/Characters/Mannequins/Anims/Pistol/MM_Pistol_Fire_Montage` 上 `/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time` 的 live 写入与回滚。
 - 本轮确认 `AnimMontage` 当前真实可执行范围就是 defaults 下的播放速率和 Blend In/Out 默认值；`sections`、`slot_tracks`、`segments`、`notifies`、`sync_markers` 仍然属于结构/编排问题，继续保留在 Layer 2 declaration-only，而不是继续算作“未完成的 Layer 1”。
+- 2026-03-24 `BlendSpace` 已完成 Layer 1 收口，`samples` 继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/defaults/loop`
+  `/defaults/allow_marker_based_sync`
+  `/defaults/target_weight_interpolation_speed_per_sec`
+  `/axis_settings/axis_x/name`
+  `/axis_settings/axis_x/min`
+  `/axis_settings/axis_x/max`
+  `/axis_settings/axis_x/grid_num`
+  `/axis_settings/axis_x/wrap_input`
+  `/axis_settings/axis_y/name`
+  `/axis_settings/axis_y/min`
+  `/axis_settings/axis_y/max`
+  `/axis_settings/axis_y/grid_num`
+  `/axis_settings/axis_y/wrap_input`
+- 已完成编译、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run` 上 `/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/min`、`/axis_settings/axis_x/wrap_input`、`/axis_settings/axis_y/max`、`/axis_settings/axis_y/grid_num` 的 live 写入与回滚。
+- 本轮确认 `BlendSpace` 当前真实可执行范围就是 defaults 和 axis_settings 下的安全属性路由；`samples` 涉及样本布局与拓扑重建，继续保留在 Layer 2 declaration-only，而不是继续算作“未完成的 Layer 1”。
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
@@ -137,6 +155,7 @@
 -  StateTree：root parameters、global evaluator/task node-instance 字段、state direct fields、transition direct fields、state task/condition node-instance 字段都已接入 writer；`/bindings`、`/context_data`、`/external_data` 与状态结构编辑继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  AnimSequence：当前导出里 defaults/additive/root_motion 这 11 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`notifies`、`sync_markers`、`float_curves`、`attributes` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  AnimMontage：当前导出里 defaults 下的播放速率与 Blend In/Out 这 4 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`sections`、`slot_tracks`、`segments`、`notifies`、`sync_markers` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
+-  BlendSpace：当前导出里 defaults 与 axis_settings 下的安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`samples` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -146,7 +165,6 @@
 
 **C 类：Layer 1 已启动，但现在只接通了首批字段，属于“部分完成”**
 
--  BlendSpace 69d7358：当前偏向 defaults 和 axis；sample 布局仍未接通。
 
 **D 类：只有三层模型声明，Layer 1 还没真正开始**
 
