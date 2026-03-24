@@ -10,6 +10,7 @@
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
 #include "Curves/CurveLinearColor.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "UnrealAssistantLog.h"
@@ -23,6 +24,8 @@ namespace
 	constexpr const TCHAR* CurveLinearColorObjectPath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke.CLC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke.NPC_UnrealAssistantSmoke");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -298,6 +301,91 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	UNiagaraParameterCollection* LoadOrCreateNiagaraParameterCollectionAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UNiagaraParameterCollection* ExistingAsset = LoadObject<UNiagaraParameterCollection>(nullptr, NiagaraParameterCollectionObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UPackage* Package = CreatePackage(NiagaraParameterCollectionPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for NiagaraParameterCollection smoke asset."), NiagaraParameterCollectionPackagePath);
+			return nullptr;
+		}
+
+		UNiagaraParameterCollection* NewAsset = NewObject<UNiagaraParameterCollection>(
+			Package,
+			UNiagaraParameterCollection::StaticClass(),
+			FName(TEXT("NPC_UnrealAssistantSmoke")),
+			RF_Public | RF_Standalone | RF_Transactional);
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate NiagaraParameterCollection smoke asset in package '%s'."), NiagaraParameterCollectionPackagePath);
+			return nullptr;
+		}
+
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureNiagaraParameterCollectionSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UNiagaraParameterCollection* ParameterCollection = LoadOrCreateNiagaraParameterCollectionAsset(bCreatedAsset);
+		if (ParameterCollection == nullptr)
+		{
+			return;
+		}
+
+		ParameterCollection->Modify();
+		ParameterCollection->PreEditChange(nullptr);
+
+		TArray<FNiagaraVariable> ExistingParameters = ParameterCollection->GetParameters();
+		for (const FNiagaraVariable& ExistingParameter : ExistingParameters)
+		{
+			ParameterCollection->RemoveParameter(ExistingParameter);
+		}
+
+		const FName SmokeFloatName = ParameterCollection->ParameterNameFromFriendlyString(TEXT("SmokeFloat"));
+		const FName SmokeColorName = ParameterCollection->ParameterNameFromFriendlyString(TEXT("SmokeColor"));
+		ParameterCollection->AddParameter(SmokeFloatName, FNiagaraTypeDefinition::GetFloatDef());
+		ParameterCollection->AddParameter(SmokeColorName, FNiagaraTypeDefinition::GetColorDef());
+
+		UNiagaraParameterCollectionInstance* DefaultInstance = ParameterCollection->GetDefaultInstance();
+		if (DefaultInstance == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("NiagaraParameterCollection smoke asset '%s' is missing its default instance."), NiagaraParameterCollectionObjectPath);
+			return;
+		}
+
+		DefaultInstance->Modify();
+		DefaultInstance->SetFloatParameter(TEXT("SmokeFloat"), 0.25f);
+		DefaultInstance->SetColorParameter(TEXT("SmokeColor"), FLinearColor(0.1f, 0.2f, 0.3f, 1.0f));
+
+		ParameterCollection->PostEditChange();
+		ParameterCollection->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(ParameterCollection, TEXT("NiagaraParameterCollection smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save NiagaraParameterCollection smoke asset '%s': %s"), NiagaraParameterCollectionObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("NiagaraParameterCollection smoke asset ready: %s (%s)"),
+			NiagaraParameterCollectionObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
 		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
 		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
@@ -312,4 +400,9 @@ namespace
 		TEXT("UnrealAssistant.CreateMaterialParameterCollectionSmoke"),
 		TEXT("Create or refresh a MaterialParameterCollection smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureMaterialParameterCollectionSmokeAsset));
+
+	FAutoConsoleCommand CreateNiagaraParameterCollectionSmokeCommand(
+		TEXT("UnrealAssistant.CreateNiagaraParameterCollectionSmoke"),
+		TEXT("Create or refresh a NiagaraParameterCollection smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureNiagaraParameterCollectionSmokeAsset));
 }

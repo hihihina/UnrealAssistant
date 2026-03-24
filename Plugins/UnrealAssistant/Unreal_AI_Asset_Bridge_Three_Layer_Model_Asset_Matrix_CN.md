@@ -430,11 +430,11 @@
 ### `NiagaraParameterCollection`
 
 - 真实输出块：`metadata`、`defaults`、`parameters`、`default_instance`、`editor_state`。导出器内部还能看到 `overridden_parameters`。
-- 第 1 层真实内容：已有参数默认值、已有参数普通元数据、默认实例的安全参数值。
+- 第 1 层真实内容：已有默认实例参数值里的支持类型默认值，当前可执行路由是 `/parameters/<parameter>/default_value`。writer 当前支持 `bool`、`float`、`int`、`Vector 2D`、`Vector`、`Vector 4`、`Color`、`Quat` 这几类稳定 Niagara 原生值；`defaults` 里的 `namespace`、`full_namespace`、`parameter_count`、`source_material_collection`、`has_default_instance` 以及 `default_instance.overridden_parameters` 继续作为导出摘要或结构摘要保留，不进入 Layer 1 writer。
 - 第 2 层真实内容：参数定义集合增删改、命名结构调整。
 - 第 3 层真实内容：默认实例运行时缓冲、参数布局缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/parameters`、`/default_instance`，`can_patch=false`。
-- 未初始化项与原因：与 MPC 类似，定义集合与默认实例是两个层面，目前都还没接 writer。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 都是 `/parameters`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 `SmokeFloat.default_value` 与 `SmokeColor.default_value` 的 live 写入与回滚。
+- 未初始化项与原因：参数定义集合本质上仍是结构对象，参数增删改与命名结构调整必须交给独立的 Layer 2 writer；Data Interface / UObject 类 Niagara 参数当前也没有纳入这一轮 Layer 1 安全写面。
 
 ---
 
@@ -443,8 +443,8 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -460,13 +460,14 @@
 - `CurveFloat` Layer 1：`/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap`。
 - `CurveLinearColor` Layer 1：`/adjustments/adjust_hue`、`/adjustments/adjust_saturation`、`/adjustments/adjust_brightness`、`/adjustments/adjust_brightness_curve`、`/adjustments/adjust_vibrance`、`/adjustments/adjust_min_alpha`、`/adjustments/adjust_max_alpha`。
 - `MaterialParameterCollection` Layer 1：`/parameters/scalar/<parameter>/default_value`、`/parameters/vector/<parameter>/default_value`。
+- `NiagaraParameterCollection` Layer 1：`/parameters/<parameter>/default_value`。
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
-- Layer 1 无正式 writer：例如 `Material`、`MaterialFunction`、`NiagaraParameterCollection` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
+- Layer 1 无正式 writer：例如 `Material`、`MaterialFunction`、`StaticMesh` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
 - Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
 - 导出块与声明路由未完全对齐：`Skeleton:/slots`、`PhysicsAsset:/profiles`、`StaticMesh:/simple_collision`、`SkeletalMesh:/named_elements`、`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。

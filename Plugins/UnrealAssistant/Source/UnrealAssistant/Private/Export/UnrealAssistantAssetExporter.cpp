@@ -2634,22 +2634,21 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeNiagaraParameterCollectionThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("existing parameter default values"),
-						TEXT("existing parameter metadata")
+						TEXT("existing default-instance parameter values for supported Niagara primitive types")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/parameters/<parameter>"),
-						TEXT("/default_instance/<field>")
+						TEXT("/parameters/<parameter>/default_value")
 					},
-					{},
-					TEXT("NiagaraParameterCollection layer-1 routes are declared only.")
+					{
+						TEXT("/parameters/<parameter>/default_value")
+					},
+					TEXT("NiagaraParameterCollection now has a live layer-1 writer for existing default-instance parameter values on supported Niagara primitive types. defaults fields such as namespace, full_namespace, parameter_count, source_material_collection, and has_default_instance remain export-driven summaries, while parameter-definition add/remove/rename work stays in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2669,7 +2668,7 @@ namespace
 						TEXT("parameter layout cache")
 					})
 			},
-			TEXT("NiagaraParameterCollection is now initialized into the three-layer model.")
+			TEXT("NiagaraParameterCollection now has an executable layer-1 writer while parameter-definition structural editing remains declaration-only.")
 		);
 	}
 
@@ -3232,11 +3231,11 @@ namespace
 				TEXT("NiagaraParameterCollection"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
-					TEXT("/parameters"),
-					TEXT("/default_instance")
+					TEXT("/parameters")
 				},
-				{},
+				{
+					TEXT("/parameters")
+				},
 				MakeNiagaraParameterCollectionThreeLayerModel());
 		}
 
