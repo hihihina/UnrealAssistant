@@ -19,6 +19,8 @@
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/PhysicsConstraintTemplate.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "UnrealAssistantLog.h"
 
@@ -42,6 +44,9 @@ namespace
 	constexpr const TCHAR* SkeletalMeshSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple");
 	constexpr const TCHAR* SkeletalMeshBaseMaterialObjectPath = TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial");
 	constexpr const TCHAR* SkeletalMeshPhysicsAssetObjectPath = TEXT("/Game/Characters/Mannequins/Rigs/PA_Mannequin.PA_Mannequin");
+	constexpr const TCHAR* PhysicsAssetPackagePath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke");
+	constexpr const TCHAR* PhysicsAssetObjectPath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke.PA_UnrealAssistantSmoke");
+	constexpr const TCHAR* PhysicsAssetSourceObjectPath = TEXT("/Game/Characters/Mannequins/Rigs/PA_Mannequin.PA_Mannequin");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -639,6 +644,137 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	UPhysicsAsset* LoadOrCreatePhysicsAssetSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UPhysicsAsset* ExistingAsset = LoadObject<UPhysicsAsset>(nullptr, PhysicsAssetObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UPhysicsAsset* SourceAsset = LoadObject<UPhysicsAsset>(nullptr, PhysicsAssetSourceObjectPath);
+		if (SourceAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load PhysicsAsset smoke source asset '%s'."), PhysicsAssetSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(PhysicsAssetPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for PhysicsAsset smoke asset."), PhysicsAssetPackagePath);
+			return nullptr;
+		}
+
+		UPhysicsAsset* NewAsset = DuplicateObject<UPhysicsAsset>(SourceAsset, Package, FName(TEXT("PA_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate PhysicsAsset smoke asset from '%s'."), PhysicsAssetSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigurePhysicsAssetSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UPhysicsAsset* PhysicsAsset = LoadOrCreatePhysicsAssetSmokeAsset(bCreatedAsset);
+		if (PhysicsAsset == nullptr)
+		{
+			return;
+		}
+
+		PhysicsAsset->Modify();
+		PhysicsAsset->PreEditChange(nullptr);
+		PhysicsAsset->UpdateBodySetupIndexMap();
+
+		USkeletalBodySetup* BodySetup = nullptr;
+		if (const int32* BodyIndex = PhysicsAsset->BodySetupIndexMap.Find(FName(TEXT("calf_l"))))
+		{
+			if (PhysicsAsset->SkeletalBodySetups.IsValidIndex(*BodyIndex))
+			{
+				BodySetup = PhysicsAsset->SkeletalBodySetups[*BodyIndex];
+			}
+		}
+
+		if (BodySetup == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to locate body 'calf_l' in PhysicsAsset smoke asset '%s'."), PhysicsAssetObjectPath);
+			return;
+		}
+
+		BodySetup->Modify();
+		BodySetup->bConsiderForBounds = true;
+		BodySetup->bDoubleSidedGeometry = false;
+		BodySetup->PhysMaterial = nullptr;
+		BodySetup->InvalidatePhysicsData();
+		BodySetup->CreatePhysicsMeshes();
+
+		UPhysicsConstraintTemplate* ConstraintTemplate = nullptr;
+		for (UPhysicsConstraintTemplate* Candidate : PhysicsAsset->ConstraintSetup)
+		{
+			if (Candidate == nullptr)
+			{
+				continue;
+			}
+
+			const FConstraintInstance& Constraint = Candidate->DefaultInstance;
+			if (Constraint.JointName == FName(TEXT("calf_l"))
+				&& Constraint.GetChildBoneName() == FName(TEXT("calf_l"))
+				&& Constraint.GetParentBoneName() == FName(TEXT("thigh_l")))
+			{
+				ConstraintTemplate = Candidate;
+				break;
+			}
+		}
+
+		if (ConstraintTemplate == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to locate constraint 'calf_l' in PhysicsAsset smoke asset '%s'."), PhysicsAssetObjectPath);
+			return;
+		}
+
+		ConstraintTemplate->Modify();
+		FConstraintInstance& ConstraintInstance = ConstraintTemplate->DefaultInstance;
+		ConstraintInstance.SetDisableCollision(true);
+		ConstraintInstance.SetLinearXMotion(ELinearConstraintMotion::LCM_Locked);
+		ConstraintInstance.SetLinearYMotion(ELinearConstraintMotion::LCM_Locked);
+		ConstraintInstance.SetLinearZMotion(ELinearConstraintMotion::LCM_Locked);
+		ConstraintInstance.SetAngularSwing1Motion(EAngularConstraintMotion::ACM_Limited);
+		ConstraintInstance.SetAngularSwing2Motion(EAngularConstraintMotion::ACM_Limited);
+		ConstraintInstance.SetAngularTwistMotion(EAngularConstraintMotion::ACM_Limited);
+
+#if WITH_EDITOR
+		ConstraintTemplate->UpdateProfileInstance();
+#endif
+
+		PhysicsAsset->UpdateBodySetupIndexMap();
+		PhysicsAsset->UpdateBoundsBodiesArray();
+		PhysicsAsset->PostEditChange();
+		PhysicsAsset->RefreshPhysicsAssetChange();
+		PhysicsAsset->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(PhysicsAsset, TEXT("PhysicsAsset smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save PhysicsAsset smoke asset '%s': %s"), PhysicsAssetObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("PhysicsAsset smoke asset ready: %s (%s)"),
+			PhysicsAssetObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
 		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
 		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
@@ -668,4 +804,9 @@ namespace
 		TEXT("UnrealAssistant.CreateSkeletalMeshSmoke"),
 		TEXT("Create or refresh a SkeletalMesh smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureSkeletalMeshSmokeAsset));
+
+	FAutoConsoleCommand CreatePhysicsAssetSmokeCommand(
+		TEXT("UnrealAssistant.CreatePhysicsAssetSmoke"),
+		TEXT("Create or refresh a PhysicsAsset smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigurePhysicsAssetSmokeAsset));
 }

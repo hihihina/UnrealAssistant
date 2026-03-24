@@ -19,6 +19,7 @@
 #include "Mesh/UnrealAssistantSkeletalMeshWriter.h"
 #include "Mesh/UnrealAssistantStaticMeshWriter.h"
 #include "Niagara/UnrealAssistantNiagaraParameterCollectionWriter.h"
+#include "Physics/UnrealAssistantPhysicsAssetWriter.h"
 #include "Texture/UnrealAssistantTexture2DWriter.h"
 #include "Texture/UnrealAssistantTextureRenderTarget2DWriter.h"
 #include "Widget/UnrealAssistantWidgetBlueprintWriter.h"
@@ -41,6 +42,7 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "NiagaraParameterCollection.h"
+#include "PhysicsEngine/PhysicsAsset.h"
 #include "BehaviorTree/BlackboardData.h"
 #include "BehaviorTree/BehaviorTree.h"
 #include "StateTree.h"
@@ -61,6 +63,7 @@ namespace
 	constexpr const TCHAR* MaterialParameterCollectionAssetClass = TEXT("/Script/Engine.MaterialParameterCollection");
 	constexpr const TCHAR* MaterialInstanceAssetClass = TEXT("/Script/Engine.MaterialInstanceConstant");
 	constexpr const TCHAR* NiagaraParameterCollectionAssetClass = TEXT("/Script/Niagara.NiagaraParameterCollection");
+	constexpr const TCHAR* PhysicsAssetClass = TEXT("/Script/Engine.PhysicsAsset");
 	constexpr const TCHAR* StateTreeAssetClass = TEXT("/Script/StateTreeModule.StateTree");
 	constexpr const TCHAR* SkeletalMeshAssetClass = TEXT("/Script/Engine.SkeletalMesh");
 	constexpr const TCHAR* StaticMeshAssetClass = TEXT("/Script/Engine.StaticMesh");
@@ -108,7 +111,7 @@ namespace
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == AnimMontageAssetClass || AssetClass == AnimSequenceAssetClass || AssetClass == BlendSpaceAssetClass || AssetClass == CurveFloatAssetClass || AssetClass == CurveLinearColorAssetClass || AssetClass == MaterialParameterCollectionAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == NiagaraParameterCollectionAssetClass || AssetClass == SkeletalMeshAssetClass || AssetClass == StaticMeshAssetClass || AssetClass == Texture2DAssetClass || AssetClass == TextureRenderTarget2DAssetClass || AssetClass == WorldAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || AssetClass == BehaviorTreeAssetClass || AssetClass == StateTreeAssetClass || IsPatchableBlackboardData(AssetData) || IsPatchablePrimaryDataAsset(AssetData) || IsPatchableDataAsset(AssetData);
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == AnimMontageAssetClass || AssetClass == AnimSequenceAssetClass || AssetClass == BlendSpaceAssetClass || AssetClass == CurveFloatAssetClass || AssetClass == CurveLinearColorAssetClass || AssetClass == MaterialParameterCollectionAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == NiagaraParameterCollectionAssetClass || AssetClass == PhysicsAssetClass || AssetClass == SkeletalMeshAssetClass || AssetClass == StaticMeshAssetClass || AssetClass == Texture2DAssetClass || AssetClass == TextureRenderTarget2DAssetClass || AssetClass == WorldAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || AssetClass == BehaviorTreeAssetClass || AssetClass == StateTreeAssetClass || IsPatchableBlackboardData(AssetData) || IsPatchablePrimaryDataAsset(AssetData) || IsPatchableDataAsset(AssetData);
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -441,6 +444,32 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 			OutResult);
 	}
 
+	if (AssetClass == PhysicsAssetClass)
+	{
+		UPhysicsAsset* PhysicsAsset = Cast<UPhysicsAsset>(AssetData.GetAsset());
+		if (PhysicsAsset == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("PhysicsAsset asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the PhysicsAsset once in the editor or ensure it loads cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantPhysicsAssetWriter::ExecutePatch(
+			AssetData,
+			PhysicsAsset,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
 	if (AssetClass == Texture2DAssetClass)
 	{
 		UTexture2D* Texture = Cast<UTexture2D>(AssetData.GetAsset());
@@ -706,7 +735,7 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
 		AssetData.PackageName.ToString(),
 		TEXT("asset_path"),
-		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, AnimMontage, AnimSequence, BlendSpace, CurveFloat, CurveLinearColor, MaterialParameterCollection, MaterialInstance, NiagaraParameterCollection, SkeletalMesh, StaticMesh, Texture2D, TextureRenderTarget2D, World, InputAction, InputMappingContext, BehaviorTree, StateTree, BlackboardData, DataAsset, and PrimaryDataAsset assets.")
+		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, AnimMontage, AnimSequence, BlendSpace, CurveFloat, CurveLinearColor, MaterialParameterCollection, MaterialInstance, NiagaraParameterCollection, PhysicsAsset, SkeletalMesh, StaticMesh, Texture2D, TextureRenderTarget2D, World, InputAction, InputMappingContext, BehaviorTree, StateTree, BlackboardData, DataAsset, and PrimaryDataAsset assets.")
 	};
 	return false;
 }

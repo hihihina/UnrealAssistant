@@ -1917,39 +1917,52 @@ namespace
 	FUnrealAssistantThreeLayerModel MakePhysicsAssetThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("existing body numeric parameters"),
-						TEXT("existing constraint numeric parameters"),
-						TEXT("limits"),
-						TEXT("drives"),
-						TEXT("profile values")
+						TEXT("existing body collision flags"),
+						TEXT("existing body physical material references"),
+						TEXT("existing constraint collision flags"),
+						TEXT("existing constraint motion modes")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/bodies/<body>/properties/<field>"),
-						TEXT("/constraints/<constraint>/properties/<field>"),
-						TEXT("/profiles/<profile>/properties/<field>")
+						TEXT("/bodies/<body>/consider_for_bounds"),
+						TEXT("/bodies/<body>/double_sided_geometry"),
+						TEXT("/bodies/<body>/simple_physical_material"),
+						TEXT("/constraints/<constraint>/disable_collision"),
+						TEXT("/constraints/<constraint>/linear_x_motion"),
+						TEXT("/constraints/<constraint>/linear_y_motion"),
+						TEXT("/constraints/<constraint>/linear_z_motion"),
+						TEXT("/constraints/<constraint>/angular_swing1_motion"),
+						TEXT("/constraints/<constraint>/angular_swing2_motion"),
+						TEXT("/constraints/<constraint>/angular_twist_motion")
 					},
-					{},
-					TEXT("PhysicsAsset layer-1 routes are declared only.")
+					{
+						TEXT("/bodies/<body>/consider_for_bounds"),
+						TEXT("/bodies/<body>/double_sided_geometry"),
+						TEXT("/bodies/<body>/simple_physical_material"),
+						TEXT("/constraints/<constraint>/disable_collision"),
+						TEXT("/constraints/<constraint>/linear_x_motion"),
+						TEXT("/constraints/<constraint>/linear_y_motion"),
+						TEXT("/constraints/<constraint>/linear_z_motion"),
+						TEXT("/constraints/<constraint>/angular_swing1_motion"),
+						TEXT("/constraints/<constraint>/angular_swing2_motion"),
+						TEXT("/constraints/<constraint>/angular_twist_motion")
+					},
+					TEXT("PhysicsAsset now has an executable Layer 1 writer for exported body and constraint fields while collection edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
 					{
 						TEXT("body collections"),
-						TEXT("constraint collections"),
-						TEXT("profile collections"),
-						TEXT("relationship adjustments")
+						TEXT("constraint collections")
 					},
 					{
 						TEXT("/bodies"),
-						TEXT("/constraints"),
-						TEXT("/profiles")
+						TEXT("/constraints")
 					},
 					{},
 					TEXT("PhysicsAsset structural editing remains declaration-only.")
@@ -1961,7 +1974,7 @@ namespace
 						TEXT("runtime solver caches")
 					})
 			},
-			TEXT("PhysicsAsset is now initialized into the three-layer model.")
+			TEXT("PhysicsAsset now has active Layer 1 routes while body and constraint collections remain declaration-only.")
 		);
 	}
 
@@ -3217,12 +3230,13 @@ namespace
 				TEXT("PhysicsAsset"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
 					TEXT("/bodies"),
-					TEXT("/constraints"),
-					TEXT("/profiles")
+					TEXT("/constraints")
 				},
-				{},
+				{
+					TEXT("/bodies"),
+					TEXT("/constraints")
+				},
 				MakePhysicsAssetThreeLayerModel());
 		}
 
