@@ -18,6 +18,12 @@
 
 本文档不是最终 API 文档，而是实现阶段的设计基线。后续编码、测试、接口联调应以本文档为准。
 
+补充说明：
+
+- 本文档负责“怎么实现”，不负责“当前先做哪个资产”。
+- 当前逐资产开发顺序以 [Layer1层工程文档.md](./Layer1层工程文档.md) 为准。
+- 单个资产的三层归属、真实导出块和当前初始化状态，以 [Unreal_AI_Asset_Bridge_Three_Layer_Model_Asset_Matrix_CN.md](./Unreal_AI_Asset_Bridge_Three_Layer_Model_Asset_Matrix_CN.md) 为准。
+
 ## 2. 设计结论
 
 为避免在实现前长期停留在开放问题上，MVP 阶段直接采用以下默认方案。

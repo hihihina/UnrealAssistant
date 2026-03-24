@@ -13,9 +13,15 @@
 
 本文档会随着插件功能更新持续维护。
 
+补充说明：
+
+- 本文档负责“智能体该怎么调用接口、怎么判断当前能力范围”。
+- 当前逐资产开发顺序以 [Layer1层工程文档.md](./Layer1层工程文档.md) 为准。
+- 资产三层归属、真实导出块、声明/激活状态，以 [Unreal_AI_Asset_Bridge_Three_Layer_Model_Asset_Matrix_CN.md](./Unreal_AI_Asset_Bridge_Three_Layer_Model_Asset_Matrix_CN.md) 为准。
+
 ## 2. 当前阶段定位
 
-当前插件处于“普通 Blueprint 写能力 MVP + 多资源读能力扩展版”阶段。
+当前插件处于“多资源读能力闭环 + 多资产 Layer 1 写能力持续收口”阶段。
 
 已经可用：
 
@@ -32,9 +38,10 @@
 - 发现资源
 - 判断资源桥接能力
 - 导出稳定 JSON 供智能体理解
-- 对普通 Blueprint 执行受白名单约束的结构化写回
+- 对已激活 Layer 1 的资产执行受控结构化写回
 - 为正式写回生成审计记录并支持回滚
 - 区分深度结构化导出、摘要结构化导出、通用兜底导出
+- 在动手写回前，优先依据 `inspect_asset` 返回的 `supported_patch_roots`、`can_patch` 和 `layer_summary` 判断真实可写范围
 
 当前尚未实现：
 
@@ -43,12 +50,14 @@
 - `compile_asset`
 - `save_asset`
 - 任意 Blueprint Graph 双向编辑
-- 普通 Blueprint 之外资产类型的正式写回
+- 并非所有资产都已完成 Layer 1 或 Layer 2 写闭环
+- 不应脱离 `inspect_asset` 返回结果，臆测某类资产已经“全字段可写”
 
 因此，当前智能体应把插件视为：
 
 - 对大多数资源：`资源发现 + 资源阅读 + 结构化导出工具`
-- 对普通 Blueprint：`资源发现 + 结构化读取 + 受控写回 + 审计回滚工具`
+- 对一部分已完成 Layer 1 收口的资源：`资源发现 + 结构化读取 + 受控写回 + 审计回滚工具`
+- 对 Layer 2 结构编辑能力：`按资产逐步补全，不能默认认为已经全部可写`
 
 ## 3. 接口入口
 

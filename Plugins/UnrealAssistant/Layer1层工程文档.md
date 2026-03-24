@@ -1,4 +1,15 @@
-**当前推进记录**
+# Layer1 层工程文档
+
+## 文档定位
+
+- 本文档负责当前逐资产 Layer 1 收口的执行顺序、推进记录和批次安排。
+- 后续开发顺序以本文档的“当前唯一开发顺序”为准。
+- 单个资产的三层归属、真实导出块、声明状态与激活状态，以 [Unreal_AI_Asset_Bridge_Three_Layer_Model_Asset_Matrix_CN.md](./Unreal_AI_Asset_Bridge_Three_Layer_Model_Asset_Matrix_CN.md) 为准。
+- 底层协议、dispatcher、审计、回滚和 writer 机制设计，以 [Unreal_AI_Asset_Bridge_Technical_Design_CN.md](./Unreal_AI_Asset_Bridge_Technical_Design_CN.md) 为准。
+- 智能体调用方式与接口使用习惯，以 [Unreal_AI_Asset_Bridge_Agent_Guide_CN.md](./Unreal_AI_Asset_Bridge_Agent_Guide_CN.md) 为准。
+- 资产命令与运行时命令边界，以 `Unreal_AI_Asset_Bridge_Asset_Runtime_Command_Boundary_CN.md` 为准。
+
+## 当前推进记录
 
 - 2026-03-24 `CurveFloat` 已完成 Layer 1 收口，`keys` 结构编辑继续保留在 Layer 2 declaration-only。
 - 已激活路由：
@@ -235,6 +246,11 @@
 -  NiagaraParameterCollection
 
 基于 Layer1层工程文档.md 和当前代码状态，最快路线不是“按文档顺序全铺开”，而是“先把已经半接通的资产收口，再做最便宜的新资产，最后再碰图资产”。
+
+## 当前唯一开发顺序
+
+以下顺序是当前继续开发时唯一采用的排期顺序。  
+三层矩阵文档里的“推荐初始化顺序”只保留为建模优先级参考，不再作为当前排期来源。
 
 推荐路线
 
