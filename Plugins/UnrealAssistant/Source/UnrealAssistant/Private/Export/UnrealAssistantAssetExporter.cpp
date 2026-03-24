@@ -1781,11 +1781,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeWorldThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("partial"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
 						TEXT("WorldSettings"),
 						TEXT("GameMode references"),
@@ -1795,11 +1795,22 @@ namespace
 					},
 					{
 						TEXT("/defaults/<field>"),
+						TEXT("/world_settings/world_to_meters"),
+						TEXT("/world_settings/enable_world_bounds_checks"),
+						TEXT("/world_settings/kill_z"),
+						TEXT("/world_settings/global_gravity_set"),
+						TEXT("/world_settings/default_game_mode"),
 						TEXT("/world_settings/<field>"),
 						TEXT("/streaming_levels/<level>/properties/<field>")
 					},
-					{},
-					TEXT("World layer-1 routes are declared only.")
+					{
+						TEXT("/world_settings/world_to_meters"),
+						TEXT("/world_settings/enable_world_bounds_checks"),
+						TEXT("/world_settings/kill_z"),
+						TEXT("/world_settings/global_gravity_set"),
+						TEXT("/world_settings/default_game_mode")
+					},
+					TEXT("World now has a live layer-1 writer for selected world_settings fields. defaults summaries and streaming-level property routes remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1823,7 +1834,7 @@ namespace
 						TEXT("build caches")
 					})
 			},
-			TEXT("World is now explicitly represented in the three-layer model.")
+			TEXT("World now has an executable layer-1 writer for selected world_settings fields while streaming-level structure remains declaration-only.")
 		);
 	}
 
@@ -3009,7 +3020,9 @@ namespace
 					TEXT("/world_settings"),
 					TEXT("/streaming_levels")
 				},
-				{},
+				{
+					TEXT("/world_settings")
+				},
 				MakeWorldThreeLayerModel());
 		}
 
@@ -12494,7 +12507,7 @@ namespace
 				Writer->WriteValue(TEXT("world_to_meters"), WorldSettings->WorldToMeters);
 				Writer->WriteValue(TEXT("enable_world_bounds_checks"), WorldSettings->AreWorldBoundsChecksEnabled());
 				Writer->WriteValue(TEXT("kill_z"), WorldSettings->KillZ);
-				Writer->WriteValue(TEXT("global_gravity_set"), WorldSettings->bGlobalGravitySet);
+				Writer->WriteValue(TEXT("global_gravity_set"), WorldSettings->bGlobalGravitySet != 0);
 				Writer->WriteValue(TEXT("world_gravity_z"), WorldSettings->WorldGravityZ);
 				Writer->WriteValue(TEXT("default_game_mode"), WorldSettings->DefaultGameMode != nullptr ? WorldSettings->DefaultGameMode->GetPathName() : FString());
 			}
