@@ -1410,15 +1410,14 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeMaterialThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("material domain"),
 						TEXT("blend mode"),
-						TEXT("shading model"),
 						TEXT("two-sided flag"),
 						TEXT("usage flags"),
 						TEXT("existing expression scalar properties"),
@@ -1427,12 +1426,16 @@ namespace
 					{
 						TEXT("/defaults/<field>"),
 						TEXT("/usage/<flag>"),
-						TEXT("/parameters/<parameter>/value"),
-						TEXT("/graph/root_inputs/<input>"),
+						TEXT("/graph/root_inputs/<input>/constant"),
 						TEXT("/graph/expressions/<expression>/properties/<field>")
 					},
-					{},
-					TEXT("Material is formally declared in the three-layer model, but write routes are not yet activated.")
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/usage/<flag>"),
+						TEXT("/graph/root_inputs/<input>/constant"),
+						TEXT("/graph/expressions/<expression>/properties/<field>")
+					},
+					TEXT("Material now has a live layer-1 writer for safe defaults, usage flags, constant-capable root inputs, and existing reflected expression properties. Parameter collections and graph topology remain outside layer 1.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1460,7 +1463,7 @@ namespace
 						TEXT("platform-derived resources")
 					})
 			},
-			TEXT("Material now has an explicit three-layer declaration matching the matrix document.")
+			TEXT("Material now has executable layer-1 defaults, usage, root-input constant, and expression-property routes while structural graph editing remains declaration-only.")
 		);
 	}
 
@@ -2953,7 +2956,11 @@ namespace
 					TEXT("/parameters"),
 					TEXT("/graph")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/usage"),
+					TEXT("/graph")
+				},
 				MakeMaterialThreeLayerModel());
 		}
 
@@ -8000,6 +8007,8 @@ namespace
 		Writer->WriteValue(TEXT("owning_material"), GetStableAssetReference(Expression->Material));
 		Writer->WriteValue(TEXT("owning_function"), GetStableAssetReference(Expression->Function));
 		WriteStringArrayField(TEXT("referenced_textures"), ReferencedTextures, Writer);
+		Writer->WriteIdentifierPrefix(TEXT("properties"));
+		WriteReflectedEditableUObjectPropertiesObject(Expression, Writer, 3);
 
 		if (Expression->HasAParameterName())
 		{

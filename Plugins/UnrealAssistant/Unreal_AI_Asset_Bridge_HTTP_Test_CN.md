@@ -74,6 +74,7 @@
 - DataAsset 已升级为 deep_structured，并完成项目内真实资产联调
 - PrimaryDataAsset 已升级为 deep_structured，并完成项目内真实资产联调
 - NiagaraEmitter 已完成 Layer 1 写能力闭环，并完成后台模式真实联调
+- Material 已完成 Layer 1 写能力闭环，并完成后台模式真实联调
 
 ## 4. 测试用例汇总
 
@@ -109,6 +110,7 @@
 | TC-029 | export_asset_json + apply_patch + get_audit + revert_audit | 验证角色蓝图 `use_controller_rotation_yaw` 写回与回滚 | 通过 |
 | TC-030 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraSystem Layer 1 写能力闭环 | 通过 |
 | TC-031 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraEmitter Layer 1 写能力闭环 | 通过 |
+| TC-032 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Material Layer 1 写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -1508,3 +1510,70 @@ Invoke-RestMethod -Method Post `
 - `NiagaraEmitter` 已完成 Layer 1 最小写能力闭环
 - 当前 `/defaults` 与 `/fixed_bounds` 下的 13 条安全路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
 - 本轮同时验证了 `fixed_bounds` 预览快照已和真实 live 写入完全对齐，不再出现 preview 只改 defaults、live 才改 bounds 的错位
+
+### 5.32 `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`Material` Layer 1 写回验证
+
+测试时间：
+
+- `2026-03-25 11:48:13 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke`
+
+测试准备：
+
+- 先通过后台命令 `UnrealAssistant.CreateMaterialSmoke` 创建或刷新烟测资产
+- `Material` 烟测资产创建方式已固定为优先复制 `/Game/LevelPrototyping/Materials/M_PrototypeGrid.M_PrototypeGrid`
+- 若项目模板材质缺失，则自动回退复制 `/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial`
+
+测试写入路径：
+
+- `/defaults/two_sided`
+- `/usage/used_with_nanite`
+- `/graph/root_inputs/metallic/constant`
+- `/graph/expressions/0/properties/DefaultValue`
+
+测试方式：
+
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 先执行 `inspect_asset`，确认 `asset_type = Material`、`supported_patch_roots = [/defaults, /usage, /graph]`
+- 再执行 `export_asset_json`，记录初始 defaults、usage、root_inputs 与 expressions 值
+- 对上述 4 条 Layer 1 路由执行 `apply_patch(dry_run=true)`
+- 正式执行 `apply_patch`
+- 用 `get_audit(include_snapshots=true)` 读取审计快照
+- 再用 `revert_audit` 按审计回滚
+- 最后再次导出确认所有值恢复
+
+关键结果：
+
+- `inspect_asset.success = true`
+- `inspect_asset.result.three_layer_model.status = active`
+- `inspect_asset.result.supported_patch_roots = [/defaults, /usage, /graph]`
+- 初始导出结果：`defaults.two_sided = false`
+- 初始导出结果：`usage.used_with_nanite = 0`
+- 初始导出结果：`graph.root_inputs[metallic].constant = 0.15`
+- 初始导出结果：`graph.expressions[0].id = 082ecb9d-4641-f7a3-5f7d-8da5c048af20`
+- 初始导出结果：`graph.expressions[0].properties.DefaultValue = 5`
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 4`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = a83ece92-4e2e-a47e-c045-b4abe930d618`
+- 正式写回后的再次导出结果：`defaults.two_sided = true`
+- 正式写回后的再次导出结果：`usage.used_with_nanite = 1`
+- 正式写回后的再次导出结果：`graph.root_inputs[metallic].constant = 0.35`
+- 正式写回后的再次导出结果：`graph.expressions[0].properties.DefaultValue = 6`
+- `get_audit.success = true`
+- `get_audit.result.items[0].before_snapshot.defaults.two_sided = false`
+- `get_audit.result.items[0].after_snapshot.defaults.two_sided = true`
+- `revert_audit.success = true`
+- 回滚后的再次导出结果：`defaults.two_sided = false`
+- 回滚后的再次导出结果：`usage.used_with_nanite = 0`
+- 回滚后的再次导出结果：`graph.root_inputs[metallic].constant = 0.15`
+- 回滚后的再次导出结果：`graph.expressions[0].properties.DefaultValue = 5`
+
+结论：
+
+- `Material` 已完成 Layer 1 最小写能力闭环
+- 当前 `/defaults`、`/usage` 与 `/graph` 下的安全属性路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- 本轮同时验证了材质表达式 `properties` 导出块、writer、审计快照与回滚链已经完全对齐，不再是“读能力能看见、写能力却没有稳定寻址”的半接通状态

@@ -15,6 +15,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSocket.h"
 #include "LevelSequence.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInterface.h"
 #include "MovieScene.h"
@@ -39,6 +40,10 @@ namespace
 	constexpr const TCHAR* CurveLinearColorObjectPath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke.CLC_UnrealAssistantSmoke");
 	constexpr const TCHAR* LevelSequencePackagePath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke");
 	constexpr const TCHAR* LevelSequenceObjectPath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke.LS_UnrealAssistantSmoke");
+	constexpr const TCHAR* MaterialPackagePath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke");
+	constexpr const TCHAR* MaterialObjectPath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke.M_UnrealAssistantSmoke");
+	constexpr const TCHAR* MaterialPrimarySourceObjectPath = TEXT("/Game/LevelPrototyping/Materials/M_PrototypeGrid.M_PrototypeGrid");
+	constexpr const TCHAR* MaterialFallbackSourceObjectPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
 	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraEmitterPackagePath = TEXT("/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke");
@@ -348,6 +353,92 @@ namespace
 			Display,
 			TEXT("LevelSequence smoke asset ready: %s (%s)"),
 			LevelSequenceObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	UMaterial* LoadOrCreateMaterialSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UMaterial* ExistingAsset = LoadObject<UMaterial>(nullptr, MaterialObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UMaterial* SourceMaterial = LoadObject<UMaterial>(nullptr, MaterialPrimarySourceObjectPath);
+		if (SourceMaterial == nullptr)
+		{
+			SourceMaterial = LoadObject<UMaterial>(nullptr, MaterialFallbackSourceObjectPath);
+		}
+
+		if (SourceMaterial == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load Material smoke source assets '%s' or '%s'."), MaterialPrimarySourceObjectPath, MaterialFallbackSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(MaterialPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for Material smoke asset."), MaterialPackagePath);
+			return nullptr;
+		}
+
+		UMaterial* NewAsset = DuplicateObject<UMaterial>(SourceMaterial, Package, FName(TEXT("M_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate Material smoke asset from '%s'."), *SourceMaterial->GetPathName());
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureMaterialSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UMaterial* Material = LoadOrCreateMaterialSmokeAsset(bCreatedAsset);
+		if (Material == nullptr)
+		{
+			return;
+		}
+
+		UMaterialEditorOnlyData* MaterialEditorData = Material->GetEditorOnlyData();
+		if (MaterialEditorData == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Material smoke asset '%s' is missing editor-only data."), MaterialObjectPath);
+			return;
+		}
+
+		Material->Modify();
+		MaterialEditorData->Modify();
+		Material->PreEditChange(nullptr);
+		Material->BlendMode = BLEND_Opaque;
+		Material->MaterialDomain = MD_Surface;
+		Material->TwoSided = 0;
+		Material->bUsedWithNanite = 0u;
+		Material->bUsedWithStaticMesh = 0u;
+		MaterialEditorData->Metallic.UseConstant = 1u;
+		MaterialEditorData->Metallic.Constant = 0.15f;
+		Material->PostEditChange();
+		Material->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(Material, TEXT("Material smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save Material smoke asset '%s': %s"), MaterialObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("Material smoke asset ready: %s (%s)"),
+			MaterialObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -1183,6 +1274,11 @@ namespace
 		TEXT("UnrealAssistant.CreateLevelSequenceSmoke"),
 		TEXT("Create or refresh a LevelSequence smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureLevelSequenceSmokeAsset));
+
+	FAutoConsoleCommand CreateMaterialSmokeCommand(
+		TEXT("UnrealAssistant.CreateMaterialSmoke"),
+		TEXT("Create or refresh a Material smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureMaterialSmokeAsset));
 
 	FAutoConsoleCommand CreateNiagaraEmitterSmokeCommand(
 		TEXT("UnrealAssistant.CreateNiagaraEmitterSmoke"),
