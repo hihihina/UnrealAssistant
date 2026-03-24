@@ -1129,11 +1129,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeAnimMontageThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("play rate"),
 						TEXT("blend in and blend out settings"),
@@ -1141,12 +1141,21 @@ namespace
 						TEXT("existing section and track scalar properties")
 					},
 					{
+						TEXT("/defaults/rate_scale"),
+						TEXT("/defaults/enable_auto_blend_out"),
+						TEXT("/defaults/blend_in/blend_time"),
+						TEXT("/defaults/blend_out/blend_time"),
 						TEXT("/defaults/<field>"),
 						TEXT("/slot_tracks/<track>/properties/<field>"),
 						TEXT("/sections/<section>/properties/<field>")
 					},
-					{},
-					TEXT("AnimMontage layer-1 fields are declared, but no formal writer is active yet.")
+					{
+						TEXT("/defaults/rate_scale"),
+						TEXT("/defaults/enable_auto_blend_out"),
+						TEXT("/defaults/blend_in/blend_time"),
+						TEXT("/defaults/blend_out/blend_time")
+					},
+					TEXT("AnimMontage now has a live layer-1 writer for safe playback and blend defaults. section, track, notify, and slot structure routes remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1175,7 +1184,7 @@ namespace
 						TEXT("imported source animation data")
 					})
 			},
-			TEXT("AnimMontage now has a full three-layer declaration; both writable layers are currently declaration-only.")
+			TEXT("AnimMontage now has an executable defaults-focused layer-1 writer while structural editing remains declaration-only.")
 		);
 	}
 
@@ -2593,7 +2602,9 @@ namespace
 					TEXT("/notifies"),
 					TEXT("/sync_markers")
 				},
-				{},
+				{
+					TEXT("/defaults")
+				},
 				MakeAnimMontageThreeLayerModel());
 		}
 
