@@ -1,5 +1,19 @@
 **当前推进记录**
 
+- 2026-03-24 `InputAction` 已完成 Layer 1 收口。
+- 已激活路由：
+  `/defaults/action_description`
+  `/defaults/value_type`
+  `/defaults/accumulation_behavior`
+  `/defaults/trigger_when_paused`
+  `/defaults/consume_input`
+  `/defaults/consumes_action_and_axis_mappings`
+  `/defaults/reserve_all_mappings`
+  `/player_mappable_settings/<field>`
+  `/triggers/<trigger>/properties/<field>`
+  `/modifiers/<modifier>/properties/<field>`
+- 已完成编译、正确协议格式下的 dry-run、真实 apply、审计查询、revert 回滚烟测。
+- 项目内 `InputAction` 资产当前没有正向 `modifier` 和 `player_mappable_settings` live 样本，因此这两组路由已完成代码接入和能力声明对齐，但当前只能通过实现检查与缺样本限制说明来覆盖，尚未做项目内正向写入烟测。
 - 2026-03-24 `World` 已完成 Layer 1 收口。
 - 已激活路由：
   `/world_settings/world_to_meters`
@@ -17,6 +31,7 @@
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
+-  InputAction：Layer 1 已完成收口，defaults、existing trigger/modifier property、existing player_mappable_settings field 路由均已接入 writer；后续主要进入下一个资产类型。
 -  MaterialInstance bde9b2d：Layer 1 已可写，且没有独立 Layer 2，后续主要是补边角和增强审计。
 -  Texture2D 2ffaa34：Layer 1 已可写，且没有独立 Layer 2，属于比较完整的属性型闭环。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
@@ -34,7 +49,6 @@
 -  AnimMontage 964f111：当前偏向播放参数、blend 默认项；section、notify、slot track 等还没进 writer。
 -  AnimSequence e14538b：当前偏向 defaults、additive、root_motion；notify、marker、curve、attribute track 还没进 writer。
 -  BlendSpace 69d7358：当前偏向 defaults 和 axis；sample 布局仍未接通。
--  InputAction 9f15352：当前主要是 defaults；player_mappable_settings、trigger/modifier 属性路由还没接通。
 -  InputMappingContext 148c045：当前主要是 defaults 和 filter；per-mapping 属性和更细粒度映射写入还没接通。
 -  BlackboardData f3abb05：当前主要是已有 key 的元数据；parent 变更、key-type 细项还没接通。
 -  BehaviorTree a6f9655：当前主要是 blackboard 引用；节点属性和树内部更细节的 Layer 1 还没接通。

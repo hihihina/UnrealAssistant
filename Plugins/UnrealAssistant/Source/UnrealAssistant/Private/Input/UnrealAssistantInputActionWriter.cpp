@@ -1,10 +1,14 @@
 #include "Input/UnrealAssistantInputActionWriter.h"
 
 #include "AssetRegistry/AssetData.h"
+#include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "InputAction.h"
+#include "JsonObjectConverter.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
+#include "PlayerMappableKeySettings.h"
 #include "ScopedTransaction.h"
+#include "UObject/UnrealType.h"
 
 namespace
 {
@@ -21,17 +25,44 @@ namespace
 		ReserveAllMappings
 	};
 
+	enum class EInputActionReflectedTargetKind : uint8
+	{
+		None,
+		PlayerMappableSettings,
+		Trigger,
+		Modifier
+	};
+
 	struct FInputActionRouteSpec
 	{
 		const TCHAR* Path;
 		EInputActionFieldKind FieldKind;
 	};
 
+	struct FResolvedInputActionReflectedBinding
+	{
+		EInputActionReflectedTargetKind TargetKind = EInputActionReflectedTargetKind::None;
+		FString RoutePath;
+		FString PropertyName;
+		FString SnapshotFieldName;
+		FString SnapshotCollectionFieldName;
+		int32 TargetIndex = INDEX_NONE;
+		FString TargetObjectName;
+		TWeakObjectPtr<UObject> TargetObject;
+		FProperty* Property = nullptr;
+	};
+
 	struct FUnrealAssistantInputActionPatchStep
 	{
 		const FInputActionRouteSpec* RouteSpec = nullptr;
+		FResolvedInputActionReflectedBinding ReflectedBinding;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+
+		bool IsReflectedRoute() const
+		{
+			return RouteSpec == nullptr;
+		}
 	};
 
 	struct FDesiredInputActionState
@@ -66,6 +97,14 @@ namespace
 		return Normalized;
 	}
 
+	FString DecodeJsonPointerToken(const FString& Token)
+	{
+		FString Decoded = Token;
+		Decoded.ReplaceInline(TEXT("~1"), TEXT("/"), ESearchCase::CaseSensitive);
+		Decoded.ReplaceInline(TEXT("~0"), TEXT("~"), ESearchCase::CaseSensitive);
+		return Decoded;
+	}
+
 	const FInputActionRouteSpec* FindRouteSpec(const FString& Path)
 	{
 		const FString NormalizedPath = NormalizePatchPath(Path);
@@ -96,22 +135,87 @@ namespace
 		};
 	}
 
-	bool TryGetDefaultsObject(const TSharedPtr<FJsonObject>& Snapshot, TSharedPtr<FJsonObject>& OutDefaults)
+	bool TryGetObjectField(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TCHAR* FieldName,
+		TSharedPtr<FJsonObject>& OutObject)
 	{
-		OutDefaults.Reset();
+		OutObject.Reset();
 		if (!Snapshot.IsValid())
 		{
 			return false;
 		}
 
-		const TSharedPtr<FJsonValue>* DefaultsValue = Snapshot->Values.Find(TEXT("defaults"));
-		if (DefaultsValue == nullptr || !DefaultsValue->IsValid() || (*DefaultsValue)->Type != EJson::Object)
+		const TSharedPtr<FJsonValue>* ObjectValue = Snapshot->Values.Find(FieldName);
+		if (ObjectValue == nullptr || !ObjectValue->IsValid() || (*ObjectValue)->Type != EJson::Object)
 		{
 			return false;
 		}
 
-		OutDefaults = (*DefaultsValue)->AsObject();
-		return OutDefaults.IsValid();
+		OutObject = (*ObjectValue)->AsObject();
+		return OutObject.IsValid();
+	}
+
+	bool TryGetDefaultsObject(const TSharedPtr<FJsonObject>& Snapshot, TSharedPtr<FJsonObject>& OutDefaults)
+	{
+		return TryGetObjectField(Snapshot, TEXT("defaults"), OutDefaults);
+	}
+
+	TSharedPtr<FJsonObject> GetCollectionEntryObject(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& ArrayFieldName,
+		int32 EntryIndex)
+	{
+		if (!Snapshot.IsValid() || EntryIndex == INDEX_NONE)
+		{
+			return nullptr;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+		if (!Snapshot->TryGetArrayField(ArrayFieldName, Entries) || Entries == nullptr || !Entries->IsValidIndex(EntryIndex))
+		{
+			return nullptr;
+		}
+
+		const TSharedPtr<FJsonValue>& EntryValue = (*Entries)[EntryIndex];
+		return EntryValue.IsValid() && EntryValue->Type == EJson::Object ? EntryValue->AsObject() : nullptr;
+	}
+
+	TSharedPtr<FJsonObject> FindPropertyEntry(const TSharedPtr<FJsonObject>& Object, const FString& PropertyName)
+	{
+		if (!Object.IsValid())
+		{
+			return nullptr;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Properties = nullptr;
+		if (!Object->TryGetArrayField(TEXT("properties"), Properties) || Properties == nullptr)
+		{
+			return nullptr;
+		}
+
+		for (const TSharedPtr<FJsonValue>& EntryValue : *Properties)
+		{
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject> EntryObject = EntryValue->AsObject();
+			if (!EntryObject.IsValid())
+			{
+				continue;
+			}
+
+			FString CandidateName;
+			if (EntryObject->TryGetStringField(TEXT("name"), CandidateName) &&
+				CandidateName.Equals(PropertyName, ESearchCase::CaseSensitive))
+			{
+				return EntryObject;
+			}
+		}
+
+		return nullptr;
 	}
 
 	TSharedPtr<FJsonValue> GetCurrentValue(const TSharedPtr<FJsonObject>& Snapshot, const FInputActionRouteSpec& Spec)
@@ -130,6 +234,57 @@ namespace
 		}
 
 		return MakeShared<FJsonValueNull>();
+	}
+
+	TSharedPtr<FJsonValue> GetCurrentReflectedValue(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FResolvedInputActionReflectedBinding& Binding)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (Binding.TargetKind == EInputActionReflectedTargetKind::PlayerMappableSettings)
+		{
+			TSharedPtr<FJsonObject> PlayerMappableSettings;
+			if (!TryGetObjectField(Snapshot, TEXT("player_mappable_settings"), PlayerMappableSettings))
+			{
+				return MakeShared<FJsonValueNull>();
+			}
+
+			if (!Binding.SnapshotFieldName.IsEmpty())
+			{
+				if (const TSharedPtr<FJsonValue>* Value = PlayerMappableSettings->Values.Find(Binding.SnapshotFieldName))
+				{
+					return UnrealAssistant::Patching::CloneJsonValue(*Value);
+				}
+			}
+
+			const TSharedPtr<FJsonObject> PropertyEntry = FindPropertyEntry(PlayerMappableSettings, Binding.PropertyName);
+			if (!PropertyEntry.IsValid())
+			{
+				return MakeShared<FJsonValueNull>();
+			}
+
+			const TSharedPtr<FJsonValue>* Value = PropertyEntry->Values.Find(TEXT("value"));
+			return Value != nullptr ? UnrealAssistant::Patching::CloneJsonValue(*Value) : MakeShared<FJsonValueNull>();
+		}
+
+		const TSharedPtr<FJsonObject> EntryObject = GetCollectionEntryObject(Snapshot, Binding.SnapshotCollectionFieldName, Binding.TargetIndex);
+		if (!EntryObject.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		const TSharedPtr<FJsonObject> PropertyEntry = FindPropertyEntry(EntryObject, Binding.PropertyName);
+		if (!PropertyEntry.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		const TSharedPtr<FJsonValue>* Value = PropertyEntry->Values.Find(TEXT("value"));
+		return Value != nullptr ? UnrealAssistant::Patching::CloneJsonValue(*Value) : MakeShared<FJsonValueNull>();
 	}
 
 	bool TryReadBool(const TSharedPtr<FJsonValue>& Value, bool& OutBool)
@@ -192,6 +347,397 @@ namespace
 			}
 		}
 
+		return false;
+	}
+
+	bool TryExtractReferencePath(
+		const TSharedPtr<FJsonValue>& Value,
+		FString& OutPath,
+		bool& bExplicitNull,
+		FString& OutReason)
+	{
+		OutPath.Reset();
+		bExplicitNull = false;
+
+		if (!Value.IsValid() || Value->Type == EJson::Null || Value->Type == EJson::None)
+		{
+			bExplicitNull = true;
+			return true;
+		}
+
+		if (Value->Type == EJson::String)
+		{
+			OutPath = Value->AsString();
+			return true;
+		}
+
+		if (Value->Type != EJson::Object)
+		{
+			OutReason = TEXT("Expected a string, null, or exported object reference object.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> Object = Value->AsObject();
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("The object reference value is invalid.");
+			return false;
+		}
+
+		if (Object->TryGetStringField(TEXT("object_path"), OutPath) && !OutPath.IsEmpty())
+		{
+			return true;
+		}
+
+		if (Object->TryGetStringField(TEXT("reference"), OutPath) && !OutPath.IsEmpty())
+		{
+			return true;
+		}
+
+		OutReason = TEXT("Object reference values must include object_path or reference.");
+		return false;
+	}
+
+	bool TryLoadReferencedObject(
+		const FString& ReferencePath,
+		const UClass* ExpectedClass,
+		UObject*& OutObject,
+		FString& OutReason)
+	{
+		OutObject = nullptr;
+		if (ReferencePath.IsEmpty())
+		{
+			return true;
+		}
+
+		OutObject = FSoftObjectPath(ReferencePath).TryLoad();
+		if (OutObject == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Referenced asset '%s' could not be loaded."), *ReferencePath);
+			return false;
+		}
+
+		if (ExpectedClass != nullptr && !OutObject->IsA(ExpectedClass))
+		{
+			OutReason = FString::Printf(TEXT("Referenced asset '%s' is not compatible with expected class '%s'."), *ReferencePath, *ExpectedClass->GetPathName());
+			return false;
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonValue> MakeObjectReferenceJsonValue(UObject* LoadedObject, const FString& ReferencePath)
+	{
+		if (LoadedObject == nullptr)
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		TSharedPtr<FJsonObject> ReferenceObject = MakeShared<FJsonObject>();
+		ReferenceObject->SetStringField(TEXT("reference"), LoadedObject->IsAsset() ? LoadedObject->GetOutermost()->GetName() : ReferencePath);
+		ReferenceObject->SetStringField(TEXT("object_class"), LoadedObject->GetClass()->GetPathName());
+		ReferenceObject->SetStringField(TEXT("object_name"), LoadedObject->GetName());
+		ReferenceObject->SetStringField(TEXT("object_path"), LoadedObject->GetPathName());
+		ReferenceObject->SetBoolField(TEXT("is_asset"), LoadedObject->IsAsset());
+		return MakeShared<FJsonValueObject>(ReferenceObject);
+	}
+
+	bool ShouldPatchProperty(const FProperty* Property)
+	{
+		if (Property == nullptr)
+		{
+			return false;
+		}
+
+		if (!Property->HasAnyPropertyFlags(CPF_Edit))
+		{
+			return false;
+		}
+
+		if (Property->HasAnyPropertyFlags(CPF_Deprecated | CPF_Transient | CPF_SkipSerialization))
+		{
+			return false;
+		}
+
+		if (CastField<FDelegateProperty>(Property) != nullptr || CastField<FMulticastDelegateProperty>(Property) != nullptr)
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryResolvePropertyBinding(
+		UObject* TargetObject,
+		const FString& PropertyName,
+		FProperty*& OutProperty,
+		FString& OutReason)
+	{
+		OutProperty = nullptr;
+		if (TargetObject == nullptr)
+		{
+			OutReason = TEXT("InputAction patch target object is null.");
+			return false;
+		}
+
+		OutProperty = TargetObject->GetClass()->FindPropertyByName(FName(*PropertyName));
+		if (OutProperty == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Property '%s' does not exist on '%s'."), *PropertyName, *TargetObject->GetClass()->GetPathName());
+			return false;
+		}
+
+		if (!ShouldPatchProperty(OutProperty))
+		{
+			OutReason = FString::Printf(TEXT("Property '%s' is not an editable reflected property."), *PropertyName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryResolvePlayerMappableAlias(
+		const FString& FieldToken,
+		FString& OutPropertyName,
+		FString& OutSnapshotFieldName)
+	{
+		const FString DecodedField = DecodeJsonPointerToken(FieldToken);
+		if (DecodedField.Equals(TEXT("mapping_name"), ESearchCase::IgnoreCase) ||
+			DecodedField.Equals(TEXT("name"), ESearchCase::IgnoreCase))
+		{
+			OutPropertyName = TEXT("Name");
+			OutSnapshotFieldName = TEXT("mapping_name");
+			return true;
+		}
+
+		if (DecodedField.Equals(TEXT("display_name"), ESearchCase::IgnoreCase) ||
+			DecodedField.Equals(TEXT("DisplayName"), ESearchCase::IgnoreCase))
+		{
+			OutPropertyName = TEXT("DisplayName");
+			OutSnapshotFieldName = TEXT("display_name");
+			return true;
+		}
+
+		if (DecodedField.Equals(TEXT("display_category"), ESearchCase::IgnoreCase) ||
+			DecodedField.Equals(TEXT("DisplayCategory"), ESearchCase::IgnoreCase))
+		{
+			OutPropertyName = TEXT("DisplayCategory");
+			OutSnapshotFieldName = TEXT("display_category");
+			return true;
+		}
+
+		if (DecodedField.Equals(TEXT("metadata"), ESearchCase::IgnoreCase) ||
+			DecodedField.Equals(TEXT("Metadata"), ESearchCase::IgnoreCase))
+		{
+			OutPropertyName = TEXT("Metadata");
+			OutSnapshotFieldName = TEXT("metadata");
+			return true;
+		}
+
+		if (DecodedField.Equals(TEXT("supported_key_profile_ids"), ESearchCase::IgnoreCase) ||
+			DecodedField.Equals(TEXT("SupportedKeyProfileIds"), ESearchCase::IgnoreCase))
+		{
+			OutPropertyName = TEXT("SupportedKeyProfileIds");
+			OutSnapshotFieldName = TEXT("supported_key_profile_ids");
+			return true;
+		}
+
+		return false;
+	}
+
+	template <typename TObjectType>
+	bool TryResolveObjectIndex(
+		const TArray<TObjectPtr<TObjectType>>& Objects,
+		const FString& SelectorToken,
+		int32& OutIndex,
+		FString& OutObjectName,
+		TObjectType*& OutObject,
+		FString& OutReason)
+	{
+		OutIndex = INDEX_NONE;
+		OutObjectName.Reset();
+		OutObject = nullptr;
+
+		const FString Selector = DecodeJsonPointerToken(SelectorToken);
+		if (Selector.IsNumeric())
+		{
+			const int32 ParsedIndex = FCString::Atoi(*Selector);
+			if (!Objects.IsValidIndex(ParsedIndex) || Objects[ParsedIndex] == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("InputAction object index '%s' is out of range."), *Selector);
+				return false;
+			}
+
+			OutIndex = ParsedIndex;
+			OutObject = Objects[ParsedIndex];
+			OutObjectName = OutObject->GetName();
+			return true;
+		}
+
+		for (int32 Index = 0; Index < Objects.Num(); ++Index)
+		{
+			TObjectType* Candidate = Objects[Index];
+			if (Candidate == nullptr)
+			{
+				continue;
+			}
+
+			if (Candidate->GetName().Equals(Selector, ESearchCase::CaseSensitive))
+			{
+				OutIndex = Index;
+				OutObject = Candidate;
+				OutObjectName = Candidate->GetName();
+				return true;
+			}
+		}
+
+		OutReason = FString::Printf(TEXT("InputAction object '%s' was not found."), *Selector);
+		return false;
+	}
+
+	bool TryResolvePlayerMappableRoute(
+		UInputAction* InputAction,
+		const FString& Path,
+		FResolvedInputActionReflectedBinding& OutBinding,
+		FString& OutReason)
+	{
+		OutBinding = {};
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		TArray<FString> Tokens;
+		NormalizedPath.Mid(1).ParseIntoArray(Tokens, TEXT("/"), true);
+		if (Tokens.Num() != 2 || !Tokens[0].Equals(TEXT("player_mappable_settings"), ESearchCase::CaseSensitive))
+		{
+			OutReason = TEXT("InputAction player_mappable routes must be shaped like /player_mappable_settings/<field>.");
+			return false;
+		}
+
+		UPlayerMappableKeySettings* PlayerMappableSettings = const_cast<UPlayerMappableKeySettings*>(InputAction != nullptr ? InputAction->GetPlayerMappableKeySettings().Get() : nullptr);
+		if (PlayerMappableSettings == nullptr)
+		{
+			OutReason = TEXT("This InputAction has no player_mappable_settings object. Creating one is a structural edit and remains layer 2.");
+			return false;
+		}
+
+		FString PropertyName;
+		FString SnapshotFieldName;
+		if (!TryResolvePlayerMappableAlias(Tokens[1], PropertyName, SnapshotFieldName))
+		{
+			OutReason = TEXT("Writable player_mappable_settings fields are mapping_name, display_name, display_category, metadata, and supported_key_profile_ids.");
+			return false;
+		}
+
+		FProperty* Property = nullptr;
+		if (!TryResolvePropertyBinding(PlayerMappableSettings, PropertyName, Property, OutReason))
+		{
+			return false;
+		}
+
+		OutBinding.TargetKind = EInputActionReflectedTargetKind::PlayerMappableSettings;
+		OutBinding.RoutePath = NormalizedPath;
+		OutBinding.PropertyName = PropertyName;
+		OutBinding.SnapshotFieldName = SnapshotFieldName;
+		OutBinding.TargetObjectName = PlayerMappableSettings->GetName();
+		OutBinding.TargetObject = PlayerMappableSettings;
+		OutBinding.Property = Property;
+		return true;
+	}
+
+	bool TryResolveCollectionRoute(
+		UInputAction* InputAction,
+		const FString& Path,
+		const bool bResolveTrigger,
+		FResolvedInputActionReflectedBinding& OutBinding,
+		FString& OutReason)
+	{
+		OutBinding = {};
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		TArray<FString> Tokens;
+		NormalizedPath.Mid(1).ParseIntoArray(Tokens, TEXT("/"), true);
+		if (Tokens.Num() != 4)
+		{
+			OutReason = TEXT("InputAction trigger/modifier routes must be shaped like /triggers/<indexOrObjectName>/properties/<field> or /modifiers/<indexOrObjectName>/properties/<field>.");
+			return false;
+		}
+
+		const TCHAR* ExpectedRoot = bResolveTrigger ? TEXT("triggers") : TEXT("modifiers");
+		if (!Tokens[0].Equals(ExpectedRoot, ESearchCase::CaseSensitive) ||
+			!Tokens[2].Equals(TEXT("properties"), ESearchCase::CaseSensitive))
+		{
+			OutReason = TEXT("InputAction trigger/modifier routes must target /properties/<field> on an existing trigger or modifier.");
+			return false;
+		}
+
+		const FString PropertyName = DecodeJsonPointerToken(Tokens[3]);
+		if (PropertyName.IsEmpty())
+		{
+			OutReason = TEXT("InputAction trigger/modifier property routes must include a property name.");
+			return false;
+		}
+
+		int32 TargetIndex = INDEX_NONE;
+		FString TargetObjectName;
+		FProperty* Property = nullptr;
+		UObject* TargetObject = nullptr;
+		if (bResolveTrigger)
+		{
+			UInputTrigger* TriggerObject = nullptr;
+			if (!TryResolveObjectIndex(InputAction->Triggers, Tokens[1], TargetIndex, TargetObjectName, TriggerObject, OutReason))
+			{
+				return false;
+			}
+
+			TargetObject = TriggerObject;
+		}
+		else
+		{
+			UInputModifier* ModifierObject = nullptr;
+			if (!TryResolveObjectIndex(InputAction->Modifiers, Tokens[1], TargetIndex, TargetObjectName, ModifierObject, OutReason))
+			{
+				return false;
+			}
+
+			TargetObject = ModifierObject;
+		}
+
+		if (!TryResolvePropertyBinding(TargetObject, PropertyName, Property, OutReason))
+		{
+			return false;
+		}
+
+		OutBinding.TargetKind = bResolveTrigger ? EInputActionReflectedTargetKind::Trigger : EInputActionReflectedTargetKind::Modifier;
+		OutBinding.RoutePath = NormalizedPath;
+		OutBinding.PropertyName = PropertyName;
+		OutBinding.SnapshotCollectionFieldName = bResolveTrigger ? TEXT("triggers") : TEXT("modifiers");
+		OutBinding.TargetIndex = TargetIndex;
+		OutBinding.TargetObjectName = TargetObjectName;
+		OutBinding.TargetObject = TargetObject;
+		OutBinding.Property = Property;
+		return true;
+	}
+
+	bool TryResolveReflectedRoute(
+		UInputAction* InputAction,
+		const FString& Path,
+		FResolvedInputActionReflectedBinding& OutBinding,
+		FString& OutReason)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		if (NormalizedPath.StartsWith(TEXT("/player_mappable_settings/"), ESearchCase::CaseSensitive))
+		{
+			return TryResolvePlayerMappableRoute(InputAction, NormalizedPath, OutBinding, OutReason);
+		}
+
+		if (NormalizedPath.StartsWith(TEXT("/triggers/"), ESearchCase::CaseSensitive))
+		{
+			return TryResolveCollectionRoute(InputAction, NormalizedPath, true, OutBinding, OutReason);
+		}
+
+		if (NormalizedPath.StartsWith(TEXT("/modifiers/"), ESearchCase::CaseSensitive))
+		{
+			return TryResolveCollectionRoute(InputAction, NormalizedPath, false, OutBinding, OutReason);
+		}
+
+		OutReason = TEXT("Use active /defaults routes or reflected /player_mappable_settings, /triggers, and /modifiers property routes.");
 		return false;
 	}
 
@@ -276,6 +822,133 @@ namespace
 		}
 	}
 
+	bool TryCanonicalizeReflectedPropertyValue(
+		FProperty* Property,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason)
+	{
+		OutCanonicalValue.Reset();
+		if (Property == nullptr)
+		{
+			OutReason = TEXT("Target property is null.");
+			return false;
+		}
+
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			FString ReferencePath;
+			bool bExplicitNull = false;
+			if (!TryExtractReferencePath(InputValue, ReferencePath, bExplicitNull, OutReason))
+			{
+				return false;
+			}
+
+			if (bExplicitNull || ReferencePath.IsEmpty())
+			{
+				OutCanonicalValue = MakeShared<FJsonValueNull>();
+				return true;
+			}
+
+			UObject* LoadedObject = nullptr;
+			if (!TryLoadReferencedObject(ReferencePath, ObjectProperty->PropertyClass, LoadedObject, OutReason))
+			{
+				return false;
+			}
+
+			OutCanonicalValue = MakeObjectReferenceJsonValue(LoadedObject, ReferencePath);
+			return true;
+		}
+
+		TArray<uint8> Buffer;
+		Buffer.SetNumUninitialized(Property->GetSize());
+		Property->InitializeValue(Buffer.GetData());
+
+		FText FailReason;
+		const bool bSuccess = FJsonObjectConverter::JsonValueToUProperty(
+			InputValue,
+			const_cast<FProperty*>(Property),
+			Buffer.GetData(),
+			0,
+			0,
+			false,
+			&FailReason);
+		if (!bSuccess)
+		{
+			Property->DestroyValue(Buffer.GetData());
+			OutReason = FailReason.IsEmpty()
+				? FString::Printf(TEXT("Unable to convert JSON value for property '%s'."), *Property->GetName())
+				: FailReason.ToString();
+			return false;
+		}
+
+		OutCanonicalValue = FJsonObjectConverter::UPropertyToJsonValue(const_cast<FProperty*>(Property), Buffer.GetData(), 0, 0);
+		Property->DestroyValue(Buffer.GetData());
+
+		if (!OutCanonicalValue.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("Unable to serialize canonical JSON for property '%s'."), *Property->GetName());
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryApplyPreviewReflectedValue(
+		const TSharedPtr<FJsonObject>& PreviewSnapshot,
+		const FResolvedInputActionReflectedBinding& Binding,
+		const TSharedPtr<FJsonValue>& NewValue,
+		FString& OutReason)
+	{
+		if (!PreviewSnapshot.IsValid())
+		{
+			OutReason = TEXT("InputAction preview snapshot is invalid.");
+			return false;
+		}
+
+		if (Binding.TargetKind == EInputActionReflectedTargetKind::PlayerMappableSettings)
+		{
+			TSharedPtr<FJsonObject> PlayerMappableSettings;
+			if (!TryGetObjectField(PreviewSnapshot, TEXT("player_mappable_settings"), PlayerMappableSettings))
+			{
+				OutReason = TEXT("InputAction preview snapshot is missing player_mappable_settings.");
+				return false;
+			}
+
+			if (!Binding.SnapshotFieldName.IsEmpty())
+			{
+				PlayerMappableSettings->SetField(Binding.SnapshotFieldName, UnrealAssistant::Patching::CloneJsonValue(NewValue));
+			}
+
+			const TSharedPtr<FJsonObject> PropertyEntry = FindPropertyEntry(PlayerMappableSettings, Binding.PropertyName);
+			if (!PropertyEntry.IsValid())
+			{
+				OutReason = FString::Printf(TEXT("InputAction preview snapshot is missing player_mappable_settings property '%s'."), *Binding.PropertyName);
+				return false;
+			}
+
+			PropertyEntry->SetField(TEXT("value"), UnrealAssistant::Patching::CloneJsonValue(NewValue));
+			return true;
+		}
+
+		const TSharedPtr<FJsonObject> EntryObject = GetCollectionEntryObject(PreviewSnapshot, Binding.SnapshotCollectionFieldName, Binding.TargetIndex);
+		if (!EntryObject.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("InputAction preview snapshot is missing %s entry %d."), *Binding.SnapshotCollectionFieldName, Binding.TargetIndex);
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> PropertyEntry = FindPropertyEntry(EntryObject, Binding.PropertyName);
+		if (!PropertyEntry.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("InputAction preview snapshot is missing %s property '%s'."), *Binding.SnapshotCollectionFieldName, *Binding.PropertyName);
+			return false;
+		}
+
+		PropertyEntry->SetField(TEXT("value"), UnrealAssistant::Patching::CloneJsonValue(NewValue));
+		return true;
+	}
+
 	bool TryGeneratePreviewSnapshot(
 		const TSharedPtr<FJsonObject>& BeforeSnapshot,
 		const TArray<FUnrealAssistantInputActionPatchStep>& Steps,
@@ -292,9 +965,18 @@ namespace
 
 		for (const FUnrealAssistantInputActionPatchStep& Step : Steps)
 		{
-			FString FieldName = NormalizePatchPath(Step.RouteSpec->Path);
-			FieldName.RightChopInline(FString(TEXT("/defaults/")).Len(), EAllowShrinking::No);
-			Defaults->SetField(FieldName, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+			if (!Step.IsReflectedRoute())
+			{
+				FString FieldName = NormalizePatchPath(Step.RouteSpec->Path);
+				FieldName.RightChopInline(FString(TEXT("/defaults/")).Len(), EAllowShrinking::No);
+				Defaults->SetField(FieldName, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+				continue;
+			}
+
+			if (!TryApplyPreviewReflectedValue(OutPreviewSnapshot, Step.ReflectedBinding, Step.NewValue, OutReason))
+			{
+				return false;
+			}
 		}
 
 		return true;
@@ -354,29 +1036,35 @@ namespace
 
 	void AddStepIfChanged(
 		TArray<FUnrealAssistantJsonPatchChange>& OutChanges,
-		const FInputActionRouteSpec& Spec,
-		const TSharedPtr<FJsonValue>& OldValue,
-		const TSharedPtr<FJsonValue>& NewValue)
+		const FUnrealAssistantInputActionPatchStep& Step)
 	{
-		if (UnrealAssistant::Patching::AreJsonValuesEqual(OldValue, NewValue))
+		if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
 		{
 			return;
 		}
 
 		FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
 		Change.Op = TEXT("replace");
-		Change.Path = Spec.Path;
-		Change.Before = UnrealAssistant::Patching::CloneJsonValue(OldValue);
-		Change.After = UnrealAssistant::Patching::CloneJsonValue(NewValue);
+		Change.Path = Step.IsReflectedRoute() ? Step.ReflectedBinding.RoutePath : Step.RouteSpec->Path;
+		Change.Before = UnrealAssistant::Patching::CloneJsonValue(Step.OldValue);
+		Change.After = UnrealAssistant::Patching::CloneJsonValue(Step.NewValue);
 	}
 
-	bool DoWritableRouteValuesMatch(const TSharedPtr<FJsonObject>& LeftSnapshot, const TSharedPtr<FJsonObject>& RightSnapshot)
+	bool DoWritableRouteValuesMatch(
+		const TArray<FUnrealAssistantInputActionPatchStep>& Steps,
+		const TSharedPtr<FJsonObject>& LeftSnapshot,
+		const TSharedPtr<FJsonObject>& RightSnapshot)
 	{
-		for (const FInputActionRouteSpec& Spec : InputActionRouteSpecs)
+		for (const FUnrealAssistantInputActionPatchStep& Step : Steps)
 		{
-			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
-				GetCurrentValue(LeftSnapshot, Spec),
-				GetCurrentValue(RightSnapshot, Spec)))
+			const TSharedPtr<FJsonValue> LeftValue = Step.IsReflectedRoute()
+				? GetCurrentReflectedValue(LeftSnapshot, Step.ReflectedBinding)
+				: GetCurrentValue(LeftSnapshot, *Step.RouteSpec);
+			const TSharedPtr<FJsonValue> RightValue = Step.IsReflectedRoute()
+				? GetCurrentReflectedValue(RightSnapshot, Step.ReflectedBinding)
+				: GetCurrentValue(RightSnapshot, *Step.RouteSpec);
+
+			if (!UnrealAssistant::Patching::AreJsonValuesEqual(LeftValue, RightValue))
 			{
 				return false;
 			}
@@ -387,6 +1075,7 @@ namespace
 
 	bool BuildPatchPlan(
 		const FAssetData& AssetData,
+		UInputAction* InputAction,
 		const TSharedPtr<FJsonObject>& BeforeSnapshot,
 		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
 		TArray<FUnrealAssistantInputActionPatchStep>& OutSteps,
@@ -409,41 +1098,60 @@ namespace
 				return false;
 			}
 
-			const FInputActionRouteSpec* RouteSpec = FindRouteSpec(Operation.Path);
-			if (RouteSpec == nullptr)
+			FUnrealAssistantInputActionPatchStep Step;
+			if (const FInputActionRouteSpec* RouteSpec = FindRouteSpec(Operation.Path))
 			{
-				OutErrors.Add(MakePatchError(
-					TEXT("INVALID_PATCH_PATH"),
-					FString::Printf(TEXT("InputAction route '%s' is not currently writable."), *Operation.Path),
-					AssetData.PackageName.ToString(),
-					Operation.Path,
-					TEXT("Use one of the active InputAction /defaults routes. Structural trigger and modifier routes remain declaration-only for now.")));
+				TSharedPtr<FJsonValue> CanonicalValue;
+				FString CanonicalReason;
+				if (!TryCanonicalizeValue(*RouteSpec, Operation.Value, CanonicalValue, CanonicalReason))
+				{
+					OutErrors.Add(MakePatchError(
+						TEXT("INVALID_PATCH_VALUE"),
+						CanonicalReason,
+						AssetData.PackageName.ToString(),
+						Operation.Path));
+					return false;
+				}
+
+				const TSharedPtr<FJsonValue> OldValue = GetCurrentValue(BeforeSnapshot, *RouteSpec);
+				if (UnrealAssistant::Patching::AreJsonValuesEqual(OldValue, CanonicalValue))
+				{
+					OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current InputAction value and was skipped."), *Operation.Path));
+					continue;
+				}
+
+				Step.RouteSpec = RouteSpec;
+				Step.OldValue = OldValue;
+				Step.NewValue = CanonicalValue;
+				OutSteps.Add(MoveTemp(Step));
+				continue;
+			}
+
+			FString ResolveReason;
+			if (!TryResolveReflectedRoute(InputAction, Operation.Path, Step.ReflectedBinding, ResolveReason))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INVALID_PATCH_PATH"), ResolveReason, AssetData.PackageName.ToString(), Operation.Path));
 				return false;
 			}
 
 			TSharedPtr<FJsonValue> CanonicalValue;
 			FString CanonicalReason;
-			if (!TryCanonicalizeValue(*RouteSpec, Operation.Value, CanonicalValue, CanonicalReason))
+			if (!TryCanonicalizeReflectedPropertyValue(Step.ReflectedBinding.Property, Operation.Value, CanonicalValue, CanonicalReason))
 			{
-				OutErrors.Add(MakePatchError(
-					TEXT("INVALID_PATCH_VALUE"),
-					CanonicalReason,
-					AssetData.PackageName.ToString(),
-					Operation.Path));
+				OutErrors.Add(MakePatchError(TEXT("INVALID_PATCH_VALUE"), CanonicalReason, AssetData.PackageName.ToString(), Operation.Path));
 				return false;
 			}
 
-			const TSharedPtr<FJsonValue> OldValue = GetCurrentValue(BeforeSnapshot, *RouteSpec);
+			const TSharedPtr<FJsonValue> OldValue = GetCurrentReflectedValue(BeforeSnapshot, Step.ReflectedBinding);
 			if (UnrealAssistant::Patching::AreJsonValuesEqual(OldValue, CanonicalValue))
 			{
 				OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current InputAction value and was skipped."), *Operation.Path));
 				continue;
 			}
 
-			FUnrealAssistantInputActionPatchStep& Step = OutSteps.AddDefaulted_GetRef();
-			Step.RouteSpec = RouteSpec;
 			Step.OldValue = OldValue;
 			Step.NewValue = CanonicalValue;
+			OutSteps.Add(MoveTemp(Step));
 		}
 
 		return true;
@@ -471,6 +1179,163 @@ namespace
 		return true;
 	}
 
+	bool TryApplyReflectedPropertyValue(
+		FProperty* Property,
+		void* ValuePtr,
+		const TSharedPtr<FJsonValue>& CanonicalValue,
+		FString& OutReason)
+	{
+		if (Property == nullptr || ValuePtr == nullptr)
+		{
+			OutReason = TEXT("Target property storage is invalid.");
+			return false;
+		}
+
+		if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			UObject* LoadedObject = nullptr;
+			if (CanonicalValue.IsValid() && CanonicalValue->Type != EJson::Null && CanonicalValue->Type != EJson::None)
+			{
+				FString ReferencePath;
+				bool bExplicitNull = false;
+				if (!TryExtractReferencePath(CanonicalValue, ReferencePath, bExplicitNull, OutReason))
+				{
+					return false;
+				}
+
+				if (!bExplicitNull && !ReferencePath.IsEmpty())
+				{
+					if (!TryLoadReferencedObject(ReferencePath, ObjectProperty->PropertyClass, LoadedObject, OutReason))
+					{
+						return false;
+					}
+				}
+			}
+
+			ObjectProperty->SetObjectPropertyValue(ValuePtr, LoadedObject);
+			return true;
+		}
+
+		FText FailReason;
+		const bool bSuccess = FJsonObjectConverter::JsonValueToUProperty(
+			CanonicalValue,
+			const_cast<FProperty*>(Property),
+			ValuePtr,
+			0,
+			0,
+			false,
+			&FailReason);
+		if (!bSuccess)
+		{
+			OutReason = FailReason.IsEmpty()
+				? FString::Printf(TEXT("Unable to apply JSON value to property '%s'."), *Property->GetName())
+				: FailReason.ToString();
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryResolveLiveTargetObject(
+		UInputAction* InputAction,
+		const FResolvedInputActionReflectedBinding& Binding,
+		UObject*& OutObject,
+		FString& OutReason)
+	{
+		OutObject = nullptr;
+		if (InputAction == nullptr)
+		{
+			OutReason = TEXT("InputAction is null.");
+			return false;
+		}
+
+		switch (Binding.TargetKind)
+		{
+		case EInputActionReflectedTargetKind::PlayerMappableSettings:
+			OutObject = const_cast<UPlayerMappableKeySettings*>(InputAction->GetPlayerMappableKeySettings().Get());
+			if (OutObject == nullptr)
+			{
+				OutReason = TEXT("Player mappable settings no longer exist on this InputAction.");
+				return false;
+			}
+			return true;
+
+		case EInputActionReflectedTargetKind::Trigger:
+			if (!InputAction->Triggers.IsValidIndex(Binding.TargetIndex) || InputAction->Triggers[Binding.TargetIndex] == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Trigger index %d is no longer valid."), Binding.TargetIndex);
+				return false;
+			}
+			OutObject = InputAction->Triggers[Binding.TargetIndex];
+			return true;
+
+		case EInputActionReflectedTargetKind::Modifier:
+			if (!InputAction->Modifiers.IsValidIndex(Binding.TargetIndex) || InputAction->Modifiers[Binding.TargetIndex] == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Modifier index %d is no longer valid."), Binding.TargetIndex);
+				return false;
+			}
+			OutObject = InputAction->Modifiers[Binding.TargetIndex];
+			return true;
+
+		default:
+			OutReason = TEXT("Unsupported InputAction reflected target kind.");
+			return false;
+		}
+	}
+
+	bool TryApplyReflectedStepToLiveInputAction(
+		UInputAction* InputAction,
+		const FUnrealAssistantInputActionPatchStep& Step,
+		FString& OutReason)
+	{
+		if (!Step.IsReflectedRoute())
+		{
+			return true;
+		}
+
+		UObject* TargetObject = nullptr;
+		if (!TryResolveLiveTargetObject(InputAction, Step.ReflectedBinding, TargetObject, OutReason))
+		{
+			return false;
+		}
+
+		FProperty* LiveProperty = nullptr;
+		if (!TryResolvePropertyBinding(TargetObject, Step.ReflectedBinding.PropertyName, LiveProperty, OutReason))
+		{
+			return false;
+		}
+
+		InputAction->Modify();
+		TargetObject->Modify();
+
+		FPropertyChangedEvent PropertyChangedEvent(LiveProperty, EPropertyChangeType::ValueSet);
+		TargetObject->PreEditChange(LiveProperty);
+
+		void* ValuePtr = LiveProperty->ContainerPtrToValuePtr<void>(TargetObject);
+		if (!TryApplyReflectedPropertyValue(LiveProperty, ValuePtr, Step.NewValue, OutReason))
+		{
+			return false;
+		}
+
+		TargetObject->PostEditChangeProperty(PropertyChangedEvent);
+		InputAction->MarkPackageDirty();
+		return true;
+	}
+
+	bool HasDefaultsRouteSteps(const TArray<FUnrealAssistantInputActionPatchStep>& Steps)
+	{
+		for (const FUnrealAssistantInputActionPatchStep& Step : Steps)
+		{
+			if (!Step.IsReflectedRoute())
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	bool ExecutePatchInternal(
 		const FAssetData& AssetData,
 		UInputAction* InputAction,
@@ -491,7 +1356,7 @@ namespace
 		}
 
 		TArray<FUnrealAssistantInputActionPatchStep> PatchSteps;
-		if (!BuildPatchPlan(AssetData, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		if (!BuildPatchPlan(AssetData, InputAction, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
 		{
 			return false;
 		}
@@ -499,7 +1364,7 @@ namespace
 		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
 		for (const FUnrealAssistantInputActionPatchStep& Step : PatchSteps)
 		{
-			AddStepIfChanged(DiffChanges, *Step.RouteSpec, Step.OldValue, Step.NewValue);
+			AddStepIfChanged(DiffChanges, Step);
 		}
 
 		OutResult.PlannedChangeCount = DiffChanges.Num();
@@ -527,23 +1392,46 @@ namespace
 			return true;
 		}
 
+		const bool bNeedsDefaultsApply = HasDefaultsRouteSteps(PatchSteps);
 		FDesiredInputActionState DesiredState;
-		FString DesiredStateReason;
-		if (!TryExtractDesiredState(OutResult.AfterPreviewSnapshot, DesiredState, DesiredStateReason))
+		if (bNeedsDefaultsApply)
 		{
-			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), DesiredStateReason, AssetData.PackageName.ToString(), TEXT("preview")));
-			return false;
+			FString DesiredStateReason;
+			if (!TryExtractDesiredState(OutResult.AfterPreviewSnapshot, DesiredState, DesiredStateReason))
+			{
+				OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), DesiredStateReason, AssetData.PackageName.ToString(), TEXT("preview")));
+				return false;
+			}
 		}
 
 		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
 		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
 
-		FString ApplyReason;
-		if (!TryApplyDesiredState(InputAction, DesiredState, ApplyReason))
+		if (bNeedsDefaultsApply)
 		{
-			Transaction.Cancel();
-			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply")));
-			return false;
+			FString ApplyReason;
+			if (!TryApplyDesiredState(InputAction, DesiredState, ApplyReason))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply")));
+				return false;
+			}
+		}
+
+		for (const FUnrealAssistantInputActionPatchStep& Step : PatchSteps)
+		{
+			if (!Step.IsReflectedRoute())
+			{
+				continue;
+			}
+
+			FString ApplyReason;
+			if (!TryApplyReflectedStepToLiveInputAction(InputAction, Step, ApplyReason))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), Step.ReflectedBinding.RoutePath));
+				return false;
+			}
 		}
 
 		if (bAutoSave)
@@ -569,7 +1457,7 @@ namespace
 			return false;
 		}
 
-		if (!DoWritableRouteValuesMatch(OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot))
+		if (!DoWritableRouteValuesMatch(PatchSteps, OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot))
 		{
 			OutResult.Warnings.Add(TEXT("Live InputAction result differs from the dry-run preview snapshot after save."));
 		}

@@ -2102,9 +2102,12 @@ namespace
 						TEXT("/defaults/trigger_when_paused"),
 						TEXT("/defaults/consume_input"),
 						TEXT("/defaults/consumes_action_and_axis_mappings"),
-						TEXT("/defaults/reserve_all_mappings")
+						TEXT("/defaults/reserve_all_mappings"),
+						TEXT("/player_mappable_settings/<field>"),
+						TEXT("/triggers/<trigger>/properties/<field>"),
+						TEXT("/modifiers/<modifier>/properties/<field>")
 					},
-					TEXT("InputAction now has a live defaults-layer writer. Player-mappable settings and trigger/modifier property routes remain declaration-only in layer 1 for now.")
+					TEXT("InputAction now has live defaults, player-mappable settings, and existing trigger/modifier property layer-1 writers. Structural trigger/modifier array edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2126,7 +2129,7 @@ namespace
 						TEXT("temporary mapping state")
 					})
 			},
-			TEXT("InputAction now has an executable defaults-focused layer-1 writer while structural edits remain declaration-only.")
+			TEXT("InputAction now has executable layer-1 writers for defaults, existing player-mappable settings fields, and existing trigger/modifier properties while structural edits remain declaration-only.")
 		);
 	}
 
@@ -2951,7 +2954,10 @@ namespace
 					TEXT("/modifiers")
 				},
 				{
-					TEXT("/defaults")
+					TEXT("/defaults"),
+					TEXT("/player_mappable_settings"),
+					TEXT("/triggers"),
+					TEXT("/modifiers")
 				},
 				MakeInputActionThreeLayerModel());
 		}
