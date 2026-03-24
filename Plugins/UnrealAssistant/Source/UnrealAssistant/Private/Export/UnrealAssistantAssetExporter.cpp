@@ -1552,22 +1552,24 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeMaterialParameterCollectionThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("existing parameter default values"),
-						TEXT("existing parameter metadata")
+						TEXT("existing scalar parameter default values"),
+						TEXT("existing vector parameter default values")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/parameters/scalar/<parameter>"),
-						TEXT("/parameters/vector/<parameter>")
+						TEXT("/parameters/scalar/<parameter>/default_value"),
+						TEXT("/parameters/vector/<parameter>/default_value")
 					},
-					{},
-					TEXT("MaterialParameterCollection layer-1 edits are declared only.")
+					{
+						TEXT("/parameters/scalar/<parameter>/default_value"),
+						TEXT("/parameters/vector/<parameter>/default_value")
+					},
+					TEXT("MaterialParameterCollection now has a live layer-1 writer for existing scalar and vector parameter default values. defaults fields such as state_id, total_parameter_count, total_vector_storage, and has_valid_uniform_buffer_struct remain export-driven summaries, while parameter add/remove/rename/reorder operations stay in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1588,7 +1590,7 @@ namespace
 						TEXT("compiled parameter layout cache")
 					})
 			},
-			TEXT("MaterialParameterCollection is now explicitly initialized into the three-layer model.")
+			TEXT("MaterialParameterCollection now has an executable layer-1 writer while parameter-definition structural editing remains declaration-only.")
 		);
 	}
 
@@ -2869,10 +2871,11 @@ namespace
 				TEXT("MaterialParameterCollection"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
 					TEXT("/parameters")
 				},
-				{},
+				{
+					TEXT("/parameters")
+				},
 				MakeMaterialParameterCollectionThreeLayerModel());
 		}
 

@@ -11,6 +11,13 @@
 
 ## 当前推进记录
 
+- 2026-03-24 `MaterialParameterCollection` 已完成 Layer 1 收口，`/parameters/scalar/<parameter>/default_value` 与 `/parameters/vector/<parameter>/default_value` 已接入 writer，参数定义增删改、重命名与顺序调整继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/parameters/scalar/<parameter>/default_value`
+  `/parameters/vector/<parameter>/default_value`
+- 已完成编译、inspect 复查、真实 smoke 资产创建、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke` 上 `SmokeScalar.default_value` 与 `SmokeColor.default_value` 的 live 写入与回滚。
+- 本轮同时修正了三层声明与真实导出块的错位：`defaults` 中的 `state_id`、`total_parameter_count`、`total_vector_storage`、`has_valid_uniform_buffer_struct` 继续保留为只读导出摘要，真正的 Layer 1 只开放已有参数默认值；当前 preview/live 唯一保留的差异仍是真实 apply 后 `editor_state.is_dirty` 会变成 `true`，且项目当前 auto-save 关闭，所以 save_result 会明确返回 skipped。
 - 2026-03-24 `CurveLinearColor` 已完成 Layer 1 收口，`/adjustments` 下的色彩调整参数已经接入 writer，`/curves/r|g|b|a` 继续保留在 Layer 2 declaration-only。
 - 已激活路由：
   `/adjustments/adjust_hue`
@@ -222,6 +229,7 @@
 -  TextureRenderTarget2D：Layer 1 已完成收口，`/defaults` 与 `/sampling` 下的安全路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；当前不需要再回头重做现有 Layer 1。
 -  CurveFloat：Layer 1 已完成收口，`/defaults` 下的事件曲线标记、默认值和前后 Infinity Extrap 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；后续只需要继续做 `keys` 的 Layer 2 结构 writer，而不是回头重做现有 Layer 1。
 -  CurveLinearColor：Layer 1 已完成收口，`/adjustments` 下的色彩调整参数路由已接入 writer，并已完成真实 apply/revert 烟测；`/curves/r|g|b|a` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
+-  MaterialParameterCollection：Layer 1 已完成收口，已有 scalar/vector 参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；参数定义集合的增删改、重命名与顺序调整继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
@@ -247,7 +255,6 @@
 -  ControlRigBlueprint
 -  Material
 -  MaterialFunction
--  MaterialParameterCollection
 -  StaticMesh
 -  SkeletalMesh
 -  Skeleton
@@ -284,7 +291,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第四批已完成 `CurveLinearColor`，下一项是 `MaterialParameterCollection`。
+当前执行位置：第四批已完成 `MaterialParameterCollection`，下一项是 `NiagaraParameterCollection`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。

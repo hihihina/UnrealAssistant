@@ -9,6 +9,7 @@
 #include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
 #include "Curves/CurveLinearColor.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "UnrealAssistantLog.h"
@@ -20,6 +21,8 @@ namespace
 	constexpr const TCHAR* BlackboardObjectPath = TEXT("/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke.BB_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorPackagePath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorObjectPath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke.CLC_UnrealAssistantSmoke");
+	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
+	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -218,6 +221,83 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	UMaterialParameterCollection* LoadOrCreateMaterialParameterCollectionAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UMaterialParameterCollection* ExistingAsset = LoadObject<UMaterialParameterCollection>(nullptr, MaterialParameterCollectionObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UPackage* Package = CreatePackage(MaterialParameterCollectionPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for MaterialParameterCollection smoke asset."), MaterialParameterCollectionPackagePath);
+			return nullptr;
+		}
+
+		UMaterialParameterCollection* NewAsset = NewObject<UMaterialParameterCollection>(
+			Package,
+			UMaterialParameterCollection::StaticClass(),
+			FName(TEXT("MPC_UnrealAssistantSmoke")),
+			RF_Public | RF_Standalone | RF_Transactional);
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate MaterialParameterCollection smoke asset in package '%s'."), MaterialParameterCollectionPackagePath);
+			return nullptr;
+		}
+
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureMaterialParameterCollectionSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UMaterialParameterCollection* Collection = LoadOrCreateMaterialParameterCollectionAsset(bCreatedAsset);
+		if (Collection == nullptr)
+		{
+			return;
+		}
+
+		FCollectionScalarParameter ScalarParameter;
+		ScalarParameter.ParameterName = TEXT("SmokeScalar");
+		ScalarParameter.Id = FGuid::NewGuid();
+		ScalarParameter.DefaultValue = 0.25f;
+
+		FCollectionVectorParameter VectorParameter;
+		VectorParameter.ParameterName = TEXT("SmokeColor");
+		VectorParameter.Id = FGuid::NewGuid();
+		VectorParameter.DefaultValue = FLinearColor(0.1f, 0.2f, 0.3f, 1.0f);
+
+		Collection->Modify();
+		Collection->PreEditChange(nullptr);
+		Collection->StateId = FGuid::NewGuid();
+		Collection->ScalarParameters.Reset();
+		Collection->ScalarParameters.Add(ScalarParameter);
+		Collection->VectorParameters.Reset();
+		Collection->VectorParameters.Add(VectorParameter);
+		Collection->PostEditChange();
+		Collection->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(Collection, TEXT("MaterialParameterCollection smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save MaterialParameterCollection smoke asset '%s': %s"), MaterialParameterCollectionObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("MaterialParameterCollection smoke asset ready: %s (%s)"),
+			MaterialParameterCollectionObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
 		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
 		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
@@ -227,4 +307,9 @@ namespace
 		TEXT("UnrealAssistant.CreateCurveLinearColorSmoke"),
 		TEXT("Create or refresh a CurveLinearColor smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureCurveLinearColorSmokeAsset));
+
+	FAutoConsoleCommand CreateMaterialParameterCollectionSmokeCommand(
+		TEXT("UnrealAssistant.CreateMaterialParameterCollectionSmoke"),
+		TEXT("Create or refresh a MaterialParameterCollection smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureMaterialParameterCollectionSmokeAsset));
 }
