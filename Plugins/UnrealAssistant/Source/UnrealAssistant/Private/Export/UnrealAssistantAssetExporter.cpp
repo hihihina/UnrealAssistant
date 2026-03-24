@@ -78,6 +78,7 @@
 #include "InputActionValue.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
+#include "UObject/UnrealType.h"
 #include "InputTriggers.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_CustomEvent.h"
@@ -1781,11 +1782,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeWorldThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("partial"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("partial"),
+					TEXT("active"),
 					{
 						TEXT("WorldSettings"),
 						TEXT("GameMode references"),
@@ -1794,23 +1795,30 @@ namespace
 						TEXT("existing streaming-level configuration fields")
 					},
 					{
-						TEXT("/defaults/<field>"),
 						TEXT("/world_settings/world_to_meters"),
 						TEXT("/world_settings/enable_world_bounds_checks"),
 						TEXT("/world_settings/kill_z"),
 						TEXT("/world_settings/global_gravity_set"),
+						TEXT("/world_settings/world_gravity_z"),
 						TEXT("/world_settings/default_game_mode"),
-						TEXT("/world_settings/<field>"),
-						TEXT("/streaming_levels/<level>/properties/<field>")
+						TEXT("/streaming_levels/<level>/properties/should_be_loaded"),
+						TEXT("/streaming_levels/<level>/properties/should_be_visible"),
+						TEXT("/streaming_levels/<level>/properties/should_be_visible_in_editor"),
+						TEXT("/streaming_levels/<level>/properties/level_transform")
 					},
 					{
 						TEXT("/world_settings/world_to_meters"),
 						TEXT("/world_settings/enable_world_bounds_checks"),
 						TEXT("/world_settings/kill_z"),
 						TEXT("/world_settings/global_gravity_set"),
-						TEXT("/world_settings/default_game_mode")
+						TEXT("/world_settings/world_gravity_z"),
+						TEXT("/world_settings/default_game_mode"),
+						TEXT("/streaming_levels/<level>/properties/should_be_loaded"),
+						TEXT("/streaming_levels/<level>/properties/should_be_visible"),
+						TEXT("/streaming_levels/<level>/properties/should_be_visible_in_editor"),
+						TEXT("/streaming_levels/<level>/properties/level_transform")
 					},
-					TEXT("World now has a live layer-1 writer for selected world_settings fields. defaults summaries and streaming-level property routes remain declaration-only.")
+					TEXT("World now has a live layer-1 writer for persisted world_settings fields and existing streaming-level property routes.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1834,7 +1842,7 @@ namespace
 						TEXT("build caches")
 					})
 			},
-			TEXT("World now has an executable layer-1 writer for selected world_settings fields while streaming-level structure remains declaration-only.")
+			TEXT("World now has an executable layer-1 writer for persisted world_settings fields and existing streaming-level properties while streaming-level structure remains declaration-only.")
 		);
 	}
 
@@ -3016,12 +3024,12 @@ namespace
 				TEXT("World"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
 					TEXT("/world_settings"),
 					TEXT("/streaming_levels")
 				},
 				{
-					TEXT("/world_settings")
+					TEXT("/world_settings"),
+					TEXT("/streaming_levels")
 				},
 				MakeWorldThreeLayerModel());
 		}
@@ -8713,6 +8721,26 @@ namespace
 		});
 	}
 
+	double GetWorldGlobalGravityZForExport(const AWorldSettings* WorldSettings)
+	{
+		if (WorldSettings == nullptr)
+		{
+			return 0.0;
+		}
+
+		if (const FFloatProperty* FloatProperty = FindFProperty<FFloatProperty>(WorldSettings->GetClass(), TEXT("GlobalGravityZ")))
+		{
+			return static_cast<double>(FloatProperty->GetPropertyValue_InContainer(WorldSettings));
+		}
+
+		if (const FDoubleProperty* DoubleProperty = FindFProperty<FDoubleProperty>(WorldSettings->GetClass(), TEXT("GlobalGravityZ")))
+		{
+			return DoubleProperty->GetPropertyValue_InContainer(WorldSettings);
+		}
+
+		return static_cast<double>(WorldSettings->WorldGravityZ);
+	}
+
 	void CollectPhysicsBodies(const UPhysicsAsset* PhysicsAsset, TArray<FUnrealAssistantPhysicsBodyExport>& OutBodies)
 	{
 		if (PhysicsAsset == nullptr)
@@ -12508,7 +12536,7 @@ namespace
 				Writer->WriteValue(TEXT("enable_world_bounds_checks"), WorldSettings->AreWorldBoundsChecksEnabled());
 				Writer->WriteValue(TEXT("kill_z"), WorldSettings->KillZ);
 				Writer->WriteValue(TEXT("global_gravity_set"), WorldSettings->bGlobalGravitySet != 0);
-				Writer->WriteValue(TEXT("world_gravity_z"), WorldSettings->WorldGravityZ);
+				Writer->WriteValue(TEXT("world_gravity_z"), GetWorldGlobalGravityZForExport(WorldSettings));
 				Writer->WriteValue(TEXT("default_game_mode"), WorldSettings->DefaultGameMode != nullptr ? WorldSettings->DefaultGameMode->GetPathName() : FString());
 			}
 			Writer->WriteObjectEnd();

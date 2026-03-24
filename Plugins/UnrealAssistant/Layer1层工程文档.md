@@ -1,0 +1,93 @@
+**当前推进记录**
+
+- 2026-03-24 `World` 已完成 Layer 1 收口。
+- 已激活路由：
+  `/world_settings/world_to_meters`
+  `/world_settings/enable_world_bounds_checks`
+  `/world_settings/kill_z`
+  `/world_settings/global_gravity_set`
+  `/world_settings/world_gravity_z`
+  `/world_settings/default_game_mode`
+  `/streaming_levels/<level>/properties/should_be_loaded`
+  `/streaming_levels/<level>/properties/should_be_visible`
+  `/streaming_levels/<level>/properties/should_be_visible_in_editor`
+  `/streaming_levels/<level>/properties/level_transform`
+- 已完成编译、dry-run、真实 apply、审计查询、revert 回滚烟测。
+- 当前项目内 4 张 World 资产的 `streaming_level_count` 都为 `0`，因此 streaming level 属性路由已完成代码接入与三层模型对齐，但暂时没有项目内正向 live 样本可做实际写入烟测。
+
+**A 类：Layer 1 基本成型，后续不用从头重做**
+
+-  MaterialInstance bde9b2d：Layer 1 已可写，且没有独立 Layer 2，后续主要是补边角和增强审计。
+-  Texture2D 2ffaa34：Layer 1 已可写，且没有独立 Layer 2，属于比较完整的属性型闭环。
+-  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
+-  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
+-  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
+
+**B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
+
+-  Blueprint：已有默认值、变量默认值、组件属性写入，也有图拓扑 writer；但 Layer 1 里“节点属性路由”还没完全独立化。
+-  AnimBlueprint：已有默认值/变量默认值写入，也能读写部分图拓扑；但动画节点属性、状态机内部更多属性路由还没补齐。
+-  WidgetBlueprint：已有默认值、控件属性、Slot 布局属性写入；但结构层如 widget_tree 增删改排布、绑定、动画结构仍未接通。
+
+**C 类：Layer 1 已启动，但现在只接通了首批字段，属于“部分完成”**
+
+-  AnimMontage 964f111：当前偏向播放参数、blend 默认项；section、notify、slot track 等还没进 writer。
+-  AnimSequence e14538b：当前偏向 defaults、additive、root_motion；notify、marker、curve、attribute track 还没进 writer。
+-  BlendSpace 69d7358：当前偏向 defaults 和 axis；sample 布局仍未接通。
+-  InputAction 9f15352：当前主要是 defaults；player_mappable_settings、trigger/modifier 属性路由还没接通。
+-  InputMappingContext 148c045：当前主要是 defaults 和 filter；per-mapping 属性和更细粒度映射写入还没接通。
+-  BlackboardData f3abb05：当前主要是已有 key 的元数据；parent 变更、key-type 细项还没接通。
+-  BehaviorTree a6f9655：当前主要是 blackboard 引用；节点属性和树内部更细节的 Layer 1 还没接通。
+-  StateTree 3169a2f：当前主要是 root parameters；state、transition、node instance 属性还没接通。
+
+**D 类：只有三层模型声明，Layer 1 还没真正开始**
+
+-  ControlRigBlueprint
+-  Material
+-  MaterialFunction
+-  MaterialParameterCollection
+-  TextureRenderTarget2D
+-  StaticMesh
+-  SkeletalMesh
+-  Skeleton
+-  PhysicsAsset
+-  CurveFloat
+-  CurveLinearColor
+-  LevelSequence
+-  NiagaraSystem
+-  NiagaraEmitter
+-  NiagaraParameterCollection
+
+基于 Layer1层工程文档.md 和当前代码状态，最快路线不是“按文档顺序全铺开”，而是“先把已经半接通的资产收口，再做最便宜的新资产，最后再碰图资产”。
+
+推荐路线
+
+冻结 A 类
+先补完 C 类
+再收口 B 类
+最后开 D 类
+这样最快，因为：
+
+A 类已经基本成型，再动收益很低。
+C 类已经有 dispatcher、writer、审计、回滚骨架，继续补字段最省时间。
+B 类虽然复杂，但已经有历史写能力，属于“统一收口”而不是从零开始。
+D 类里很多资产还只有声明，直接做会分散精力。
+具体执行顺序
+
+第一批，最快见效组：World -> InputAction -> InputMappingContext -> BlackboardData -> BehaviorTree -> StateTree
+第二批，同模块复用组：AnimSequence -> AnimMontage -> BlendSpace
+第三批，高价值但需要统一的蓝图组：Blueprint -> AnimBlueprint -> WidgetBlueprint
+第四批，简单新开组：TextureRenderTarget2D -> CurveFloat -> CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
+第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
+第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
+这条路线的关键原则
+
+现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。
+每做完一个资产，就同时补 4 件事：active routes、layer_summary、审计快照、回滚烟测。
+继续保持“一种资产一次提交”，不要把多个资产搅在一个提交里。
+只有在多个资产明显共用同一套 helper 时，才允许先插一个小的基础设施提交，否则就跟着第一个资产一起落地。
+如果按这条路线走，第一阶段的最优目标
+
+先把 C 类全部从“部分 Layer 1”推进到“完整 Layer 1”。
+做完后，系统里大多数常见可编辑资产都会进入“可稳定写、可审计、可回滚”的状态。
+然后再去处理 B/D，返工会比现在小很多。

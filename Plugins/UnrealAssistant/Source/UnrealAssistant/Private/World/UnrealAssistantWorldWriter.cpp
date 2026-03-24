@@ -3,17 +3,25 @@
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Engine/LevelStreaming.h"
+#include "Engine/World.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/WorldSettings.h"
 #include "Misc/PackageName.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
 #include "UObject/SoftObjectPath.h"
-#include "Engine/World.h"
+#include "UObject/UnrealType.h"
 
 namespace
 {
-	constexpr const TCHAR* WorldPatchHint = TEXT("Use export_asset_json first and patch supported World /world_settings routes.");
+	constexpr const TCHAR* WorldPatchHint = TEXT("Use export_asset_json first and patch supported World /world_settings or /streaming_levels routes.");
+
+	enum class EWorldRouteTargetKind : uint8
+	{
+		WorldSettings,
+		StreamingLevel
+	};
 
 	enum class EWorldFieldKind : uint8
 	{
@@ -21,7 +29,12 @@ namespace
 		EnableWorldBoundsChecks,
 		KillZ,
 		GlobalGravitySet,
-		DefaultGameMode
+		WorldGravityZ,
+		DefaultGameMode,
+		StreamingShouldBeLoaded,
+		StreamingShouldBeVisible,
+		StreamingShouldBeVisibleInEditor,
+		StreamingLevelTransform
 	};
 
 	struct FWorldRouteSpec
@@ -32,20 +45,22 @@ namespace
 		EWorldFieldKind FieldKind;
 	};
 
-	struct FUnrealAssistantWorldPatchStep
+	struct FResolvedWorldRouteBinding
 	{
-		const FWorldRouteSpec* RouteSpec = nullptr;
-		TSharedPtr<FJsonValue> OldValue;
-		TSharedPtr<FJsonValue> NewValue;
+		FString RoutePath;
+		FString ObjectName;
+		FString ValueField;
+		FString StreamingLevelPackageName;
+		EWorldRouteTargetKind TargetKind = EWorldRouteTargetKind::WorldSettings;
+		EWorldFieldKind FieldKind = EWorldFieldKind::WorldToMeters;
+		int32 StreamingLevelIndex = INDEX_NONE;
 	};
 
-	struct FDesiredWorldSettingsState
+	struct FUnrealAssistantWorldPatchStep
 	{
-		double WorldToMeters = 100.0;
-		bool bEnableWorldBoundsChecks = true;
-		double KillZ = -1048575.0;
-		bool bGlobalGravitySet = false;
-		FString DefaultGameModePath;
+		FResolvedWorldRouteBinding Binding;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
 	};
 
 	const FWorldRouteSpec WorldRouteSpecs[] = {
@@ -53,6 +68,7 @@ namespace
 		{ TEXT("/world_settings/enable_world_bounds_checks"), TEXT("world_settings"), TEXT("enable_world_bounds_checks"), EWorldFieldKind::EnableWorldBoundsChecks },
 		{ TEXT("/world_settings/kill_z"), TEXT("world_settings"), TEXT("kill_z"), EWorldFieldKind::KillZ },
 		{ TEXT("/world_settings/global_gravity_set"), TEXT("world_settings"), TEXT("global_gravity_set"), EWorldFieldKind::GlobalGravitySet },
+		{ TEXT("/world_settings/world_gravity_z"), TEXT("world_settings"), TEXT("world_gravity_z"), EWorldFieldKind::WorldGravityZ },
 		{ TEXT("/world_settings/default_game_mode"), TEXT("world_settings"), TEXT("default_game_mode"), EWorldFieldKind::DefaultGameMode }
 	};
 
@@ -67,7 +83,23 @@ namespace
 		return Normalized;
 	}
 
-	const FWorldRouteSpec* FindRouteSpec(const FString& Path)
+	FString DecodeJsonPointerToken(const FString& Token)
+	{
+		FString Decoded = Token;
+		Decoded.ReplaceInline(TEXT("~1"), TEXT("/"), ESearchCase::CaseSensitive);
+		Decoded.ReplaceInline(TEXT("~0"), TEXT("~"), ESearchCase::CaseSensitive);
+		return Decoded;
+	}
+
+	FString EncodeJsonPointerToken(const FString& Token)
+	{
+		FString Encoded = Token;
+		Encoded.ReplaceInline(TEXT("~"), TEXT("~0"), ESearchCase::CaseSensitive);
+		Encoded.ReplaceInline(TEXT("/"), TEXT("~1"), ESearchCase::CaseSensitive);
+		return Encoded;
+	}
+
+	const FWorldRouteSpec* FindWorldSettingsRouteSpec(const FString& Path)
 	{
 		const FString NormalizedPath = NormalizePatchPath(Path);
 		for (const FWorldRouteSpec& Spec : WorldRouteSpecs)
@@ -113,24 +145,49 @@ namespace
 		return true;
 	}
 
-	bool TryGetTargetObject(
+	bool TryGetRootObject(
 		const TSharedPtr<FJsonObject>& Snapshot,
-		const FWorldRouteSpec& Spec,
+		const FResolvedWorldRouteBinding& Binding,
 		TSharedPtr<FJsonObject>& OutObject)
 	{
 		OutObject.Reset();
-		return TryGetObjectField(Snapshot, Spec.ObjectName, OutObject);
+		if (!Snapshot.IsValid())
+		{
+			return false;
+		}
+
+		if (Binding.TargetKind == EWorldRouteTargetKind::WorldSettings)
+		{
+			return TryGetObjectField(Snapshot, TEXT("world_settings"), OutObject);
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* StreamingLevels = nullptr;
+		if (!Snapshot->TryGetArrayField(TEXT("streaming_levels"), StreamingLevels) ||
+			StreamingLevels == nullptr ||
+			!StreamingLevels->IsValidIndex(Binding.StreamingLevelIndex))
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>& EntryValue = (*StreamingLevels)[Binding.StreamingLevelIndex];
+		if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+		{
+			return false;
+		}
+
+		OutObject = EntryValue->AsObject();
+		return OutObject.IsValid();
 	}
 
-	TSharedPtr<FJsonValue> GetCurrentValue(const TSharedPtr<FJsonObject>& Snapshot, const FWorldRouteSpec& Spec)
+	TSharedPtr<FJsonValue> GetCurrentValue(const TSharedPtr<FJsonObject>& Snapshot, const FResolvedWorldRouteBinding& Binding)
 	{
 		TSharedPtr<FJsonObject> TargetObject;
-		if (!TryGetTargetObject(Snapshot, Spec, TargetObject))
+		if (!TryGetRootObject(Snapshot, Binding, TargetObject))
 		{
 			return MakeShared<FJsonValueNull>();
 		}
 
-		if (const TSharedPtr<FJsonValue>* Value = TargetObject->Values.Find(Spec.ValueField))
+		if (const TSharedPtr<FJsonValue>* Value = TargetObject->Values.Find(Binding.ValueField))
 		{
 			return UnrealAssistant::Patching::CloneJsonValue(*Value);
 		}
@@ -293,16 +350,309 @@ namespace
 		return true;
 	}
 
+	TSharedPtr<FJsonValue> MakeVectorJsonValue(const FVector& Vector)
+	{
+		TSharedPtr<FJsonObject> Object = MakeShared<FJsonObject>();
+		Object->SetNumberField(TEXT("x"), Vector.X);
+		Object->SetNumberField(TEXT("y"), Vector.Y);
+		Object->SetNumberField(TEXT("z"), Vector.Z);
+		return MakeShared<FJsonValueObject>(Object);
+	}
+
+	TSharedPtr<FJsonValue> MakeRotatorJsonValue(const FRotator& Rotator)
+	{
+		TSharedPtr<FJsonObject> Object = MakeShared<FJsonObject>();
+		Object->SetNumberField(TEXT("pitch"), Rotator.Pitch);
+		Object->SetNumberField(TEXT("yaw"), Rotator.Yaw);
+		Object->SetNumberField(TEXT("roll"), Rotator.Roll);
+		return MakeShared<FJsonValueObject>(Object);
+	}
+
+	TSharedPtr<FJsonValue> MakeTransformJsonValue(const FTransform& Transform)
+	{
+		TSharedPtr<FJsonObject> Object = MakeShared<FJsonObject>();
+		Object->SetField(TEXT("location"), MakeVectorJsonValue(Transform.GetLocation()));
+		Object->SetField(TEXT("rotation"), MakeRotatorJsonValue(Transform.Rotator()));
+		Object->SetField(TEXT("scale"), MakeVectorJsonValue(Transform.GetScale3D()));
+		return MakeShared<FJsonValueObject>(Object);
+	}
+
+	bool TryReadVectorObject(const TSharedPtr<FJsonObject>& Object, FVector& OutVector, FString& OutReason)
+	{
+		double X = 0.0;
+		double Y = 0.0;
+		double Z = 0.0;
+		if (!Object.IsValid() ||
+			!Object->TryGetNumberField(TEXT("x"), X) ||
+			!Object->TryGetNumberField(TEXT("y"), Y) ||
+			!Object->TryGetNumberField(TEXT("z"), Z) ||
+			!FMath::IsFinite(X) ||
+			!FMath::IsFinite(Y) ||
+			!FMath::IsFinite(Z))
+		{
+			OutReason = TEXT("Expected a vector object with finite x, y, and z fields.");
+			return false;
+		}
+
+		OutVector = FVector(static_cast<float>(X), static_cast<float>(Y), static_cast<float>(Z));
+		return true;
+	}
+
+	bool TryReadRotatorObject(const TSharedPtr<FJsonObject>& Object, FRotator& OutRotator, FString& OutReason)
+	{
+		double Pitch = 0.0;
+		double Yaw = 0.0;
+		double Roll = 0.0;
+		if (!Object.IsValid() ||
+			!Object->TryGetNumberField(TEXT("pitch"), Pitch) ||
+			!Object->TryGetNumberField(TEXT("yaw"), Yaw) ||
+			!Object->TryGetNumberField(TEXT("roll"), Roll) ||
+			!FMath::IsFinite(Pitch) ||
+			!FMath::IsFinite(Yaw) ||
+			!FMath::IsFinite(Roll))
+		{
+			OutReason = TEXT("Expected a rotator object with finite pitch, yaw, and roll fields.");
+			return false;
+		}
+
+		OutRotator = FRotator(static_cast<float>(Pitch), static_cast<float>(Yaw), static_cast<float>(Roll));
+		return true;
+	}
+
+	bool TryReadTransformInput(const TSharedPtr<FJsonValue>& Value, FTransform& OutTransform, FString& OutReason)
+	{
+		if (!Value.IsValid() || Value->Type != EJson::Object)
+		{
+			OutReason = TEXT("Expected a transform object.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> Object = Value->AsObject();
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("Expected a transform object.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject>* LocationObject = nullptr;
+		const TSharedPtr<FJsonObject>* RotationObject = nullptr;
+		const TSharedPtr<FJsonObject>* ScaleObject = nullptr;
+		if (!Object->TryGetObjectField(TEXT("location"), LocationObject) ||
+			!Object->TryGetObjectField(TEXT("rotation"), RotationObject) ||
+			!Object->TryGetObjectField(TEXT("scale"), ScaleObject) ||
+			LocationObject == nullptr ||
+			RotationObject == nullptr ||
+			ScaleObject == nullptr)
+		{
+			OutReason = TEXT("Transform objects must include location, rotation, and scale objects.");
+			return false;
+		}
+
+		FVector Location = FVector::ZeroVector;
+		FVector Scale = FVector::OneVector;
+		FRotator Rotation = FRotator::ZeroRotator;
+		if (!TryReadVectorObject(*LocationObject, Location, OutReason) ||
+			!TryReadRotatorObject(*RotationObject, Rotation, OutReason) ||
+			!TryReadVectorObject(*ScaleObject, Scale, OutReason))
+		{
+			return false;
+		}
+
+		OutTransform = FTransform(Rotation, Location, Scale);
+		return true;
+	}
+
+	bool TryResolveStreamingLevelIndex(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& SelectorToken,
+		int32& OutIndex,
+		FString& OutPackageName,
+		FString& OutReason)
+	{
+		OutIndex = INDEX_NONE;
+		OutPackageName.Reset();
+
+		const TArray<TSharedPtr<FJsonValue>>* StreamingLevels = nullptr;
+		if (!Snapshot.IsValid() || !Snapshot->TryGetArrayField(TEXT("streaming_levels"), StreamingLevels) || StreamingLevels == nullptr)
+		{
+			OutReason = TEXT("World snapshot is missing streaming_levels.");
+			return false;
+		}
+
+		const FString DecodedSelector = DecodeJsonPointerToken(SelectorToken);
+		if (DecodedSelector.IsNumeric())
+		{
+			const int32 Index = FCString::Atoi(*DecodedSelector);
+			if (!StreamingLevels->IsValidIndex(Index))
+			{
+				OutReason = FString::Printf(TEXT("Streaming level index '%s' is out of range."), *DecodedSelector);
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue>& EntryValue = (*StreamingLevels)[Index];
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = FString::Printf(TEXT("Streaming level entry %d is invalid."), Index);
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> EntryObject = EntryValue->AsObject();
+			if (!EntryObject.IsValid() || !EntryObject->TryGetStringField(TEXT("package_name"), OutPackageName))
+			{
+				OutReason = FString::Printf(TEXT("Streaming level entry %d is missing package_name."), Index);
+				return false;
+			}
+
+			OutIndex = Index;
+			return true;
+		}
+
+		int32 MatchedIndex = INDEX_NONE;
+		FString MatchedPackageName;
+		for (int32 Index = 0; Index < StreamingLevels->Num(); ++Index)
+		{
+			const TSharedPtr<FJsonValue>& EntryValue = (*StreamingLevels)[Index];
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject> EntryObject = EntryValue->AsObject();
+			if (!EntryObject.IsValid())
+			{
+				continue;
+			}
+
+			FString PackageName;
+			if (!EntryObject->TryGetStringField(TEXT("package_name"), PackageName))
+			{
+				continue;
+			}
+
+			const bool bMatchesPackage = PackageName.Equals(DecodedSelector, ESearchCase::CaseSensitive);
+			const bool bMatchesAssetName = FPackageName::GetLongPackageAssetName(PackageName).Equals(DecodedSelector, ESearchCase::CaseSensitive);
+			if (!bMatchesPackage && !bMatchesAssetName)
+			{
+				continue;
+			}
+
+			if (MatchedIndex != INDEX_NONE)
+			{
+				OutReason = FString::Printf(
+					TEXT("Streaming level selector '%s' is ambiguous. Use an index or the full encoded package path such as '%s'."),
+					*DecodedSelector,
+					*EncodeJsonPointerToken(PackageName));
+				return false;
+			}
+
+			MatchedIndex = Index;
+			MatchedPackageName = PackageName;
+		}
+
+		if (MatchedIndex == INDEX_NONE)
+		{
+			OutReason = FString::Printf(TEXT("Streaming level '%s' was not found."), *DecodedSelector);
+			return false;
+		}
+
+		OutIndex = MatchedIndex;
+		OutPackageName = MatchedPackageName;
+		return true;
+	}
+
+	bool TryParseStreamingLevelRoute(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& Path,
+		FResolvedWorldRouteBinding& OutBinding,
+		FString& OutReason)
+	{
+		OutBinding = {};
+
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		TArray<FString> Tokens;
+		NormalizedPath.Mid(1).ParseIntoArray(Tokens, TEXT("/"), true);
+		if (Tokens.Num() != 4 ||
+			!Tokens[0].Equals(TEXT("streaming_levels"), ESearchCase::CaseSensitive) ||
+			!Tokens[2].Equals(TEXT("properties"), ESearchCase::CaseSensitive))
+		{
+			OutReason = TEXT("World streaming-level routes must be shaped like /streaming_levels/<LevelIndexOrEncodedPackage>/properties/<field>.");
+			return false;
+		}
+
+		int32 StreamingLevelIndex = INDEX_NONE;
+		FString StreamingLevelPackageName;
+		if (!TryResolveStreamingLevelIndex(Snapshot, Tokens[1], StreamingLevelIndex, StreamingLevelPackageName, OutReason))
+		{
+			return false;
+		}
+
+		const FString FieldToken = DecodeJsonPointerToken(Tokens[3]);
+		EWorldFieldKind FieldKind = EWorldFieldKind::StreamingShouldBeLoaded;
+		if (FieldToken.Equals(TEXT("should_be_loaded"), ESearchCase::CaseSensitive))
+		{
+			FieldKind = EWorldFieldKind::StreamingShouldBeLoaded;
+		}
+		else if (FieldToken.Equals(TEXT("should_be_visible"), ESearchCase::CaseSensitive))
+		{
+			FieldKind = EWorldFieldKind::StreamingShouldBeVisible;
+		}
+		else if (FieldToken.Equals(TEXT("should_be_visible_in_editor"), ESearchCase::CaseSensitive))
+		{
+			FieldKind = EWorldFieldKind::StreamingShouldBeVisibleInEditor;
+		}
+		else if (FieldToken.Equals(TEXT("level_transform"), ESearchCase::CaseSensitive))
+		{
+			FieldKind = EWorldFieldKind::StreamingLevelTransform;
+		}
+		else
+		{
+			OutReason = TEXT("Only should_be_loaded, should_be_visible, should_be_visible_in_editor, and level_transform are currently writable on existing streaming levels.");
+			return false;
+		}
+
+		OutBinding.RoutePath = NormalizedPath;
+		OutBinding.ObjectName = TEXT("streaming_levels");
+		OutBinding.ValueField = FieldToken;
+		OutBinding.StreamingLevelPackageName = StreamingLevelPackageName;
+		OutBinding.TargetKind = EWorldRouteTargetKind::StreamingLevel;
+		OutBinding.FieldKind = FieldKind;
+		OutBinding.StreamingLevelIndex = StreamingLevelIndex;
+		return true;
+	}
+
+	bool TryResolveRouteBinding(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& Path,
+		FResolvedWorldRouteBinding& OutBinding,
+		FString& OutReason)
+	{
+		OutBinding = {};
+		if (const FWorldRouteSpec* Spec = FindWorldSettingsRouteSpec(Path))
+		{
+			OutBinding.RoutePath = Spec->Path;
+			OutBinding.ObjectName = Spec->ObjectName;
+			OutBinding.ValueField = Spec->ValueField;
+			OutBinding.TargetKind = EWorldRouteTargetKind::WorldSettings;
+			OutBinding.FieldKind = Spec->FieldKind;
+			return true;
+		}
+
+		return TryParseStreamingLevelRoute(Snapshot, Path, OutBinding, OutReason);
+	}
+
 	bool TryCanonicalizeValue(
-		const FWorldRouteSpec& Spec,
+		const FResolvedWorldRouteBinding& Binding,
 		const TSharedPtr<FJsonValue>& InputValue,
 		TSharedPtr<FJsonValue>& OutValue,
 		FString& OutReason)
 	{
-		switch (Spec.FieldKind)
+		switch (Binding.FieldKind)
 		{
 		case EWorldFieldKind::EnableWorldBoundsChecks:
 		case EWorldFieldKind::GlobalGravitySet:
+		case EWorldFieldKind::StreamingShouldBeLoaded:
+		case EWorldFieldKind::StreamingShouldBeVisible:
+		case EWorldFieldKind::StreamingShouldBeVisibleInEditor:
 		{
 			bool bValue = false;
 			if (!TryReadBool(InputValue, bValue))
@@ -333,6 +683,7 @@ namespace
 			return true;
 		}
 		case EWorldFieldKind::KillZ:
+		case EWorldFieldKind::WorldGravityZ:
 		{
 			double NumberValue = 0.0;
 			if (!TryReadNumber(InputValue, NumberValue))
@@ -364,6 +715,17 @@ namespace
 				: MakeShared<FJsonValueString>(CanonicalPath);
 			return true;
 		}
+		case EWorldFieldKind::StreamingLevelTransform:
+		{
+			FTransform Transform = FTransform::Identity;
+			if (!TryReadTransformInput(InputValue, Transform, OutReason))
+			{
+				return false;
+			}
+
+			OutValue = MakeTransformJsonValue(Transform);
+			return true;
+		}
 		default:
 			OutReason = TEXT("Unsupported World patch field.");
 			return false;
@@ -381,44 +743,13 @@ namespace
 		for (const FUnrealAssistantWorldPatchStep& Step : Steps)
 		{
 			TSharedPtr<FJsonObject> TargetObject;
-			if (!TryGetTargetObject(OutPreviewSnapshot, *Step.RouteSpec, TargetObject))
+			if (!TryGetRootObject(OutPreviewSnapshot, Step.Binding, TargetObject))
 			{
-				OutReason = FString::Printf(TEXT("World preview snapshot is missing route '%s'."), Step.RouteSpec->Path);
+				OutReason = FString::Printf(TEXT("World preview snapshot is missing route '%s'."), *Step.Binding.RoutePath);
 				return false;
 			}
 
-			TargetObject->SetField(Step.RouteSpec->ValueField, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
-		}
-
-		return true;
-	}
-
-	bool TryExtractDesiredState(
-		const TSharedPtr<FJsonObject>& Snapshot,
-		FDesiredWorldSettingsState& OutState,
-		FString& OutReason)
-	{
-		TSharedPtr<FJsonObject> WorldSettings;
-		if (!TryGetObjectField(Snapshot, TEXT("world_settings"), WorldSettings))
-		{
-			OutReason = TEXT("World preview snapshot is missing world_settings.");
-			return false;
-		}
-
-		if (!WorldSettings->TryGetNumberField(TEXT("world_to_meters"), OutState.WorldToMeters) ||
-			!WorldSettings->TryGetBoolField(TEXT("enable_world_bounds_checks"), OutState.bEnableWorldBoundsChecks) ||
-			!WorldSettings->TryGetNumberField(TEXT("kill_z"), OutState.KillZ) ||
-			!WorldSettings->TryGetBoolField(TEXT("global_gravity_set"), OutState.bGlobalGravitySet) ||
-			!WorldSettings->TryGetStringField(TEXT("default_game_mode"), OutState.DefaultGameModePath))
-		{
-			OutReason = TEXT("World preview snapshot is missing one or more writable world_settings fields.");
-			return false;
-		}
-
-		if (OutState.WorldToMeters <= 0.0)
-		{
-			OutReason = TEXT("World preview snapshot has an invalid world_settings.world_to_meters.");
-			return false;
+			TargetObject->SetField(Step.Binding.ValueField, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
 		}
 
 		return true;
@@ -426,29 +757,30 @@ namespace
 
 	void AddStepIfChanged(
 		TArray<FUnrealAssistantJsonPatchChange>& OutChanges,
-		const FWorldRouteSpec& Spec,
-		const TSharedPtr<FJsonValue>& OldValue,
-		const TSharedPtr<FJsonValue>& NewValue)
+		const FUnrealAssistantWorldPatchStep& Step)
 	{
-		if (UnrealAssistant::Patching::AreJsonValuesEqual(OldValue, NewValue))
+		if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
 		{
 			return;
 		}
 
 		FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
 		Change.Op = TEXT("replace");
-		Change.Path = Spec.Path;
-		Change.Before = UnrealAssistant::Patching::CloneJsonValue(OldValue);
-		Change.After = UnrealAssistant::Patching::CloneJsonValue(NewValue);
+		Change.Path = Step.Binding.RoutePath;
+		Change.Before = UnrealAssistant::Patching::CloneJsonValue(Step.OldValue);
+		Change.After = UnrealAssistant::Patching::CloneJsonValue(Step.NewValue);
 	}
 
-	bool DoWritableRouteValuesMatch(const TSharedPtr<FJsonObject>& LeftSnapshot, const TSharedPtr<FJsonObject>& RightSnapshot)
+	bool DoWritableRouteValuesMatch(
+		const TArray<FUnrealAssistantWorldPatchStep>& Steps,
+		const TSharedPtr<FJsonObject>& LeftSnapshot,
+		const TSharedPtr<FJsonObject>& RightSnapshot)
 	{
-		for (const FWorldRouteSpec& Spec : WorldRouteSpecs)
+		for (const FUnrealAssistantWorldPatchStep& Step : Steps)
 		{
 			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
-				GetCurrentValue(LeftSnapshot, Spec),
-				GetCurrentValue(RightSnapshot, Spec)))
+				GetCurrentValue(LeftSnapshot, Step.Binding),
+				GetCurrentValue(RightSnapshot, Step.Binding)))
 			{
 				return false;
 			}
@@ -481,21 +813,22 @@ namespace
 				return false;
 			}
 
-			const FWorldRouteSpec* RouteSpec = FindRouteSpec(Operation.Path);
-			if (RouteSpec == nullptr)
+			FResolvedWorldRouteBinding Binding;
+			FString ResolveReason;
+			if (!TryResolveRouteBinding(BeforeSnapshot, Operation.Path, Binding, ResolveReason))
 			{
 				OutErrors.Add(MakePatchError(
 					TEXT("INVALID_PATCH_PATH"),
-					FString::Printf(TEXT("World route '%s' is not currently writable."), *Operation.Path),
+					ResolveReason,
 					AssetData.PackageName.ToString(),
 					Operation.Path,
-					TEXT("Use one of the active World /world_settings routes. defaults summaries and streaming-level configuration remain declaration-only for now.")));
+					TEXT("Use supported /world_settings routes or /streaming_levels/<LevelIndexOrEncodedPackage>/properties/<field> for existing streaming levels.")));
 				return false;
 			}
 
 			TSharedPtr<FJsonValue> CanonicalValue;
 			FString CanonicalReason;
-			if (!TryCanonicalizeValue(*RouteSpec, Operation.Value, CanonicalValue, CanonicalReason))
+			if (!TryCanonicalizeValue(Binding, Operation.Value, CanonicalValue, CanonicalReason))
 			{
 				OutErrors.Add(MakePatchError(
 					TEXT("INVALID_PATCH_VALUE"),
@@ -505,15 +838,15 @@ namespace
 				return false;
 			}
 
-			const TSharedPtr<FJsonValue> OldValue = GetCurrentValue(BeforeSnapshot, *RouteSpec);
+			const TSharedPtr<FJsonValue> OldValue = GetCurrentValue(BeforeSnapshot, Binding);
 			if (UnrealAssistant::Patching::AreJsonValuesEqual(OldValue, CanonicalValue))
 			{
-				OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current World value and was skipped."), *Operation.Path));
+				OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current World value and was skipped."), *Binding.RoutePath));
 				continue;
 			}
 
 			FUnrealAssistantWorldPatchStep& Step = OutSteps.AddDefaulted_GetRef();
-			Step.RouteSpec = RouteSpec;
+			Step.Binding = MoveTemp(Binding);
 			Step.OldValue = OldValue;
 			Step.NewValue = CanonicalValue;
 		}
@@ -521,7 +854,93 @@ namespace
 		return true;
 	}
 
-	bool TryApplyDesiredState(UWorld* World, const FDesiredWorldSettingsState& DesiredState, FString& OutReason)
+	ULevelStreaming* FindStreamingLevelByPackageName(UWorld* World, const FString& PackageName)
+	{
+		if (World == nullptr)
+		{
+			return nullptr;
+		}
+
+		for (ULevelStreaming* StreamingLevel : World->GetStreamingLevels())
+		{
+			if (StreamingLevel != nullptr && StreamingLevel->GetWorldAssetPackageName().Equals(PackageName, ESearchCase::CaseSensitive))
+			{
+				return StreamingLevel;
+			}
+		}
+
+		return nullptr;
+	}
+
+	bool TrySetBoolProperty(UObject* Object, const TCHAR* PropertyName, bool bValue, FString& OutReason)
+	{
+		if (Object == nullptr)
+		{
+			OutReason = TEXT("Target object is null.");
+			return false;
+		}
+
+		FBoolProperty* Property = FindFProperty<FBoolProperty>(Object->GetClass(), PropertyName);
+		if (Property == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Bool property '%s' was not found on %s."), PropertyName, *Object->GetClass()->GetName());
+			return false;
+		}
+
+		Property->SetPropertyValue_InContainer(Object, bValue);
+		return true;
+	}
+
+	bool TrySetFloatProperty(UObject* Object, const TCHAR* PropertyName, double Value, FString& OutReason)
+	{
+		if (Object == nullptr)
+		{
+			OutReason = TEXT("Target object is null.");
+			return false;
+		}
+
+		if (FFloatProperty* FloatProperty = FindFProperty<FFloatProperty>(Object->GetClass(), PropertyName))
+		{
+			FloatProperty->SetPropertyValue_InContainer(Object, static_cast<float>(Value));
+			return true;
+		}
+
+		if (FDoubleProperty* DoubleProperty = FindFProperty<FDoubleProperty>(Object->GetClass(), PropertyName))
+		{
+			DoubleProperty->SetPropertyValue_InContainer(Object, Value);
+			return true;
+		}
+
+		OutReason = FString::Printf(TEXT("Numeric property '%s' was not found on %s."), PropertyName, *Object->GetClass()->GetName());
+		return false;
+	}
+
+	bool TrySetTransformProperty(UObject* Object, const TCHAR* PropertyName, const FTransform& Transform, FString& OutReason)
+	{
+		if (Object == nullptr)
+		{
+			OutReason = TEXT("Target object is null.");
+			return false;
+		}
+
+		FStructProperty* Property = FindFProperty<FStructProperty>(Object->GetClass(), PropertyName);
+		if (Property == nullptr || Property->Struct != TBaseStructure<FTransform>::Get())
+		{
+			OutReason = FString::Printf(TEXT("Transform property '%s' was not found on %s."), PropertyName, *Object->GetClass()->GetName());
+			return false;
+		}
+
+		if (FTransform* TargetTransform = Property->ContainerPtrToValuePtr<FTransform>(Object))
+		{
+			*TargetTransform = Transform;
+			return true;
+		}
+
+		OutReason = FString::Printf(TEXT("Transform property '%s' could not be updated on %s."), PropertyName, *Object->GetClass()->GetName());
+		return false;
+	}
+
+	bool TryApplyPatchSteps(UWorld* World, const TArray<FUnrealAssistantWorldPatchStep>& Steps, FString& OutReason)
 	{
 		if (World == nullptr)
 		{
@@ -536,24 +955,142 @@ namespace
 			return false;
 		}
 
-		TSubclassOf<AGameModeBase> DefaultGameModeClass;
-		FString CanonicalGameModePath;
-		if (!TryResolveGameModeClassReference(DesiredState.DefaultGameModePath, DefaultGameModeClass, CanonicalGameModePath, OutReason))
+		bool bTouchedWorld = false;
+		bool bTouchedWorldSettings = false;
+		TSet<ULevelStreaming*> TouchedStreamingLevels;
+
+		for (const FUnrealAssistantWorldPatchStep& Step : Steps)
 		{
-			return false;
+			if (!bTouchedWorld)
+			{
+				World->Modify();
+				bTouchedWorld = true;
+			}
+
+			if (Step.Binding.TargetKind == EWorldRouteTargetKind::WorldSettings)
+			{
+				if (!bTouchedWorldSettings)
+				{
+					WorldSettings->Modify();
+					WorldSettings->PreEditChange(nullptr);
+					bTouchedWorldSettings = true;
+				}
+
+				switch (Step.Binding.FieldKind)
+				{
+				case EWorldFieldKind::WorldToMeters:
+					WorldSettings->WorldToMeters = static_cast<float>(Step.NewValue->AsNumber());
+					break;
+				case EWorldFieldKind::EnableWorldBoundsChecks:
+					WorldSettings->bEnableWorldBoundsChecks = Step.NewValue->AsBool();
+					break;
+				case EWorldFieldKind::KillZ:
+					WorldSettings->KillZ = static_cast<float>(Step.NewValue->AsNumber());
+					break;
+				case EWorldFieldKind::GlobalGravitySet:
+					WorldSettings->bGlobalGravitySet = Step.NewValue->AsBool();
+					break;
+				case EWorldFieldKind::WorldGravityZ:
+					if (!TrySetFloatProperty(WorldSettings, TEXT("GlobalGravityZ"), Step.NewValue->AsNumber(), OutReason))
+					{
+						return false;
+					}
+					break;
+				case EWorldFieldKind::DefaultGameMode:
+				{
+					TSubclassOf<AGameModeBase> DefaultGameModeClass;
+					FString CanonicalGameModePath;
+					const FString GameModePath = Step.NewValue.IsValid() ? Step.NewValue->AsString() : FString();
+					if (!TryResolveGameModeClassReference(GameModePath, DefaultGameModeClass, CanonicalGameModePath, OutReason))
+					{
+						return false;
+					}
+
+					WorldSettings->DefaultGameMode = DefaultGameModeClass;
+					break;
+				}
+				default:
+					OutReason = FString::Printf(TEXT("Unsupported WorldSettings patch field for route '%s'."), *Step.Binding.RoutePath);
+					return false;
+				}
+
+				continue;
+			}
+
+			ULevelStreaming* StreamingLevel = FindStreamingLevelByPackageName(World, Step.Binding.StreamingLevelPackageName);
+			if (StreamingLevel == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Streaming level '%s' could not be resolved in the live World."), *Step.Binding.StreamingLevelPackageName);
+				return false;
+			}
+
+			if (!TouchedStreamingLevels.Contains(StreamingLevel))
+			{
+				StreamingLevel->Modify();
+				StreamingLevel->PreEditChange(nullptr);
+				TouchedStreamingLevels.Add(StreamingLevel);
+			}
+
+			switch (Step.Binding.FieldKind)
+			{
+			case EWorldFieldKind::StreamingShouldBeLoaded:
+				if (!TrySetBoolProperty(StreamingLevel, TEXT("bShouldBeLoaded"), Step.NewValue->AsBool(), OutReason))
+				{
+					return false;
+				}
+				break;
+			case EWorldFieldKind::StreamingShouldBeVisible:
+				if (!TrySetBoolProperty(StreamingLevel, TEXT("bShouldBeVisible"), Step.NewValue->AsBool(), OutReason))
+				{
+					return false;
+				}
+				break;
+			case EWorldFieldKind::StreamingShouldBeVisibleInEditor:
+				if (!TrySetBoolProperty(StreamingLevel, TEXT("bShouldBeVisibleInEditor"), Step.NewValue->AsBool(), OutReason))
+				{
+					return false;
+				}
+				break;
+			case EWorldFieldKind::StreamingLevelTransform:
+			{
+				FTransform Transform = FTransform::Identity;
+				if (!TryReadTransformInput(Step.NewValue, Transform, OutReason))
+				{
+					return false;
+				}
+
+				if (!TrySetTransformProperty(StreamingLevel, TEXT("LevelTransform"), Transform, OutReason))
+				{
+					return false;
+				}
+				break;
+			}
+			default:
+				OutReason = FString::Printf(TEXT("Unsupported streaming-level patch field for route '%s'."), *Step.Binding.RoutePath);
+				return false;
+			}
 		}
 
-		World->Modify();
-		WorldSettings->Modify();
-		WorldSettings->PreEditChange(nullptr);
-		WorldSettings->WorldToMeters = static_cast<float>(DesiredState.WorldToMeters);
-		WorldSettings->bEnableWorldBoundsChecks = DesiredState.bEnableWorldBoundsChecks;
-		WorldSettings->KillZ = static_cast<float>(DesiredState.KillZ);
-		WorldSettings->bGlobalGravitySet = DesiredState.bGlobalGravitySet;
-		WorldSettings->DefaultGameMode = DefaultGameModeClass;
-		WorldSettings->PostEditChange();
-		WorldSettings->MarkPackageDirty();
-		World->MarkPackageDirty();
+		if (bTouchedWorldSettings)
+		{
+			WorldSettings->PostEditChange();
+			WorldSettings->MarkPackageDirty();
+		}
+
+		for (ULevelStreaming* StreamingLevel : TouchedStreamingLevels)
+		{
+			if (StreamingLevel != nullptr)
+			{
+				StreamingLevel->PostEditChange();
+				StreamingLevel->MarkPackageDirty();
+			}
+		}
+
+		if (bTouchedWorld)
+		{
+			World->MarkPackageDirty();
+		}
+
 		return true;
 	}
 
@@ -585,7 +1122,7 @@ namespace
 		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
 		for (const FUnrealAssistantWorldPatchStep& Step : PatchSteps)
 		{
-			AddStepIfChanged(DiffChanges, *Step.RouteSpec, Step.OldValue, Step.NewValue);
+			AddStepIfChanged(DiffChanges, Step);
 		}
 
 		OutResult.PlannedChangeCount = DiffChanges.Num();
@@ -613,19 +1150,11 @@ namespace
 			return true;
 		}
 
-		FDesiredWorldSettingsState DesiredState;
-		FString DesiredStateReason;
-		if (!TryExtractDesiredState(OutResult.AfterPreviewSnapshot, DesiredState, DesiredStateReason))
-		{
-			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), DesiredStateReason, AssetData.PackageName.ToString(), TEXT("preview")));
-			return false;
-		}
-
 		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
 		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
 
 		FString ApplyReason;
-		if (!TryApplyDesiredState(World, DesiredState, ApplyReason))
+		if (!TryApplyPatchSteps(World, PatchSteps, ApplyReason))
 		{
 			Transaction.Cancel();
 			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply")));
@@ -655,7 +1184,7 @@ namespace
 			return false;
 		}
 
-		if (!DoWritableRouteValuesMatch(OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot))
+		if (!DoWritableRouteValuesMatch(PatchSteps, OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot))
 		{
 			OutResult.Warnings.Add(TEXT("Live World result differs from the dry-run preview snapshot after save."));
 		}
