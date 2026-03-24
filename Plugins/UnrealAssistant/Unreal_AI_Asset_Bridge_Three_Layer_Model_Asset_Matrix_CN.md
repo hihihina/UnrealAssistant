@@ -390,11 +390,11 @@
 ### `CurveLinearColor`
 
 - 真实输出块：`metadata`、`defaults`、`adjustments`、`curves`、`editor_state`。`curves` 里真实按 `r/g/b/a` 四条曲线展开。
-- 第 1 层真实内容：色彩调整参数、普通描述字段。
+- 第 1 层真实内容：`adjust_hue`、`adjust_saturation`、`adjust_brightness`、`adjust_brightness_curve`、`adjust_vibrance`、`adjust_min_alpha`、`adjust_max_alpha`。`defaults` 里的 `channel_count`、`total_key_count`、`has_any_data`、`has_alpha_keys`、`time_range`、`key_counts` 都是导出摘要，不进入 Layer 1 writer。
 - 第 2 层真实内容：RGBA 四条曲线的 Key 集合。
 - 第 3 层真实内容：Cook 后查表缓存、派生曲线缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，声明根已拆到 `/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`，但 `can_patch=false`。
-- 未初始化项与原因：结构对象已经分层得很清楚，但目前还没有真正的曲线 key writer。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/adjustments`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 `adjust_hue`、`adjust_vibrance`、`adjust_min_alpha` 的 live 写入与回滚。
+- 未初始化项与原因：`curves.r/g/b/a` 仍然属于 Layer 2 declaration-only，因为曲线 Key 集合不只是字段改值，还涉及时间点、插值、切线、权重和顺序结构；`defaults` 继续作为导出摘要由真实导出自动更新，而不是伪装成 Layer 1 可写字段。
 
 ---
 
@@ -443,8 +443,8 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -458,13 +458,14 @@
 - `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。
 - `BlendSpace` Layer 1：`/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/*`、`/axis_settings/axis_y/*`。
 - `CurveFloat` Layer 1：`/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap`。
+- `CurveLinearColor` Layer 1：`/adjustments/adjust_hue`、`/adjustments/adjust_saturation`、`/adjustments/adjust_brightness`、`/adjustments/adjust_brightness_curve`、`/adjustments/adjust_vibrance`、`/adjustments/adjust_min_alpha`、`/adjustments/adjust_max_alpha`。
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
-- Layer 1 无正式 writer：例如 `Material`、`MaterialFunction`、`MaterialParameterCollection`、`CurveLinearColor` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
+- Layer 1 无正式 writer：例如 `Material`、`MaterialFunction`、`MaterialParameterCollection` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
 - Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
 - 导出块与声明路由未完全对齐：`Skeleton:/slots`、`PhysicsAsset:/profiles`、`StaticMesh:/simple_collision`、`SkeletalMesh:/named_elements`、`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。

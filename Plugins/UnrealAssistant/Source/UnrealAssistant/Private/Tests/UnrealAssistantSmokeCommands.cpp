@@ -8,6 +8,7 @@
 #include "BehaviorTree/Composites/BTComposite_Sequence.h"
 #include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
+#include "Curves/CurveLinearColor.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "UnrealAssistantLog.h"
@@ -17,6 +18,8 @@ namespace
 	constexpr const TCHAR* BehaviorTreePackagePath = TEXT("/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode");
 	constexpr const TCHAR* BehaviorTreeObjectPath = TEXT("/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode.BT_UnrealAssistantSmokeNode");
 	constexpr const TCHAR* BlackboardObjectPath = TEXT("/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke.BB_UnrealAssistantSmoke");
+	constexpr const TCHAR* CurveLinearColorPackagePath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke");
+	constexpr const TCHAR* CurveLinearColorObjectPath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke.CLC_UnrealAssistantSmoke");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -145,8 +148,83 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	UCurveLinearColor* LoadOrCreateCurveLinearColorAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UCurveLinearColor* ExistingAsset = LoadObject<UCurveLinearColor>(nullptr, CurveLinearColorObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UPackage* Package = CreatePackage(CurveLinearColorPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for CurveLinearColor smoke asset."), CurveLinearColorPackagePath);
+			return nullptr;
+		}
+
+		UCurveLinearColor* NewAsset = NewObject<UCurveLinearColor>(
+			Package,
+			UCurveLinearColor::StaticClass(),
+			FName(TEXT("CLC_UnrealAssistantSmoke")),
+			RF_Public | RF_Standalone | RF_Transactional);
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate CurveLinearColor smoke asset in package '%s'."), CurveLinearColorPackagePath);
+			return nullptr;
+		}
+
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureCurveLinearColorSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UCurveLinearColor* CurveAsset = LoadOrCreateCurveLinearColorAsset(bCreatedAsset);
+		if (CurveAsset == nullptr)
+		{
+			return;
+		}
+
+		CurveAsset->Modify();
+		CurveAsset->PreEditChange(nullptr);
+		CurveAsset->AdjustHue = 24.0f;
+		CurveAsset->AdjustSaturation = 0.85f;
+		CurveAsset->AdjustBrightness = 0.70f;
+		CurveAsset->AdjustBrightnessCurve = 0.90f;
+		CurveAsset->AdjustVibrance = 0.30f;
+		CurveAsset->AdjustMinAlpha = 0.15f;
+		CurveAsset->AdjustMaxAlpha = 0.95f;
+		CurveAsset->PostEditChange();
+		CurveAsset->OnCurveChanged(CurveAsset->GetCurves());
+		CurveAsset->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(CurveAsset, TEXT("CurveLinearColor smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save CurveLinearColor smoke asset '%s': %s"), CurveLinearColorObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("CurveLinearColor smoke asset ready: %s (%s)"),
+			CurveLinearColorObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
 		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
 		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureBehaviorTreeSmokeAsset));
+
+	FAutoConsoleCommand CreateCurveLinearColorSmokeCommand(
+		TEXT("UnrealAssistant.CreateCurveLinearColorSmoke"),
+		TEXT("Create or refresh a CurveLinearColor smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureCurveLinearColorSmokeAsset));
 }

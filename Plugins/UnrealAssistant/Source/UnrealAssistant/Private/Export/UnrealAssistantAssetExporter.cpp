@@ -2412,21 +2412,34 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeCurveLinearColorThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("color adjustment parameters"),
-						TEXT("general descriptive fields")
+						TEXT("color adjustment parameters")
 					},
 					{
-						TEXT("/defaults/<field>"),
+						TEXT("/adjustments/adjust_hue"),
+						TEXT("/adjustments/adjust_saturation"),
+						TEXT("/adjustments/adjust_brightness"),
+						TEXT("/adjustments/adjust_brightness_curve"),
+						TEXT("/adjustments/adjust_vibrance"),
+						TEXT("/adjustments/adjust_min_alpha"),
+						TEXT("/adjustments/adjust_max_alpha"),
 						TEXT("/adjustments/<field>")
 					},
-					{},
-					TEXT("CurveLinearColor layer-1 routes are declared only.")
+					{
+						TEXT("/adjustments/adjust_hue"),
+						TEXT("/adjustments/adjust_saturation"),
+						TEXT("/adjustments/adjust_brightness"),
+						TEXT("/adjustments/adjust_brightness_curve"),
+						TEXT("/adjustments/adjust_vibrance"),
+						TEXT("/adjustments/adjust_min_alpha"),
+						TEXT("/adjustments/adjust_max_alpha")
+					},
+					TEXT("CurveLinearColor now has a live layer-1 writer for color adjustment parameters. defaults fields such as channel_count, total_key_count, has_any_data, has_alpha_keys, time_range, and key_counts remain export-driven summaries, while per-channel curve key collections stay in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2451,7 +2464,7 @@ namespace
 						TEXT("derived curve cache")
 					})
 			},
-			TEXT("CurveLinearColor is now initialized into the three-layer model.")
+			TEXT("CurveLinearColor now has an executable layer-1 writer while per-channel curve key editing remains declaration-only.")
 		);
 	}
 
@@ -2988,14 +3001,15 @@ namespace
 				TEXT("CurveLinearColor"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
 					TEXT("/adjustments"),
 					TEXT("/curves/r"),
 					TEXT("/curves/g"),
 					TEXT("/curves/b"),
 					TEXT("/curves/a")
 				},
-				{},
+				{
+					TEXT("/adjustments")
+				},
 				MakeCurveLinearColorThreeLayerModel());
 		}
 

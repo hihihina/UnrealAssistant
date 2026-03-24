@@ -11,6 +11,18 @@
 
 ## 当前推进记录
 
+- 2026-03-24 `CurveLinearColor` 已完成 Layer 1 收口，`/adjustments` 下的色彩调整参数已经接入 writer，`/curves/r|g|b|a` 继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/adjustments/adjust_hue`
+  `/adjustments/adjust_saturation`
+  `/adjustments/adjust_brightness`
+  `/adjustments/adjust_brightness_curve`
+  `/adjustments/adjust_vibrance`
+  `/adjustments/adjust_min_alpha`
+  `/adjustments/adjust_max_alpha`
+- 已完成编译、inspect 复查、真实 smoke 资产创建、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke` 上 `adjust_hue`、`adjust_vibrance`、`adjust_min_alpha` 的 live 写入与回滚。
+- 本轮同时修正了三层声明与真实导出块的错位：`defaults` 中的 `channel_count`、`total_key_count`、`has_any_data`、`has_alpha_keys`、`time_range`、`key_counts` 继续保留为只读导出摘要，真正的 Layer 1 只开放 `/adjustments`；当前 preview/live 唯一保留的差异仍是真实 apply 后 `editor_state.is_dirty` 会变成 `true`。
 - 2026-03-24 `CurveFloat` 已完成 Layer 1 收口，`keys` 结构编辑继续保留在 Layer 2 declaration-only。
 - 已激活路由：
   `/defaults/is_event_curve`
@@ -209,6 +221,7 @@
 -  Texture2D 2ffaa34：Layer 1 已可写，且没有独立 Layer 2，属于比较完整的属性型闭环。
 -  TextureRenderTarget2D：Layer 1 已完成收口，`/defaults` 与 `/sampling` 下的安全路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；当前不需要再回头重做现有 Layer 1。
 -  CurveFloat：Layer 1 已完成收口，`/defaults` 下的事件曲线标记、默认值和前后 Infinity Extrap 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；后续只需要继续做 `keys` 的 Layer 2 结构 writer，而不是回头重做现有 Layer 1。
+-  CurveLinearColor：Layer 1 已完成收口，`/adjustments` 下的色彩调整参数路由已接入 writer，并已完成真实 apply/revert 烟测；`/curves/r|g|b|a` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
@@ -226,7 +239,7 @@
 
 -  WidgetBlueprint：已有选定默认值（`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`）、控件属性链（`/widget_tree/widgets/<widget>/properties/...`）、Slot 布局属性链（`/widget_tree/widgets/<widget>/slot/properties/...`）写入；`defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 仍是只读导出项；结构层如 widget_tree 增删改排布、绑定、动画结构仍未接通。
 
-**C 类：Layer 1 已启动，但现在只接通了首批字段，属于“部分完成”**
+**C 类：此前的“部分完成资产”已全部补完，当前为空**
 
 
 **D 类：只有三层模型声明，Layer 1 还没真正开始**
@@ -239,7 +252,6 @@
 -  SkeletalMesh
 -  Skeleton
 -  PhysicsAsset
--  CurveLinearColor
 -  LevelSequence
 -  NiagaraSystem
 -  NiagaraEmitter
@@ -255,13 +267,13 @@
 推荐路线
 
 冻结 A 类
-先补完 C 类
+当前 C 类已清空
 再收口 B 类
 最后开 D 类
 这样最快，因为：
 
 A 类已经基本成型，再动收益很低。
-C 类已经有 dispatcher、writer、审计、回滚骨架，继续补字段最省时间。
+C 类当前已经补完，不再作为独立排期桶。
 B 类虽然复杂，但已经有历史写能力，属于“统一收口”而不是从零开始。
 D 类里很多资产还只有声明，直接做会分散精力。
 具体执行顺序
@@ -272,6 +284,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
+当前执行位置：第四批已完成 `CurveLinearColor`，下一项是 `MaterialParameterCollection`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。
@@ -280,6 +293,5 @@ D 类里很多资产还只有声明，直接做会分散精力。
 只有在多个资产明显共用同一套 helper 时，才允许先插一个小的基础设施提交，否则就跟着第一个资产一起落地。
 如果按这条路线走，第一阶段的最优目标
 
-先把 C 类全部从“部分 Layer 1”推进到“完整 Layer 1”。
-做完后，系统里大多数常见可编辑资产都会进入“可稳定写、可审计、可回滚”的状态。
-然后再去处理 B/D，返工会比现在小很多。
+当前已经完成 C 类清零，系统里大多数常见可编辑资产已经进入“可稳定写、可审计、可回滚”的状态。
+下一阶段按第四批开始继续推进 D 类起步组，再回头处理 B 类统一结构收口。
