@@ -1,6 +1,7 @@
 #include "Patching/UnrealAssistantAssetPatchDispatcher.h"
 
 #include "Animation/UnrealAssistantAnimMontageWriter.h"
+#include "Animation/UnrealAssistantAnimSequenceWriter.h"
 #include "Animation/UnrealAssistantBlendSpaceWriter.h"
 #include "AI/UnrealAssistantBehaviorTreeWriter.h"
 #include "AI/UnrealAssistantBlackboardDataWriter.h"
@@ -16,6 +17,7 @@
 #include "Widget/UnrealAssistantWidgetBlueprintWriter.h"
 #include "WidgetBlueprint.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
 #include "Engine/DataAsset.h"
 #include "Engine/Blueprint.h"
@@ -32,6 +34,7 @@ namespace
 	constexpr const TCHAR* BlueprintAssetClass = TEXT("/Script/Engine.Blueprint");
 	constexpr const TCHAR* AnimBlueprintAssetClass = TEXT("/Script/Engine.AnimBlueprint");
 	constexpr const TCHAR* AnimMontageAssetClass = TEXT("/Script/Engine.AnimMontage");
+	constexpr const TCHAR* AnimSequenceAssetClass = TEXT("/Script/Engine.AnimSequence");
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
 	constexpr const TCHAR* BehaviorTreeAssetClass = TEXT("/Script/AIModule.BehaviorTree");
 	constexpr const TCHAR* BlackboardDataAssetClass = TEXT("/Script/AIModule.BlackboardData");
@@ -81,7 +84,7 @@ namespace
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == AnimMontageAssetClass || AssetClass == BlendSpaceAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || AssetClass == BehaviorTreeAssetClass || AssetClass == StateTreeAssetClass || IsPatchableBlackboardData(AssetData) || IsPatchablePrimaryDataAsset(AssetData) || IsPatchableDataAsset(AssetData);
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == AnimMontageAssetClass || AssetClass == AnimSequenceAssetClass || AssetClass == BlendSpaceAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || AssetClass == BehaviorTreeAssetClass || AssetClass == StateTreeAssetClass || IsPatchableBlackboardData(AssetData) || IsPatchablePrimaryDataAsset(AssetData) || IsPatchableDataAsset(AssetData);
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -172,6 +175,32 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		return FUnrealAssistantAnimMontageWriter::ExecutePatch(
 			AssetData,
 			AnimMontage,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
+	if (AssetClass == AnimSequenceAssetClass)
+	{
+		UAnimSequence* AnimSequence = Cast<UAnimSequence>(AssetData.GetAsset());
+		if (AnimSequence == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("AnimSequence asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the AnimSequence once in the editor or ensure it loads cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantAnimSequenceWriter::ExecutePatch(
+			AssetData,
+			AnimSequence,
 			PatchOperations,
 			bDryRun,
 			RequestId,
@@ -445,7 +474,7 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		FString::Printf(TEXT("Asset '%s' is not supported by the current patch dispatcher."), *AssetData.PackageName.ToString()),
 		AssetData.PackageName.ToString(),
 		TEXT("asset_path"),
-		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, AnimMontage, BlendSpace, MaterialInstance, Texture2D, InputAction, InputMappingContext, BehaviorTree, StateTree, BlackboardData, DataAsset, and PrimaryDataAsset assets.")
+		TEXT("Patch support is currently enabled for Blueprint, AnimBlueprint, WidgetBlueprint, AnimMontage, AnimSequence, BlendSpace, MaterialInstance, Texture2D, InputAction, InputMappingContext, BehaviorTree, StateTree, BlackboardData, DataAsset, and PrimaryDataAsset assets.")
 	};
 	return false;
 }

@@ -1191,25 +1191,49 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeAnimSequenceThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("rate_scale"),
+						TEXT("play rate"),
+						TEXT("interpolation mode"),
+						TEXT("retarget source"),
 						TEXT("additive configuration"),
 						TEXT("root motion configuration"),
-						TEXT("retarget source"),
 						TEXT("general sequence settings")
 					},
 					{
+						TEXT("/defaults/rate_scale"),
+						TEXT("/defaults/interpolation"),
+						TEXT("/defaults/retarget_source"),
+						TEXT("/additive/type"),
+						TEXT("/additive/ref_pose_type"),
+						TEXT("/additive/ref_frame_index"),
+						TEXT("/additive/ref_pose_sequence"),
+						TEXT("/root_motion/enable_root_motion"),
+						TEXT("/root_motion/root_motion_root_lock"),
+						TEXT("/root_motion/force_root_lock"),
+						TEXT("/root_motion/use_normalized_root_motion_scale"),
 						TEXT("/defaults/<field>"),
 						TEXT("/additive/<field>"),
 						TEXT("/root_motion/<field>")
 					},
-					{},
-					TEXT("AnimSequence property-layer routes are declared only.")
+					{
+						TEXT("/defaults/rate_scale"),
+						TEXT("/defaults/interpolation"),
+						TEXT("/defaults/retarget_source"),
+						TEXT("/additive/type"),
+						TEXT("/additive/ref_pose_type"),
+						TEXT("/additive/ref_frame_index"),
+						TEXT("/additive/ref_pose_sequence"),
+						TEXT("/root_motion/enable_root_motion"),
+						TEXT("/root_motion/root_motion_root_lock"),
+						TEXT("/root_motion/force_root_lock"),
+						TEXT("/root_motion/use_normalized_root_motion_scale")
+					},
+					TEXT("AnimSequence now has a live layer-1 writer for defaults, additive configuration, and root motion configuration. notifies, sync markers, curves, and attribute tracks remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1227,7 +1251,7 @@ namespace
 						TEXT("/attribute_tracks")
 					},
 					{},
-					TEXT("AnimSequence structural edits remain disabled until the writer and rollback flow are formalized.")
+					TEXT("AnimSequence structural edits remain disabled until the dedicated writer, audit snapshots, and rollback path are implemented.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1237,7 +1261,7 @@ namespace
 						TEXT("platform-derived animation caches")
 					})
 			},
-			TEXT("AnimSequence is now declared under the three-layer model with no active write routes yet.")
+			TEXT("AnimSequence now has an executable layer-1 writer for defaults, additive, and root motion settings while structural editing remains declaration-only.")
 		);
 	}
 
@@ -2789,7 +2813,11 @@ namespace
 					TEXT("/curves"),
 					TEXT("/attribute_tracks")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/additive"),
+					TEXT("/root_motion")
+				},
 				MakeAnimSequenceThreeLayerModel());
 		}
 
