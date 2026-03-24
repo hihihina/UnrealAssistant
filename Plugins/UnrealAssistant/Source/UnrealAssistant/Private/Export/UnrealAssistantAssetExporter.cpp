@@ -1244,11 +1244,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeBlendSpaceThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("axis settings"),
 						TEXT("interpolation speed"),
@@ -1257,11 +1257,38 @@ namespace
 						TEXT("general descriptive fields")
 					},
 					{
+						TEXT("/defaults/loop"),
+						TEXT("/defaults/allow_marker_based_sync"),
+						TEXT("/defaults/target_weight_interpolation_speed_per_sec"),
+						TEXT("/axis_settings/axis_x/name"),
+						TEXT("/axis_settings/axis_x/min"),
+						TEXT("/axis_settings/axis_x/max"),
+						TEXT("/axis_settings/axis_x/grid_num"),
+						TEXT("/axis_settings/axis_x/wrap_input"),
+						TEXT("/axis_settings/axis_y/name"),
+						TEXT("/axis_settings/axis_y/min"),
+						TEXT("/axis_settings/axis_y/max"),
+						TEXT("/axis_settings/axis_y/grid_num"),
+						TEXT("/axis_settings/axis_y/wrap_input"),
 						TEXT("/defaults/<field>"),
 						TEXT("/axis_settings/<axis>/<field>")
 					},
-					{},
-					TEXT("BlendSpace property-layer routes are declared but not yet active.")
+					{
+						TEXT("/defaults/loop"),
+						TEXT("/defaults/allow_marker_based_sync"),
+						TEXT("/defaults/target_weight_interpolation_speed_per_sec"),
+						TEXT("/axis_settings/axis_x/name"),
+						TEXT("/axis_settings/axis_x/min"),
+						TEXT("/axis_settings/axis_x/max"),
+						TEXT("/axis_settings/axis_x/grid_num"),
+						TEXT("/axis_settings/axis_x/wrap_input"),
+						TEXT("/axis_settings/axis_y/name"),
+						TEXT("/axis_settings/axis_y/min"),
+						TEXT("/axis_settings/axis_y/max"),
+						TEXT("/axis_settings/axis_y/grid_num"),
+						TEXT("/axis_settings/axis_y/wrap_input")
+					},
+					TEXT("BlendSpace now has a live layer-1 writer for defaults and axis settings. sample arrangement remains declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1285,7 +1312,7 @@ namespace
 						TEXT("import source data")
 					})
 			},
-			TEXT("BlendSpace is now covered by the three-layer model with both writable layers declared.")
+			TEXT("BlendSpace now has an executable defaults-and-axis layer-1 writer while sample topology remains declaration-only.")
 		);
 	}
 
@@ -2776,7 +2803,10 @@ namespace
 					TEXT("/axis_settings"),
 					TEXT("/samples")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/axis_settings")
+				},
 				MakeBlendSpaceThreeLayerModel());
 		}
 
