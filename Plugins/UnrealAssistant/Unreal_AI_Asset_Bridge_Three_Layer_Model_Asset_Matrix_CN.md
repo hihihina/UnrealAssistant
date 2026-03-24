@@ -181,11 +181,11 @@
 ### `AnimSequence`
 
 - 真实输出块：`metadata`、`defaults`、`additive`、`root_motion`、`bone_tracks`、`float_curves`、`attributes`、`sync_markers`、`notifies`。
-- 第 1 层真实内容：`rate_scale`、Additive 配置、Root Motion 配置、重定向源、已有普通属性字段。
+- 第 1 层真实内容：`defaults.rate_scale`、`defaults.interpolation`、`defaults.retarget_source`；`additive.type`、`additive.ref_pose_type`、`additive.ref_frame_index`、`additive.ref_pose_sequence`；`root_motion.enable_root_motion`、`root_motion.root_motion_root_lock`、`root_motion.force_root_lock`、`root_motion.use_normalized_root_motion_scale`。
 - 第 2 层真实内容：Notify、NotifyState、Sync Marker、Float Curve Key、Attribute Track 条目、属性条目编排。
 - 第 3 层真实内容：原始骨骼轨道、压缩轨道、导入源数据、平台派生动画缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；`declared_patch_roots` 使用 `/curves`、`/attribute_tracks`，但真实导出顶层当前叫 `float_curves` 和 `attributes`；`can_patch=false`。
-- 未初始化项与原因：一是没有 writer；二是导出路径命名和声明路径还没完全统一；三是很多动画数据虽然“技术上可写”，但必须严格避开压缩轨道与源轨数据区。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/defaults`、`/additive`、`/root_motion`，`can_patch=true`；Layer 1 writer、审计快照、回滚 inverse patch 已接通，真实烟测已覆盖 defaults、additive、root_motion 三组安全路径。
+- 未初始化项与原因：`notifies`、`sync_markers`、`float_curves`、`attributes` 当前导出仍是轻量摘要，不具备“已有条目属性级”稳定寻址和顺序保持能力，所以继续归入 Layer 2 declaration-only；原始骨骼轨道、压缩轨道、导入源和平台缓存继续归第 3 层硬阻断。
 
 ### `BlendSpace`
 
@@ -435,7 +435,7 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`AnimMontage`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -445,6 +445,7 @@
 - `AnimBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`。
 - `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `WidgetBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
+- `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：

@@ -97,6 +97,22 @@
 - 已验证 `/Game/Variant_SideScrolling/Blueprints/AI/ST_SideScrollingNPC` 上 `/parameters/properties/RangeMax/value`、`/global_tasks/0/instance/RangeMax`、`/states/0/children/0/weight`、`/states/0/children/0/enter_conditions/0/node/bInvert`、`/states/0/children/0/transitions/0/delay_enabled`、`/states/0/children/0/transitions/0/delay_duration`、`/states/0/children/0/transitions/0/conditions/0/instance/bRight`、`/states/0/children/0/children/0/tasks/0/instance/AcceptableRadius` 的 live 写入与回滚。
 - 本次修正同时把 `node`/`instance` 路由从错误的 `/properties/<field>` 形状收口为与真实导出一致的扁平字段形状，并把 `supported_patch_roots` 同步扩展为 `/parameters`、`/evaluators`、`/global_tasks`、`/states`。
 - 当前项目样本里没有带实际 state parameter bag 的非空状态，因此 `/states/.../parameters/bag/properties/<parameter>/value` 已完成 writer 接入与模型对齐，但本轮仍以导出对齐和实现检查覆盖，待后续有样本时再补正向 live 烟测。
+- 2026-03-24 `AnimSequence` 已完成 Layer 1 收口，`notifies`、`sync_markers`、`float_curves`、`attributes` 继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/defaults/rate_scale`
+  `/defaults/interpolation`
+  `/defaults/retarget_source`
+  `/additive/type`
+  `/additive/ref_pose_type`
+  `/additive/ref_frame_index`
+  `/additive/ref_pose_sequence`
+  `/root_motion/enable_root_motion`
+  `/root_motion/root_motion_root_lock`
+  `/root_motion/force_root_lock`
+  `/root_motion/use_normalized_root_motion_scale`
+- 已完成编译、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01` 上 `/defaults/rate_scale`、`/defaults/interpolation`、`/additive/type`、`/additive/ref_pose_type`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale` 的 live 写入与回滚。
+- 本轮确认 `AnimSequence` 当前真实可执行范围就是 defaults/additive/root_motion 这 11 条安全路由；`notifies`、`sync_markers`、`float_curves`、`attributes` 在导出层只提供轻量摘要，不具备“已有条目属性级”稳定寻址能力，因此继续保留在 Layer 2 declaration-only，而不是伪装成未完成的 Layer 1。
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
@@ -110,6 +126,7 @@
 -  BlackboardData：existing key metadata 与 existing `key_type` reflected property 路由均已接入 writer；`/parent` 与 key 增删改仍留在 Layer 2，不需要回头重做 Layer 1。
 -  BehaviorTree：`/blackboard/asset_path`、existing `/tree/.../properties/<field>`、existing `/root_decorators/<decorator>/properties/<field>` 路由均已接入 writer；树拓扑和 decorator logic 继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  StateTree：root parameters、global evaluator/task node-instance 字段、state direct fields、transition direct fields、state task/condition node-instance 字段都已接入 writer；`/bindings`、`/context_data`、`/external_data` 与状态结构编辑继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  AnimSequence：当前导出里 defaults/additive/root_motion 这 11 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`notifies`、`sync_markers`、`float_curves`、`attributes` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -120,7 +137,6 @@
 **C 类：Layer 1 已启动，但现在只接通了首批字段，属于“部分完成”**
 
 -  AnimMontage 964f111：当前偏向播放参数、blend 默认项；section、notify、slot track 等还没进 writer。
--  AnimSequence e14538b：当前偏向 defaults、additive、root_motion；notify、marker、curve、attribute track 还没进 writer。
 -  BlendSpace 69d7358：当前偏向 defaults 和 axis；sample 布局仍未接通。
 
 **D 类：只有三层模型声明，Layer 1 还没真正开始**
