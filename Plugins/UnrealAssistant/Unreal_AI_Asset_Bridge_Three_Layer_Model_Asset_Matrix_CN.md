@@ -231,11 +231,12 @@
 ### `MaterialFunction`
 
 - 真实输出块：`metadata`、`defaults`、`dependencies`、`parameters`、`interface`、`graph`、`editor_state`。`interface` 里真实分 `inputs` 和 `outputs`，`graph` 里有 `expressions` 和 `comments`。
-- 第 1 层真实内容：函数元数据、已有表达式的普通字段、已有输入输出节点的配置值。
-- 第 2 层真实内容：函数表达式图结构、输入输出定义集合、函数调用拓扑。
+- 第 1 层真实内容：`defaults` 下的选定安全函数属性，当前已正式接入的真实字段包括 `description`、`user_exposed_caption`、`expose_to_library`、`enable_new_hlsl_generator`、`preview_blend_mode`、`preview_material_domain`、`library_categories`；`interface.inputs[*].properties` 与 `interface.outputs[*].properties` 下已有输入输出节点的 reflected editable property；`graph.expressions[*].properties` 下已有表达式节点的 reflected editable property。这里的“可写”范围是“已有对象改值”，不是增删输入输出或改拓扑。
+- 第 2 层真实内容：参数定义集合、输入定义集合、输出定义集合、函数表达式图结构、函数调用拓扑。
 - 第 3 层真实内容：编译缓存、Shader 派生缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 已经细分到 `/interface/inputs`、`/interface/outputs`、`/graph/expressions`，但 `can_patch=false`。
-- 未初始化项与原因：结构化读取完成度高，但 MaterialFunction 仍然没有专用 writer；接口输入输出本身就是结构对象，必须走 Layer 2。
+- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`declared_patch_roots` 为 `/defaults`、`/parameters`、`/interface`、`/graph`，`supported_patch_roots` 为 `/defaults`、`/interface`、`/graph`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 `defaults.description`、输入节点 `X.SortPriority`、输出节点 `Result.Description` 与 `AppendVector.Desc` 的 live 写入与回滚。
+- 当前 Layer 1 已执行路由：`/defaults/<field>`、`/interface/inputs/<input>/properties/<field>`、`/interface/outputs/<output>/properties/<field>`、`/graph/expressions/<expression>/properties/<field>`。
+- 未初始化项与原因：`parameters`、输入输出定义集合、函数表达式图拓扑和函数调用拓扑仍然是结构/编排问题，必须交给独立的 Layer 2 writer；当前 Layer 1 故意不支持新增输入、输出、表达式、函数调用或改线，只支持现有对象上的安全属性改值。
 
 ### `MaterialInstance`
 
@@ -448,8 +449,8 @@
 截至 `2026-03-25`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`MaterialFunction`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -469,6 +470,7 @@
 - `NiagaraSystem` Layer 1：`/defaults/determinism`、`/defaults/random_seed`、`/defaults/warmup_time`、`/defaults/warmup_tick_delta`、`/defaults/has_fixed_tick_delta`、`/defaults/fixed_tick_delta_time`、`/fixed_bounds/enabled`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`。
 - `NiagaraEmitter` Layer 1：`/defaults/local_space`、`/defaults/determinism`、`/defaults/random_seed`、`/defaults/calculate_bounds_mode`、`/defaults/requires_persistent_ids`、`/defaults/allocation_mode`、`/defaults/pre_allocation_count`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`。
 - `Material` Layer 1：`/defaults/<field>`、`/usage/<flag>`、`/graph/root_inputs/<input>/constant`、`/graph/expressions/<expression>/properties/<field>`。
+- `MaterialFunction` Layer 1：`/defaults/<field>`、`/interface/inputs/<input>/properties/<field>`、`/interface/outputs/<output>/properties/<field>`、`/graph/expressions/<expression>/properties/<field>`。
 - `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
@@ -479,7 +481,7 @@
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
-- Layer 1 无正式 writer：例如 `MaterialFunction` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
+- Layer 1 无正式 writer：例如 `ControlRigBlueprint` 等虽然读取深度已经足够高，但目前还没有资产专用 writer。
 - Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
 - 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences` 等仍存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
@@ -609,7 +611,7 @@
 - 全部目标资产都已经进入三层模型声明范围。
 - `Blueprint / AnimBlueprint / WidgetBlueprint` 已经进入“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数重型图资产停留在“读取完成、模型声明完成、writer 未完成”的阶段，其中最突出的就是 `MaterialFunction` 和 `ControlRigBlueprint`。
+- 目前仍有少数重型图资产停留在“读取完成、模型声明完成、writer 未完成”的阶段，其中最突出的就是 `ControlRigBlueprint`。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

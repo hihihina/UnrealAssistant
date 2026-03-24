@@ -16,6 +16,9 @@
 #include "Engine/StaticMeshSocket.h"
 #include "LevelSequence.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialFunction.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInterface.h"
 #include "MovieScene.h"
@@ -44,6 +47,10 @@ namespace
 	constexpr const TCHAR* MaterialObjectPath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke.M_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialPrimarySourceObjectPath = TEXT("/Game/LevelPrototyping/Materials/M_PrototypeGrid.M_PrototypeGrid");
 	constexpr const TCHAR* MaterialFallbackSourceObjectPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
+	constexpr const TCHAR* MaterialFunctionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke");
+	constexpr const TCHAR* MaterialFunctionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke.MF_UnrealAssistantSmoke");
+	constexpr const TCHAR* MaterialFunctionPrimarySourceObjectPath = TEXT("/Engine/Functions/Engine_MaterialFunctions02/Utility/MakeFloat2.MakeFloat2");
+	constexpr const TCHAR* MaterialFunctionFallbackSourceObjectPath = TEXT("/Engine/Functions/Engine_MaterialFunctions01/Vectors/MF_RotateVector_90.MF_RotateVector_90");
 	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraEmitterPackagePath = TEXT("/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke");
@@ -439,6 +446,131 @@ namespace
 			Display,
 			TEXT("Material smoke asset ready: %s (%s)"),
 			MaterialObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	UMaterialFunction* LoadOrCreateMaterialFunctionSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UMaterialFunction* ExistingAsset = LoadObject<UMaterialFunction>(nullptr, MaterialFunctionObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UMaterialFunction* SourceFunction = LoadObject<UMaterialFunction>(nullptr, MaterialFunctionPrimarySourceObjectPath);
+		if (SourceFunction == nullptr)
+		{
+			SourceFunction = LoadObject<UMaterialFunction>(nullptr, MaterialFunctionFallbackSourceObjectPath);
+		}
+
+		if (SourceFunction == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load MaterialFunction smoke source assets '%s' or '%s'."), MaterialFunctionPrimarySourceObjectPath, MaterialFunctionFallbackSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(MaterialFunctionPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for MaterialFunction smoke asset."), MaterialFunctionPackagePath);
+			return nullptr;
+		}
+
+		UMaterialFunction* NewAsset = DuplicateObject<UMaterialFunction>(SourceFunction, Package, FName(TEXT("MF_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate MaterialFunction smoke asset from '%s'."), *SourceFunction->GetPathName());
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureMaterialFunctionSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UMaterialFunction* MaterialFunction = LoadOrCreateMaterialFunctionSmokeAsset(bCreatedAsset);
+		if (MaterialFunction == nullptr)
+		{
+			return;
+		}
+
+		UMaterialExpressionFunctionInput* FirstInput = nullptr;
+		UMaterialExpressionFunctionOutput* FirstOutput = nullptr;
+		for (const TObjectPtr<UMaterialExpression>& Expression : MaterialFunction->GetExpressions())
+		{
+			if (Expression == nullptr)
+			{
+				continue;
+			}
+
+			if (FirstInput == nullptr)
+			{
+				FirstInput = Cast<UMaterialExpressionFunctionInput>(Expression.Get());
+			}
+
+			if (FirstOutput == nullptr)
+			{
+				FirstOutput = Cast<UMaterialExpressionFunctionOutput>(Expression.Get());
+			}
+
+			if (FirstInput != nullptr && FirstOutput != nullptr)
+			{
+				break;
+			}
+		}
+
+		if (FirstInput == nullptr || FirstOutput == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("MaterialFunction smoke asset '%s' does not contain a valid input/output pair."), MaterialFunctionObjectPath);
+			return;
+		}
+
+		MaterialFunction->Modify();
+		if (UMaterialFunctionEditorOnlyData* EditorOnlyData = MaterialFunction->GetEditorOnlyData())
+		{
+			EditorOnlyData->Modify();
+		}
+		MaterialFunction->PreEditChange(nullptr);
+		MaterialFunction->Description = TEXT("UnrealAssistant smoke baseline");
+		MaterialFunction->UserExposedCaption = TEXT("UA Smoke Function");
+		MaterialFunction->bExposeToLibrary = false;
+		MaterialFunction->bEnableNewHLSLGenerator = false;
+		MaterialFunction->PreviewBlendMode = BLEND_Opaque;
+		MaterialFunction->PreviewMaterialDomain = MD_Surface;
+		MaterialFunction->LibraryCategoriesText.Reset();
+		MaterialFunction->LibraryCategoriesText.Add(FText::FromString(TEXT("UnrealAssistantSmoke")));
+
+		FirstInput->Modify();
+		FirstInput->SortPriority = 10;
+		FirstInput->Description = TEXT("SmokeInput");
+		FirstInput->bUsePreviewValueAsDefault = true;
+		FirstInput->Desc = TEXT("SmokeGraphDesc");
+
+		FirstOutput->Modify();
+		FirstOutput->SortPriority = 20;
+		FirstOutput->Description = TEXT("SmokeOutput");
+
+		MaterialFunction->PostEditChange();
+		MaterialFunction->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(MaterialFunction, TEXT("MaterialFunction smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save MaterialFunction smoke asset '%s': %s"), MaterialFunctionObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("MaterialFunction smoke asset ready: %s (%s)"),
+			MaterialFunctionObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -1279,6 +1411,11 @@ namespace
 		TEXT("UnrealAssistant.CreateMaterialSmoke"),
 		TEXT("Create or refresh a Material smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureMaterialSmokeAsset));
+
+	FAutoConsoleCommand CreateMaterialFunctionSmokeCommand(
+		TEXT("UnrealAssistant.CreateMaterialFunctionSmoke"),
+		TEXT("Create or refresh a MaterialFunction smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureMaterialFunctionSmokeAsset));
 
 	FAutoConsoleCommand CreateNiagaraEmitterSmokeCommand(
 		TEXT("UnrealAssistant.CreateNiagaraEmitterSmoke"),

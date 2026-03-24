@@ -111,6 +111,7 @@
 | TC-030 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraSystem Layer 1 写能力闭环 | 通过 |
 | TC-031 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraEmitter Layer 1 写能力闭环 | 通过 |
 | TC-032 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Material Layer 1 写能力闭环 | 通过 |
+| TC-033 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 1 写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -1577,3 +1578,75 @@ Invoke-RestMethod -Method Post `
 - `Material` 已完成 Layer 1 最小写能力闭环
 - 当前 `/defaults`、`/usage` 与 `/graph` 下的安全属性路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
 - 本轮同时验证了材质表达式 `properties` 导出块、writer、审计快照与回滚链已经完全对齐，不再是“读能力能看见、写能力却没有稳定寻址”的半接通状态
+
+### 5.33 `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`MaterialFunction` Layer 1 写回验证
+
+测试时间：
+
+- `2026-03-25 04:55:21 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke`
+
+测试准备：
+
+- 先通过后台命令 `UnrealAssistant.CreateMaterialFunctionSmoke` 创建或刷新烟测资产
+- `MaterialFunction` 烟测资产创建方式已固定为优先复制 `/Engine/Functions/Engine_MaterialFunctions02/Utility/MakeFloat2.MakeFloat2`
+- 若首选模板缺失，则自动回退复制 `/Engine/Functions/Engine_MaterialFunctions01/Vectors/MF_RotateVector_90.MF_RotateVector_90`
+- 本轮同时确认：`apply_patch` 的 `dry_run` 必须是请求根级字段，不是 `payload` 内字段
+
+测试写入路径：
+
+- `/defaults/description`
+- `/interface/inputs/e0ef11b5-4025-ea0d-e4c1-6088885b1ea0/properties/SortPriority`
+- `/interface/outputs/d1a2d5d4-4b45-28b9-818f-86bef60ff809/properties/Description`
+- `/graph/expressions/0a0de39e-4f3d-d85c-419e-8a9a24880f16/properties/Desc`
+
+测试方式：
+
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended`
+- 先执行 `inspect_asset`，确认 `asset_type = MaterialFunction`、`supported_patch_roots = [/defaults, /interface, /graph]`
+- 再执行 `export_asset_json`，记录初始 defaults、interface 与 graph 值
+- 对上述 4 条 Layer 1 路由执行根级 `dry_run=true` 的 `apply_patch`
+- 再次导出确认 dry-run 不会污染真实资产
+- 正式执行 `apply_patch`
+- 用 `get_audit(include_snapshots=true)` 读取审计快照
+- 再用 `revert_audit` 按审计回滚
+- 最后再次导出确认所有值恢复
+
+关键结果：
+
+- `inspect_asset.success = true`
+- `inspect_asset.result.three_layer_model.status = active`
+- `inspect_asset.result.supported_patch_roots = [/defaults, /interface, /graph]`
+- 初始导出结果：`defaults.description = UnrealAssistant smoke baseline`
+- 初始导出结果：输入 `X` 的 `expression_id = e0ef11b5-4025-ea0d-e4c1-6088885b1ea0`
+- 初始导出结果：输入 `X.properties.SortPriority = 10`
+- 初始导出结果：输出 `Result.properties.Description = SmokeOutput`
+- 初始导出结果：表达式 `0a0de39e-4f3d-d85c-419e-8a9a24880f16.properties.Desc = ""`
+- `dry_run.success = true`
+- `dry_run.result.dry_run = true`
+- `dry_run.result.planned_change_count = 2`
+- dry-run 后再次导出结果与初始基线一致，确认不会污染真实资产
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = ebad8626-4980-8544-6ba7-4bad343965dc`
+- 正式写回后的再次导出结果：`defaults.description = UA MaterialFunction Layer1 Live`
+- 正式写回后的再次导出结果：输入 `X.properties.SortPriority = 17`
+- 正式写回后的再次导出结果：输出 `Result.properties.Description = SmokeOutputLive`
+- 正式写回后的再次导出结果：表达式 `AppendVector.properties.Desc = SmokeGraphLive`
+- `get_audit.success = true`
+- `get_audit.result.items[0].before_snapshot.defaults.description = UnrealAssistant smoke baseline`
+- `get_audit.result.items[0].after_snapshot.defaults.description = UA MaterialFunction Layer1 Live`
+- `get_audit.result.items[0].diff.changes` 同时记录了 `/defaults`、`/interface/inputs`、`/interface/outputs` 与 `/graph/expressions` 四条 Layer 1 路由
+- `revert_audit.success = true`
+- 回滚后的再次导出结果：`defaults.description = UnrealAssistant smoke baseline`
+- 回滚后的再次导出结果：输入 `X.properties.SortPriority = 10`
+- 回滚后的再次导出结果：输出 `Result.properties.Description = SmokeOutput`
+- 回滚后的再次导出结果：表达式 `AppendVector.properties.Desc = ""`
+
+结论：
+
+- `MaterialFunction` 已完成 Layer 1 最小写能力闭环
+- 当前 `/defaults`、`/interface` 与 `/graph` 下的安全属性路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- 本轮同时验证了接口节点和普通表达式节点的 `properties` 导出块、writer、审计快照与回滚链已经完全对齐，不再是“读能力能看见、写能力却无法稳定寻址”的半接通状态

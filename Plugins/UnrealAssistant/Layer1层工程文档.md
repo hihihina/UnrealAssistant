@@ -75,6 +75,15 @@
 - 已完成编译、inspect 复查、真实 smoke 资产创建、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke` 上 `/defaults/two_sided`、`/usage/used_with_nanite`、`/graph/root_inputs/metallic/constant` 与 `/graph/expressions/0/properties/DefaultValue` 的 live 写入与回滚。
 - 本轮同时补齐了三个关键收口点：一是 `Material` 正式从 `declared_only` 升级为 `active`，`supported_patch_roots` 与真实 writer 对齐为 `/defaults`、`/usage`、`/graph`；二是表达式导出块补上 `properties`，保证 Layer 1 声明、导出 JSON、writer、审计快照和回滚链路一致；三是后台烟测 helper 固化为“优先复制 `/Game/LevelPrototyping/Materials/M_PrototypeGrid`，否则回退到 `/Engine/BasicShapes/BasicShapeMaterial`”，避免非法裸建材质带来的不稳定。
+- 2026-03-25 `MaterialFunction` 已完成 Layer 1 收口，`/defaults`、`/interface/inputs|outputs/<entry>/properties/<field>` 与 `/graph/expressions/<expression>/properties/<field>` 下的既有安全属性路由已接入 writer；`/parameters`、输入输出定义集合、函数表达式图拓扑与函数调用拓扑继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/defaults/<field>`
+  `/interface/inputs/<input>/properties/<field>`
+  `/interface/outputs/<output>/properties/<field>`
+  `/graph/expressions/<expression>/properties/<field>`
+- 已完成编译、inspect 复查、真实 smoke 资产创建、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke` 上 `defaults.description`、输入节点 `X.SortPriority`、输出节点 `Result.Description` 与 `AppendVector.Desc` 的 live 写入与回滚。
+- 本轮同时补了两个关键收口点：一是按根路径分流 `/defaults`、`/interface`、`/graph`，不再把接口路由误报成 graph 路由错误；二是快照选择器只有“纯数字”时才按数组下标解释，因此 `expression_id`/`guid` 型路由不会再被错当成索引前缀。最终 `preview_diff`、按层审计摘要、真实 live 结果与回滚链已经完全对齐。
 - 2026-03-24 `NiagaraParameterCollection` 已完成 Layer 1 收口，`/parameters/<parameter>/default_value` 已接入 writer，参数定义增删改与命名结构调整继续保留在 Layer 2 declaration-only。
 - 已激活路由：
   `/parameters/<parameter>/default_value`
@@ -322,6 +331,7 @@
 -  NiagaraSystem：`/defaults` 与 `/fixed_bounds` 下的 13 条 Layer 1 安全路由现已全部接入 writer，dispatcher / exporter / three-layer model 也已对齐；本轮已把 smoke helper 从非法裸建 `UNiagaraSystem` 改为复制合法模板系统，并完成编译、`inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测。期间还补了两个回滚收口点：一是 `fixed_bounds.enabled` 现在兼容审计快照里的 `0/1` 布尔值回放，二是 warmup 写回顺序改为“先 `warmup_tick_delta` 后 `warmup_time`”，避免 Niagara 内部重算 `WarmupTickCount` 时把 `2.5s @ 0.1` 错量化成 `2.4s`。`emitters` 与 `user_parameters` 继续留在 Layer 2 结构块，不需要回头重做现有 Layer 1。
 -  NiagaraEmitter：`/defaults` 与 `/fixed_bounds` 下的 13 条 Layer 1 安全路由现已全部接入 writer，dispatcher / exporter / three-layer model 也已对齐；本轮新增了专用 writer，并把 smoke helper 固化为复制合法模板发射器 `/Niagara/DefaultAssets/Templates/Emitters/SimpleSpriteBurst.SimpleSpriteBurst`，随后完成编译、`inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测。期间还补了一个预览链路收口点：`fixed_bounds` 的 preview snapshot 现在会写回真实顶层块，而不是误写到 `box/min` 子对象里，因此 `preview_diff`、按层审计摘要和真实 live 结果已经完全对齐；`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages` 继续留在 Layer 2 结构块，不需要回头重做现有 Layer 1。
 -  Material：`/defaults`、`/usage`、`/graph/root_inputs/*/constant` 与 `existing /graph/expressions/*/properties/*` 这 4 组 Layer 1 安全路由现已全部接入 writer，dispatcher / exporter / three-layer model 也已对齐；本轮新增了专用 writer，并把 smoke helper 固化为复制合法模板材质 `M_PrototypeGrid`，在缺失项目模板时回退到 `/Engine/BasicShapes/BasicShapeMaterial`，随后完成编译、`inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测。期间还补了一个导出链路收口点：材质表达式现在会稳定导出 `properties` 对象，因此 `preview_diff`、按层审计摘要和真实 live 结果已经完全对齐；`parameters`、表达式集合、连线、注释块与函数调用拓扑继续留在 Layer 2 结构块，不需要回头重做现有 Layer 1。
+-  MaterialFunction：`/defaults`、`/interface/inputs|outputs/*/properties/*` 与 `existing /graph/expressions/*/properties/*` 这 4 组 Layer 1 安全路由现已全部接入 writer，dispatcher / exporter / three-layer model 也已对齐；本轮新增了专用 writer，并把 smoke helper 固化为复制合法模板函数 `/Engine/Functions/Engine_MaterialFunctions02/Utility/MakeFloat2.MakeFloat2`，缺失时回退到 `/Engine/Functions/Engine_MaterialFunctions01/Vectors/MF_RotateVector_90.MF_RotateVector_90`，随后完成编译、`inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测。期间还补了两个收口点：接口节点路由现在按 `/interface` 根稳定分发，且快照选择器不再把 GUID 错当数组索引，因此输入输出节点与普通表达式的 `properties` 导出块、writer、审计快照和回滚链已经完全对齐；`parameters`、输入输出定义集合、表达式图拓扑与函数调用拓扑继续留在 Layer 2 结构块，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -333,7 +343,6 @@
 **D 类：只有三层模型声明，Layer 1 还没真正开始**
 
 -  ControlRigBlueprint
--  MaterialFunction
 
 基于 Layer1层工程文档.md 和当前代码状态，最快路线不是“按文档顺序全铺开”，而是“先把已经半接通的资产收口，再做最便宜的新资产，最后再碰图资产”。
 
@@ -362,7 +371,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第六批已完成 `Material`，下一项是 `MaterialFunction`。
+当前执行位置：第六批已完成 `MaterialFunction`，下一项是 `ControlRigBlueprint`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。
@@ -373,4 +382,4 @@ D 类里很多资产还只有声明，直接做会分散精力。
 如果按这条路线走，第一阶段的最优目标
 
 当前已经完成 C 类清零，系统里大多数常见可编辑资产已经进入“可稳定写、可审计、可回滚”的状态。
-下一阶段继续按第六批推进 D 类起步组，先做 `MaterialFunction`，再继续 `ControlRigBlueprint`，之后再回头处理 B 类统一结构收口。
+下一阶段继续按第六批推进 D 类起步组，先做 `ControlRigBlueprint`，之后再回头处理 B 类统一结构收口。

@@ -1470,35 +1470,41 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeMaterialFunctionThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("function metadata"),
+						TEXT("selected safe function defaults"),
 						TEXT("existing expression properties"),
-						TEXT("existing input and output node scalar properties")
+						TEXT("existing input and output node reflected properties")
 					},
 					{
 						TEXT("/defaults/<field>"),
-						TEXT("/parameters/<parameter>/value"),
 						TEXT("/interface/inputs/<input>/properties/<field>"),
 						TEXT("/interface/outputs/<output>/properties/<field>"),
 						TEXT("/graph/expressions/<expression>/properties/<field>")
 					},
-					{},
-					TEXT("MaterialFunction layer-1 routes are declared but not active yet.")
+					{
+						TEXT("/defaults/<field>"),
+						TEXT("/interface/inputs/<input>/properties/<field>"),
+						TEXT("/interface/outputs/<output>/properties/<field>"),
+						TEXT("/graph/expressions/<expression>/properties/<field>")
+					},
+					TEXT("MaterialFunction now has a live layer-1 writer for selected safe defaults, existing interface-node reflected properties, and existing graph-expression reflected properties. Parameter summaries and graph topology remain outside layer 1.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
 					{
+						TEXT("parameter definition collections"),
 						TEXT("expression graph structure"),
 						TEXT("input definition collections"),
 						TEXT("output definition collections"),
 						TEXT("function-call topology")
 					},
 					{
+						TEXT("/parameters"),
 						TEXT("/graph/expressions"),
 						TEXT("/interface/inputs"),
 						TEXT("/interface/outputs")
@@ -1512,7 +1518,7 @@ namespace
 						TEXT("shader derived cache")
 					})
 			},
-			TEXT("MaterialFunction is now mapped into the three-layer model.")
+			TEXT("MaterialFunction now has executable layer-1 defaults, interface-property, and graph-expression-property routes while structural graph editing remains declaration-only.")
 		);
 	}
 
@@ -2972,11 +2978,14 @@ namespace
 				{
 					TEXT("/defaults"),
 					TEXT("/parameters"),
-					TEXT("/interface/inputs"),
-					TEXT("/interface/outputs"),
-					TEXT("/graph/expressions")
+					TEXT("/interface"),
+					TEXT("/graph")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/interface"),
+					TEXT("/graph")
+				},
 				MakeMaterialFunctionThreeLayerModel());
 		}
 
@@ -8151,6 +8160,8 @@ namespace
 		Writer->WriteObjectStart(TEXT("preview"));
 		WriteMaterialConnectionFields(Input->Preview, ExpressionIds, Writer);
 		Writer->WriteObjectEnd();
+		Writer->WriteIdentifierPrefix(TEXT("properties"));
+		WriteReflectedEditableUObjectPropertiesObject(Input, Writer, 3);
 		Writer->WriteObjectEnd();
 	}
 
@@ -8179,6 +8190,8 @@ namespace
 		Writer->WriteObjectStart(TEXT("source"));
 		WriteMaterialConnectionFields(Output->A, ExpressionIds, Writer);
 		Writer->WriteObjectEnd();
+		Writer->WriteIdentifierPrefix(TEXT("properties"));
+		WriteReflectedEditableUObjectPropertiesObject(Output, Writer, 3);
 		Writer->WriteObjectEnd();
 	}
 
