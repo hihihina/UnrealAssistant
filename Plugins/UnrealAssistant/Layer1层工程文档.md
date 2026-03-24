@@ -1,5 +1,19 @@
 **当前推进记录**
 
+- 2026-03-24 `AnimBlueprint` 已完成 Layer 1 收口，`animation/groups`、`animation/asset_overrides` 与状态机/AnimGraph 拓扑编辑继续保留在 Layer 2。
+- 已激活路由：
+  `/defaults/preview_mesh`
+  `/defaults/preview_animation_blueprint`
+  `/defaults/preview_animation_blueprint_application_method`
+  `/defaults/preview_animation_blueprint_tag`
+  `/defaults/use_multi_threaded_animation_update`
+  `/defaults/warn_about_blueprint_usage`
+  `/defaults/enable_linked_anim_layer_instance_sharing`
+  `/variables/<variable>/default_value`
+  `/graphs/.../nodes/<node>/properties/<field>`
+- 已完成编译、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` 上 `/defaults/warn_about_blueprint_usage` 与 `/graphs/function_graphs/d51f62ac-480e-9259-cf52-ee913cdba90d/nodes/22592943-4d10-4421-14b9-619bce666a10/properties/Tag` 的 live 写入与回滚。
+- 本轮同时把共享图节点属性 writer 改成在 live apply 时补走 `PreEditChange/PostEditChangeProperty`，因此 `AnimGraphNode_Slot.Tag` 这类需要刷新 `AnimBlueprintExtension` 的属性不再出现“导出能看到、真实 apply 编译崩溃”的错位。
 - 2026-03-24 `InputAction` 已完成 Layer 1 收口。
 - 已激活路由：
   `/defaults/action_description`
@@ -166,10 +180,10 @@
 -  AnimSequence：当前导出里 defaults/additive/root_motion 这 11 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`notifies`、`sync_markers`、`float_curves`、`attributes` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  AnimMontage：当前导出里 defaults 下的播放速率与 Blend In/Out 这 4 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`sections`、`slot_tracks`、`segments`、`notifies`、`sync_markers` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  BlendSpace：当前导出里 defaults 与 axis_settings 下的安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`samples` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
+-  AnimBlueprint：当前导出里 selected safe defaults、variables 与 existing graph-node reflected properties 路由均已接入 writer，并已完成真实 apply/revert 烟测；`animation/groups`、`animation/asset_overrides` 与状态机/AnimGraph 拓扑编辑继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
--  AnimBlueprint：已有默认值/变量默认值写入，也能读写部分图拓扑；但动画节点属性、状态机内部更多属性路由还没补齐。
 -  WidgetBlueprint：已有默认值、控件属性、Slot 布局属性写入；但结构层如 widget_tree 增删改排布、绑定、动画结构仍未接通。
 
 **C 类：Layer 1 已启动，但现在只接通了首批字段，属于“部分完成”**

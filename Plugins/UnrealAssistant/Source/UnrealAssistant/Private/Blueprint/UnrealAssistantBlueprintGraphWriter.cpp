@@ -2625,12 +2625,15 @@ namespace
 				return false;
 			}
 
+			Step.Node->PreEditChange(LiveBinding.Property);
 			Step.Node->Modify();
 			if (!TryApplyCanonicalNodePropertyValue(LiveBinding, Step.NewValue, OutReason))
 			{
 				return false;
 			}
 
+			FPropertyChangedEvent PropertyChangedEvent(LiveBinding.Property, EPropertyChangeType::ValueSet);
+			Step.Node->PostEditChangeProperty(PropertyChangedEvent);
 			Step.Graph->NotifyGraphChanged();
 			return true;
 		}

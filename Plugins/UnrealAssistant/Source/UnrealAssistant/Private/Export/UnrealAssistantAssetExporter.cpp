@@ -981,10 +981,17 @@ namespace
 						TEXT("/graphs/.../nodes/<node>/properties/<field>")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/variables/<variable>/default_value")
+						TEXT("/defaults/preview_mesh"),
+						TEXT("/defaults/preview_animation_blueprint"),
+						TEXT("/defaults/preview_animation_blueprint_application_method"),
+						TEXT("/defaults/preview_animation_blueprint_tag"),
+						TEXT("/defaults/use_multi_threaded_animation_update"),
+						TEXT("/defaults/warn_about_blueprint_usage"),
+						TEXT("/defaults/enable_linked_anim_layer_instance_sharing"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/graphs/.../nodes/<node>/properties/<field>")
 					},
-					TEXT("AnimBlueprint property writes are still concentrated on reflected defaults and variable defaults; graph-node safe-property routes are declared but not yet isolated.")
+					TEXT("AnimBlueprint Layer 1 now has live routes for selected safe defaults, variable defaults, and existing graph-node reflected properties. target_skeleton/is_template and animation/groups plus animation/asset_overrides remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("partial"),
@@ -1013,7 +1020,7 @@ namespace
 						TEXT("generated class and compile artifacts")
 					})
 			},
-			TEXT("AnimBlueprint now has a formal three-layer declaration. Topology edits already exist, but the property layer is still only partially initialized.")
+			TEXT("AnimBlueprint now has executable Layer 1 routes for selected safe defaults, variables, and existing graph-node reflected properties, while target_skeleton/is_template and animation/groups plus animation/asset_overrides are still pending writer unification.")
 		);
 	}
 

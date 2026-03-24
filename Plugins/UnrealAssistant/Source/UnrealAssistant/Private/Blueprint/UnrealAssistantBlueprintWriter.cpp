@@ -2,6 +2,7 @@
 
 #include "Algo/Sort.h"
 #include "Algo/Unique.h"
+#include "Animation/AnimBlueprint.h"
 #include "AssetRegistry/AssetData.h"
 #include "Blueprint/UnrealAssistantBlueprintGraphWriter.h"
 #include "Components/ActorComponent.h"
@@ -228,6 +229,13 @@ namespace
 	TArray<FString> GetWritableDefaultFieldNames()
 	{
 		return {
+			TEXT("preview_mesh"),
+			TEXT("preview_animation_blueprint"),
+			TEXT("preview_animation_blueprint_application_method"),
+			TEXT("preview_animation_blueprint_tag"),
+			TEXT("use_multi_threaded_animation_update"),
+			TEXT("warn_about_blueprint_usage"),
+			TEXT("enable_linked_anim_layer_instance_sharing"),
 			TEXT("tags"),
 			TEXT("actor_hidden_in_game"),
 			TEXT("can_be_damaged"),
@@ -1211,6 +1219,50 @@ namespace
 		if (Blueprint == nullptr || Blueprint->GeneratedClass == nullptr)
 		{
 			OutReason = TEXT("Blueprint generated class is unavailable.");
+			return false;
+		}
+
+		if (UAnimBlueprint* AnimBlueprint = Cast<UAnimBlueprint>(Blueprint))
+		{
+			OutStep.TargetKind = EUnrealAssistantBlueprintTargetKind::DefaultField;
+			OutStep.FieldName = FieldName;
+
+			if (FieldName == TEXT("preview_mesh"))
+			{
+				return TryResolvePropertyBinding(AnimBlueprint, { TEXT("PreviewSkeletalMesh") }, OutStep.Binding, OutReason);
+			}
+
+			if (FieldName == TEXT("preview_animation_blueprint"))
+			{
+				return TryResolvePropertyBinding(AnimBlueprint, { TEXT("PreviewAnimationBlueprint") }, OutStep.Binding, OutReason);
+			}
+
+			if (FieldName == TEXT("preview_animation_blueprint_application_method"))
+			{
+				return TryResolvePropertyBinding(AnimBlueprint, { TEXT("PreviewAnimationBlueprintApplicationMethod") }, OutStep.Binding, OutReason);
+			}
+
+			if (FieldName == TEXT("preview_animation_blueprint_tag"))
+			{
+				return TryResolvePropertyBinding(AnimBlueprint, { TEXT("PreviewAnimationBlueprintTag") }, OutStep.Binding, OutReason);
+			}
+
+			if (FieldName == TEXT("use_multi_threaded_animation_update"))
+			{
+				return TryResolvePropertyBinding(AnimBlueprint, { TEXT("bUseMultiThreadedAnimationUpdate") }, OutStep.Binding, OutReason);
+			}
+
+			if (FieldName == TEXT("warn_about_blueprint_usage"))
+			{
+				return TryResolvePropertyBinding(AnimBlueprint, { TEXT("bWarnAboutBlueprintUsage") }, OutStep.Binding, OutReason);
+			}
+
+			if (FieldName == TEXT("enable_linked_anim_layer_instance_sharing"))
+			{
+				return TryResolvePropertyBinding(AnimBlueprint, { TEXT("bEnableLinkedAnimLayerInstanceSharing") }, OutStep.Binding, OutReason);
+			}
+
+			OutReason = FString::Printf(TEXT("Default field '%s' is not writable on AnimBlueprint assets."), *FieldName);
 			return false;
 		}
 
