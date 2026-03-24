@@ -1,5 +1,23 @@
 **当前推进记录**
 
+- 2026-03-24 `TextureRenderTarget2D` 已完成 Layer 1 收口，且没有独立 Layer 2。
+- 已激活路由：
+  `/defaults/size_x`
+  `/defaults/size_y`
+  `/defaults/clear_color`
+  `/defaults/render_target_format`
+  `/defaults/target_gamma`
+  `/defaults/supports_uav`
+  `/defaults/gpu_shared`
+  `/defaults/auto_generate_mips`
+  `/sampling/address_x`
+  `/sampling/address_y`
+  `/sampling/mips_sampler_filter`
+  `/sampling/mips_address_u`
+  `/sampling/mips_address_v`
+- 已完成编译、inspect 复查、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/UnrealAssistantSmoke/RT_UnrealAssistantSmoke` 上尺寸、ClearColor、TargetGamma、AutoGenerateMips、AddressX、MipsSamplerFilter 的 live 写入与回滚。
+- 本轮同时修正了 `TextureRenderTarget2D` 导出/预览中的布尔值类型错位、`supported_patch_roots` 漏报，以及预览快照里 `pixel_format`/`num_mips` 与真实导出的对齐问题；当前 preview/live 唯一保留的差异是真实 apply 后 `editor_state.is_dirty` 会变成 `true`。
 - 2026-03-24 `AnimBlueprint` 已完成 Layer 1 收口，`animation/groups`、`animation/asset_overrides` 与状态机/AnimGraph 拓扑编辑继续保留在 Layer 2。
 - 已激活路由：
   `/defaults/preview_mesh`
@@ -169,6 +187,7 @@
 -  InputAction：Layer 1 已完成收口，defaults、existing trigger/modifier property、existing player_mappable_settings field 路由均已接入 writer；后续主要进入下一个资产类型。
 -  MaterialInstance bde9b2d：Layer 1 已可写，且没有独立 Layer 2，后续主要是补边角和增强审计。
 -  Texture2D 2ffaa34：Layer 1 已可写，且没有独立 Layer 2，属于比较完整的属性型闭环。
+-  TextureRenderTarget2D：Layer 1 已完成收口，`/defaults` 与 `/sampling` 下的安全路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；当前不需要再回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
@@ -195,7 +214,6 @@
 -  Material
 -  MaterialFunction
 -  MaterialParameterCollection
--  TextureRenderTarget2D
 -  StaticMesh
 -  SkeletalMesh
 -  Skeleton
@@ -226,7 +244,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第一批，最快见效组：World -> InputAction -> InputMappingContext -> BlackboardData -> BehaviorTree -> StateTree
 第二批，同模块复用组：AnimSequence -> AnimMontage -> BlendSpace
 第三批，高价值但需要统一的蓝图组：Blueprint -> AnimBlueprint -> WidgetBlueprint
-第四批，简单新开组：TextureRenderTarget2D -> CurveFloat -> CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
+第四批，简单新开组：CurveFloat -> CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
 这条路线的关键原则

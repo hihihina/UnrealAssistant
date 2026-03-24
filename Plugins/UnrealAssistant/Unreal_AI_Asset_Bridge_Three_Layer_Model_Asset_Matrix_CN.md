@@ -257,11 +257,11 @@
 ### `TextureRenderTarget2D`
 
 - 真实输出块：`metadata`、`defaults`、`sampling`、`editor_state`；`defaults` 里真实包含 `clear_color` 等运行前配置。
-- 第 1 层真实内容：尺寸、格式、ClearColor、采样设置、Mip 配置、地址模式。
+- 第 1 层真实内容：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`；`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - 第 2 层真实内容：无独立结构层。
 - 第 3 层真实内容：Render Target 实时内容、GPU 资源、瞬态渲染结果。
-- 截至 `2026-03-24` 的初始化状态：模型已经明确它没有独立 Layer 2，但仍是 `declared_only`，`can_patch=false`。
-- 未初始化项与原因：读取层足够，写入时要特别避免把实时渲染内容误当成可写字段，所以目前仍只停留在声明层。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/defaults`、`/sampling`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 size、clear color、target gamma、auto mip generation 与 sampling 路由。
+- 未初始化项与原因：`TextureRenderTarget2D` 天然没有独立 Layer 2；`pixel_format`、`num_mips`、`display_gamma`、`sample_count`、`force_linear_gamma`、`needs_two_copies` 继续作为只读导出摘要保留在 Layer 1 快照中；实时渲染内容、GPU 资源和瞬态结果继续严格归第 3 层硬阻断。
 
 ---
 
@@ -435,7 +435,8 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 已进入“Layer 1 可执行且无独立 Layer 2”档：`TextureRenderTarget2D`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -448,12 +449,13 @@
 - `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。
 - `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。
 - `BlendSpace` Layer 1：`/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/*`、`/axis_settings/axis_y/*`。
+- `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
-- Layer 1 无正式 writer：例如 `Material`、`Texture2D`、`InputAction`、`DataAsset` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
+- Layer 1 无正式 writer：例如 `Material`、`MaterialFunction`、`MaterialParameterCollection`、`CurveFloat` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
 - Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
 - 导出块与声明路由未完全对齐：`Skeleton:/slots`、`PhysicsAsset:/profiles`、`StaticMesh:/simple_collision`、`SkeletalMesh:/named_elements`、`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
@@ -471,7 +473,7 @@
 但这 5 件事并没有让“所有资产立刻可写”，原因是三层模型分两部分：
 
 - 一部分是“模型与治理层”，即路径分层、显式拒绝、审计摘要、回滚校验；这一层本轮已经推进。
-- 另一部分是“资产 writer 实现层”，即每种资产自己的 Layer 1 属性写入器和 Layer 2 结构 writer；这一层目前仍然只有 `Blueprint / AnimBlueprint / WidgetBlueprint` 进入部分可执行阶段。
+- 另一部分是“资产 writer 实现层”，即每种资产自己的 Layer 1 属性写入器和 Layer 2 结构 writer；这一层目前已经扩展到 `Blueprint / AnimBlueprint / WidgetBlueprint / AnimMontage / AnimSequence / BlendSpace / TextureRenderTarget2D` 等资产进入可执行阶段，但大多数声明型资产仍未接入正式 writer。
 
 因此，从现在开始真正的后续开发顺序应该是：
 

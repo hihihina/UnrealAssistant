@@ -1655,11 +1655,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeTextureRenderTarget2DThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			false,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("size"),
 						TEXT("format"),
@@ -1669,11 +1669,36 @@ namespace
 						TEXT("addressing mode")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/sampling/<field>")
+						TEXT("/defaults/size_x"),
+						TEXT("/defaults/size_y"),
+						TEXT("/defaults/clear_color"),
+						TEXT("/defaults/render_target_format"),
+						TEXT("/defaults/target_gamma"),
+						TEXT("/defaults/supports_uav"),
+						TEXT("/defaults/gpu_shared"),
+						TEXT("/defaults/auto_generate_mips"),
+						TEXT("/sampling/address_x"),
+						TEXT("/sampling/address_y"),
+						TEXT("/sampling/mips_sampler_filter"),
+						TEXT("/sampling/mips_address_u"),
+						TEXT("/sampling/mips_address_v")
 					},
-					{},
-					TEXT("TextureRenderTarget2D currently exposes declaration-only property routes.")
+					{
+						TEXT("/defaults/size_x"),
+						TEXT("/defaults/size_y"),
+						TEXT("/defaults/clear_color"),
+						TEXT("/defaults/render_target_format"),
+						TEXT("/defaults/target_gamma"),
+						TEXT("/defaults/supports_uav"),
+						TEXT("/defaults/gpu_shared"),
+						TEXT("/defaults/auto_generate_mips"),
+						TEXT("/sampling/address_x"),
+						TEXT("/sampling/address_y"),
+						TEXT("/sampling/mips_sampler_filter"),
+						TEXT("/sampling/mips_address_u"),
+						TEXT("/sampling/mips_address_v")
+					},
+					TEXT("TextureRenderTarget2D Layer 1 now has live routes for size, clear color, format, target gamma, UAV/shared flags, mip generation, and sampling address/filter settings. Derived fields such as pixel_format, num_mips, display_gamma, sample_count, force_linear_gamma, and needs_two_copies remain read-only export data.")
 				),
 				MakeLayerTwoNotApplicableDescriptor(TEXT("TextureRenderTarget2D does not have an independent structural layer.")),
 				MakeLayerThreeDescriptor(
@@ -1683,7 +1708,7 @@ namespace
 						TEXT("transient render results")
 					})
 			},
-			TEXT("TextureRenderTarget2D is now explicitly modeled as a layer-1-only asset.")
+			TEXT("TextureRenderTarget2D now has an executable layer-1 writer and explicitly declares that it has no independent layer-2 structure.")
 		);
 	}
 
@@ -2777,7 +2802,10 @@ namespace
 					TEXT("/defaults"),
 					TEXT("/sampling")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/sampling")
+				},
 				MakeTextureRenderTarget2DThreeLayerModel());
 		}
 
@@ -9888,11 +9916,11 @@ namespace
 			Writer->WriteValue(TEXT("display_gamma"), RenderTarget->GetDisplayGamma());
 			Writer->WriteValue(TEXT("target_gamma"), RenderTarget->TargetGamma);
 			Writer->WriteValue(TEXT("sample_count"), GetEnumValueName(RenderTarget->GetSampleCount()));
-			Writer->WriteValue(TEXT("supports_uav"), RenderTarget->bSupportsUAV);
-			Writer->WriteValue(TEXT("gpu_shared"), RenderTarget->bGPUSharedFlag);
-			Writer->WriteValue(TEXT("auto_generate_mips"), RenderTarget->bAutoGenerateMips);
-			Writer->WriteValue(TEXT("force_linear_gamma"), RenderTarget->bForceLinearGamma);
-			Writer->WriteValue(TEXT("needs_two_copies"), RenderTarget->bNeedsTwoCopies);
+			Writer->WriteValue(TEXT("supports_uav"), RenderTarget->bSupportsUAV != 0);
+			Writer->WriteValue(TEXT("gpu_shared"), RenderTarget->bGPUSharedFlag != 0);
+			Writer->WriteValue(TEXT("auto_generate_mips"), RenderTarget->bAutoGenerateMips != 0);
+			Writer->WriteValue(TEXT("force_linear_gamma"), RenderTarget->bForceLinearGamma != 0);
+			Writer->WriteValue(TEXT("needs_two_copies"), RenderTarget->bNeedsTwoCopies != 0);
 			Writer->WriteObjectEnd();
 
 			Writer->WriteObjectStart(TEXT("sampling"));
