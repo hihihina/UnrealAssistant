@@ -8,6 +8,7 @@
 #include "AI/UnrealAssistantStateTreeWriter.h"
 #include "AssetRegistry/AssetData.h"
 #include "Blueprint/UnrealAssistantBlueprintWriter.h"
+#include "Curve/UnrealAssistantCurveFloatWriter.h"
 #include "Data/UnrealAssistantDataAssetWriter.h"
 #include "Export/UnrealAssistantAssetExporter.h"
 #include "Input/UnrealAssistantInputActionWriter.h"
@@ -21,6 +22,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/BlendSpace.h"
+#include "Curves/CurveFloat.h"
 #include "Engine/DataAsset.h"
 #include "Engine/Blueprint.h"
 #include "Engine/Texture2D.h"
@@ -40,6 +42,7 @@ namespace
 	constexpr const TCHAR* AnimMontageAssetClass = TEXT("/Script/Engine.AnimMontage");
 	constexpr const TCHAR* AnimSequenceAssetClass = TEXT("/Script/Engine.AnimSequence");
 	constexpr const TCHAR* BlendSpaceAssetClass = TEXT("/Script/Engine.BlendSpace");
+	constexpr const TCHAR* CurveFloatAssetClass = TEXT("/Script/Engine.CurveFloat");
 	constexpr const TCHAR* BehaviorTreeAssetClass = TEXT("/Script/AIModule.BehaviorTree");
 	constexpr const TCHAR* BlackboardDataAssetClass = TEXT("/Script/AIModule.BlackboardData");
 	constexpr const TCHAR* InputActionAssetClass = TEXT("/Script/EnhancedInput.InputAction");
@@ -90,7 +93,7 @@ namespace
 bool FUnrealAssistantAssetPatchDispatcher::CanPatchAsset(const FAssetData& AssetData)
 {
 	const FString AssetClass = AssetData.AssetClassPath.ToString();
-	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == AnimMontageAssetClass || AssetClass == AnimSequenceAssetClass || AssetClass == BlendSpaceAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass || AssetClass == TextureRenderTarget2DAssetClass || AssetClass == WorldAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || AssetClass == BehaviorTreeAssetClass || AssetClass == StateTreeAssetClass || IsPatchableBlackboardData(AssetData) || IsPatchablePrimaryDataAsset(AssetData) || IsPatchableDataAsset(AssetData);
+	return IsBlueprintPatchAssetClass(AssetClass) || AssetClass == WidgetBlueprintAssetClass || AssetClass == AnimMontageAssetClass || AssetClass == AnimSequenceAssetClass || AssetClass == BlendSpaceAssetClass || AssetClass == CurveFloatAssetClass || AssetClass == MaterialInstanceAssetClass || AssetClass == Texture2DAssetClass || AssetClass == TextureRenderTarget2DAssetClass || AssetClass == WorldAssetClass || AssetClass == InputActionAssetClass || AssetClass == InputMappingContextAssetClass || AssetClass == BehaviorTreeAssetClass || AssetClass == StateTreeAssetClass || IsPatchableBlackboardData(AssetData) || IsPatchablePrimaryDataAsset(AssetData) || IsPatchableDataAsset(AssetData);
 }
 
 FString FUnrealAssistantAssetPatchDispatcher::GetAssetType(const FAssetData& AssetData)
@@ -233,6 +236,32 @@ bool FUnrealAssistantAssetPatchDispatcher::ExecutePatch(
 		return FUnrealAssistantBlendSpaceWriter::ExecutePatch(
 			AssetData,
 			BlendSpace,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
+	if (AssetClass == CurveFloatAssetClass)
+	{
+		UCurveFloat* CurveFloat = Cast<UCurveFloat>(AssetData.GetAsset());
+		if (CurveFloat == nullptr)
+		{
+			OutError = {
+				TEXT("ASSET_LOAD_FAILED"),
+				FString::Printf(TEXT("CurveFloat asset '%s' could not be loaded."), *AssetData.PackageName.ToString()),
+				AssetData.PackageName.ToString(),
+				TEXT("asset_path"),
+				TEXT("Open the CurveFloat once in the editor or ensure it loads cleanly, then retry.")
+			};
+			return false;
+		}
+
+		return FUnrealAssistantCurveFloatWriter::ExecutePatch(
+			AssetData,
+			CurveFloat,
 			PatchOperations,
 			bDryRun,
 			RequestId,

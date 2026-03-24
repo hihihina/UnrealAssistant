@@ -2362,20 +2362,30 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeCurveFloatThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("event-curve flags"),
-						TEXT("general descriptive fields")
+						TEXT("curve default value"),
+						TEXT("infinity extrapolation modes")
 					},
 					{
+						TEXT("/defaults/is_event_curve"),
+						TEXT("/defaults/default_value"),
+						TEXT("/defaults/pre_infinity_extrap"),
+						TEXT("/defaults/post_infinity_extrap"),
 						TEXT("/defaults/<field>")
 					},
-					{},
-					TEXT("CurveFloat layer-1 routes are declared only.")
+					{
+						TEXT("/defaults/is_event_curve"),
+						TEXT("/defaults/default_value"),
+						TEXT("/defaults/pre_infinity_extrap"),
+						TEXT("/defaults/post_infinity_extrap")
+					},
+					TEXT("CurveFloat now has a live layer-1 writer for event-curve flags, default value, and pre/post infinity extrapolation. key_count, has_any_data, is_constant, has_default_value, time_range, value_range, and keys remain export-driven or structural data.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2395,7 +2405,7 @@ namespace
 						TEXT("derived curve cache")
 					})
 			},
-			TEXT("CurveFloat is now initialized into the three-layer model.")
+			TEXT("CurveFloat now has an executable layer-1 writer while key-structure editing remains declaration-only.")
 		);
 	}
 
@@ -2966,7 +2976,9 @@ namespace
 					TEXT("/defaults"),
 					TEXT("/keys")
 				},
-				{},
+				{
+					TEXT("/defaults")
+				},
 				MakeCurveFloatThreeLayerModel());
 		}
 

@@ -1,5 +1,14 @@
 **当前推进记录**
 
+- 2026-03-24 `CurveFloat` 已完成 Layer 1 收口，`keys` 结构编辑继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/defaults/is_event_curve`
+  `/defaults/default_value`
+  `/defaults/pre_infinity_extrap`
+  `/defaults/post_infinity_extrap`
+- 已完成编译、inspect 复查、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/UnrealAssistantSmoke/CF_UnrealAssistantSmoke` 上事件曲线标记、默认值、前 Infinity Extrap、后 Infinity Extrap 的 live 写入与回滚。
+- 本轮同时补上了 `default_value` 的 `remove` 回滚入口，使审计逆补丁可以把“恢复为无默认值”稳定还原；当前 preview/live 唯一保留的差异仍是真实 apply 后 `editor_state.is_dirty` 会变成 `true`。
 - 2026-03-24 `TextureRenderTarget2D` 已完成 Layer 1 收口，且没有独立 Layer 2。
 - 已激活路由：
   `/defaults/size_x`
@@ -188,6 +197,7 @@
 -  MaterialInstance bde9b2d：Layer 1 已可写，且没有独立 Layer 2，后续主要是补边角和增强审计。
 -  Texture2D 2ffaa34：Layer 1 已可写，且没有独立 Layer 2，属于比较完整的属性型闭环。
 -  TextureRenderTarget2D：Layer 1 已完成收口，`/defaults` 与 `/sampling` 下的安全路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；当前不需要再回头重做现有 Layer 1。
+-  CurveFloat：Layer 1 已完成收口，`/defaults` 下的事件曲线标记、默认值和前后 Infinity Extrap 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；后续只需要继续做 `keys` 的 Layer 2 结构 writer，而不是回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
@@ -218,7 +228,6 @@
 -  SkeletalMesh
 -  Skeleton
 -  PhysicsAsset
--  CurveFloat
 -  CurveLinearColor
 -  LevelSequence
 -  NiagaraSystem
@@ -244,7 +253,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第一批，最快见效组：World -> InputAction -> InputMappingContext -> BlackboardData -> BehaviorTree -> StateTree
 第二批，同模块复用组：AnimSequence -> AnimMontage -> BlendSpace
 第三批，高价值但需要统一的蓝图组：Blueprint -> AnimBlueprint -> WidgetBlueprint
-第四批，简单新开组：CurveFloat -> CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
+第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
 这条路线的关键原则
