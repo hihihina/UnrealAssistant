@@ -1086,27 +1086,50 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeControlRigBlueprintThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("member variables"),
-						TEXT("default transforms"),
-						TEXT("limits and metadata"),
-						TEXT("preview asset references"),
-						TEXT("runtime settings"),
-						TEXT("existing unit parameter values")
+						TEXT("preview mesh and editor defaults"),
+						TEXT("member variable default values"),
+						TEXT("existing hierarchy transform values"),
+						TEXT("existing control display settings"),
+						TEXT("existing control value strings"),
+						TEXT("existing curve values")
 					},
 					{
-						TEXT("/defaults/<field>"),
+						TEXT("/defaults/preview_mesh"),
+						TEXT("/defaults/item_type_display_name"),
+						TEXT("/defaults/custom_thumbnail"),
+						TEXT("/defaults/runtime_settings/<field>"),
+						TEXT("/defaults/compile_settings/<field>"),
+						TEXT("/defaults/graph_display_settings/<field>"),
 						TEXT("/variables/<variable>/default_value"),
-						TEXT("/hierarchy/elements/<element>/properties/<field>"),
-						TEXT("/graphs/model_graphs/<graph>/nodes/<node>/properties/<field>")
+						TEXT("/hierarchy/elements/<element>/local_transform"),
+						TEXT("/hierarchy/elements/<element>/global_transform"),
+						TEXT("/hierarchy/elements/<element>/initial_local_transform"),
+						TEXT("/hierarchy/elements/<element>/initial_global_transform"),
+						TEXT("/hierarchy/elements/<element>/control/<field>"),
+						TEXT("/hierarchy/elements/<element>/curve_value")
 					},
-					{},
-					TEXT("ControlRigBlueprint has a formal layer-1 declaration but no live writer routes yet.")
+					{
+						TEXT("/defaults/preview_mesh"),
+						TEXT("/defaults/item_type_display_name"),
+						TEXT("/defaults/custom_thumbnail"),
+						TEXT("/defaults/runtime_settings/<field>"),
+						TEXT("/defaults/compile_settings/<field>"),
+						TEXT("/defaults/graph_display_settings/<field>"),
+						TEXT("/variables/<variable>/default_value"),
+						TEXT("/hierarchy/elements/<element>/local_transform"),
+						TEXT("/hierarchy/elements/<element>/global_transform"),
+						TEXT("/hierarchy/elements/<element>/initial_local_transform"),
+						TEXT("/hierarchy/elements/<element>/initial_global_transform"),
+						TEXT("/hierarchy/elements/<element>/control/<field>"),
+						TEXT("/hierarchy/elements/<element>/curve_value")
+					},
+					TEXT("ControlRigBlueprint now has a live Layer 1 writer for safe defaults, member-variable default values, and existing hierarchy element value routes. modules and RigVM graph structure remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1134,7 +1157,7 @@ namespace
 						TEXT("generated class internals")
 					})
 			},
-			TEXT("ControlRigBlueprint is now enrolled in the three-layer model with both writable layers declared but not yet activated.")
+			TEXT("ControlRigBlueprint is now enrolled in the three-layer model with Layer 1 active and Layer 2 still declaration-only.")
 		);
 	}
 
@@ -2894,7 +2917,11 @@ namespace
 					TEXT("/modules/references"),
 					TEXT("/graphs/model_graphs")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/variables"),
+					TEXT("/hierarchy")
+				},
 				MakeControlRigBlueprintThreeLayerModel());
 		}
 
@@ -7033,6 +7060,36 @@ namespace
 		});
 	}
 
+	FString ResolveRigVMVariableDefaultValue(const UClass* GeneratedClass, const FUnrealAssistantRigVMVariableExport& Variable)
+	{
+		if (!Variable.DefaultValue.IsEmpty() || GeneratedClass == nullptr)
+		{
+			return Variable.DefaultValue;
+		}
+
+		const UObject* DefaultObject = GeneratedClass->GetDefaultObject(false);
+		if (DefaultObject == nullptr)
+		{
+			return Variable.DefaultValue;
+		}
+
+		const FProperty* Property = FindFProperty<FProperty>(GeneratedClass, FName(*Variable.Name));
+		if (Property == nullptr)
+		{
+			return Variable.DefaultValue;
+		}
+
+		const void* ValuePtr = Property->ContainerPtrToValuePtr<const void>(DefaultObject);
+		if (ValuePtr == nullptr)
+		{
+			return Variable.DefaultValue;
+		}
+
+		FString ValueText;
+		Property->ExportTextItem_Direct(ValueText, ValuePtr, nullptr, nullptr, PPF_None);
+		return ValueText;
+	}
+
 	void CollectRigVMGraphs(const TArray<URigVMGraph*>& SourceGraphs, TArray<FUnrealAssistantRigVMGraphExport>& OutGraphs)
 	{
 		OutGraphs.Reserve(SourceGraphs.Num());
@@ -9491,7 +9548,7 @@ namespace
 		const USkeletalMesh* PreviewMesh = ControlRigBlueprint->GetPreviewMesh();
 		const UTexture2D* RigModuleIcon = ControlRigBlueprint->GetRigModuleIcon();
 
-		auto WriteRigVMVariableArray = [](const TCHAR* FieldName, const TArray<FUnrealAssistantRigVMVariableExport>& SourceVariables, const TSharedRef<TJsonWriter<>>& Writer)
+		auto WriteRigVMVariableArray = [ControlRigBlueprint](const TCHAR* FieldName, const TArray<FUnrealAssistantRigVMVariableExport>& SourceVariables, const TSharedRef<TJsonWriter<>>& Writer)
 		{
 			Writer->WriteArrayStart(FieldName);
 			for (const FUnrealAssistantRigVMVariableExport& Variable : SourceVariables)
@@ -9500,7 +9557,7 @@ namespace
 				Writer->WriteValue(TEXT("name"), Variable.Name);
 				Writer->WriteValue(TEXT("cpp_type"), Variable.CppType);
 				Writer->WriteValue(TEXT("cpp_type_object"), Variable.CppTypeObject);
-				Writer->WriteValue(TEXT("default_value"), Variable.DefaultValue);
+				Writer->WriteValue(TEXT("default_value"), ResolveRigVMVariableDefaultValue(ControlRigBlueprint->GeneratedClass, Variable));
 				Writer->WriteValue(TEXT("category"), Variable.Category);
 				Writer->WriteObjectEnd();
 			}
@@ -9562,7 +9619,7 @@ namespace
 				Writer->WriteObjectStart(*Variable.Name);
 				Writer->WriteValue(TEXT("cpp_type"), Variable.CppType);
 				Writer->WriteValue(TEXT("cpp_type_object"), Variable.CppTypeObject);
-				Writer->WriteValue(TEXT("default_value"), Variable.DefaultValue);
+				Writer->WriteValue(TEXT("default_value"), ResolveRigVMVariableDefaultValue(ControlRigBlueprint->GeneratedClass, Variable));
 				Writer->WriteValue(TEXT("category"), Variable.Category);
 				Writer->WriteObjectEnd();
 			}

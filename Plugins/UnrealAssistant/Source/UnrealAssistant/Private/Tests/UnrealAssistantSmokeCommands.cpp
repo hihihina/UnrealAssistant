@@ -9,6 +9,7 @@
 #include "BehaviorTree/Composites/BTComposite_Sequence.h"
 #include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
+#include "ControlRigBlueprint.h"
 #include "Curves/CurveLinearColor.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
@@ -31,6 +32,7 @@
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
+#include "Rigs/RigHierarchyController.h"
 #include "UnrealAssistantLog.h"
 #include "UObject/UnrealType.h"
 
@@ -41,6 +43,10 @@ namespace
 	constexpr const TCHAR* BlackboardObjectPath = TEXT("/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke.BB_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorPackagePath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorObjectPath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke.CLC_UnrealAssistantSmoke");
+	constexpr const TCHAR* ControlRigPackagePath = TEXT("/Game/UnrealAssistantSmoke/CR_UnrealAssistantSmoke");
+	constexpr const TCHAR* ControlRigObjectPath = TEXT("/Game/UnrealAssistantSmoke/CR_UnrealAssistantSmoke.CR_UnrealAssistantSmoke");
+	constexpr const TCHAR* ControlRigSourceObjectPath = TEXT("/Game/Characters/Mannequins/Rigs/CR_Mannequin_FootIK.CR_Mannequin_FootIK");
+	constexpr const TCHAR* ControlRigPreviewMeshObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple");
 	constexpr const TCHAR* LevelSequencePackagePath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke");
 	constexpr const TCHAR* LevelSequenceObjectPath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke.LS_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialPackagePath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke");
@@ -1345,6 +1351,200 @@ namespace
 		return NewAsset;
 	}
 
+	UControlRigBlueprint* LoadOrCreateControlRigSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UControlRigBlueprint* ExistingAsset = LoadObject<UControlRigBlueprint>(nullptr, ControlRigObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UControlRigBlueprint* SourceControlRig = LoadObject<UControlRigBlueprint>(nullptr, ControlRigSourceObjectPath);
+		if (SourceControlRig == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load ControlRig smoke source asset '%s'."), ControlRigSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(ControlRigPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for ControlRig smoke asset."), ControlRigPackagePath);
+			return nullptr;
+		}
+
+		UControlRigBlueprint* NewAsset = DuplicateObject<UControlRigBlueprint>(SourceControlRig, Package, FName(TEXT("CR_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate ControlRig smoke asset from '%s'."), ControlRigSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureControlRigSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UControlRigBlueprint* ControlRigBlueprint = LoadOrCreateControlRigSmokeAsset(bCreatedAsset);
+		if (ControlRigBlueprint == nullptr)
+		{
+			return;
+		}
+
+		USkeletalMesh* PreviewMesh = LoadObject<USkeletalMesh>(nullptr, ControlRigPreviewMeshObjectPath);
+		if (PreviewMesh == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load ControlRig smoke preview mesh '%s'."), ControlRigPreviewMeshObjectPath);
+			return;
+		}
+
+		ControlRigBlueprint->InitializeModelIfRequired(false);
+		if (ControlRigBlueprint->Hierarchy == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("ControlRig smoke asset '%s' does not have a hierarchy."), ControlRigObjectPath);
+			return;
+		}
+
+		ControlRigBlueprint->Modify();
+		ControlRigBlueprint->Hierarchy->Modify();
+		ControlRigBlueprint->PreEditChange(nullptr);
+
+		ControlRigBlueprint->SetPreviewMesh(PreviewMesh, false);
+		ControlRigBlueprint->ItemTypeDisplayName = TEXT("UA Smoke Rig");
+		ControlRigBlueprint->CustomThumbnail = TEXT("UA_ControlRig_Smoke");
+		ControlRigBlueprint->VMRuntimeSettings.MaximumArraySize = 64;
+		ControlRigBlueprint->VMRuntimeSettings.bEnableProfiling = false;
+		ControlRigBlueprint->VMCompileSettings.SurpressInfoMessages = false;
+		ControlRigBlueprint->VMCompileSettings.SurpressWarnings = false;
+		ControlRigBlueprint->VMCompileSettings.SurpressErrors = false;
+		ControlRigBlueprint->VMCompileSettings.EnablePinWatches = false;
+		ControlRigBlueprint->VMCompileSettings.bWarnAboutDeprecatedNodes = true;
+		ControlRigBlueprint->VMCompileSettings.bWarnAboutDuplicateEvents = true;
+		ControlRigBlueprint->RigGraphDisplaySettings.bShowNodeInstructionIndex = false;
+		ControlRigBlueprint->RigGraphDisplaySettings.bShowNodeRunCounts = false;
+		ControlRigBlueprint->RigGraphDisplaySettings.NodeRunLowerBound = 0;
+		ControlRigBlueprint->RigGraphDisplaySettings.NodeRunLimit = 50;
+		ControlRigBlueprint->RigGraphDisplaySettings.bAutoDetermineRange = true;
+		ControlRigBlueprint->RigGraphDisplaySettings.TagDisplayMode = ERigVMTagDisplayMode::All;
+
+		FRigControlElement* FirstControl = nullptr;
+		FRigCurveElement* FirstCurve = nullptr;
+		FRigElementKey FirstBoneKey;
+		for (int32 ElementIndex = 0; ElementIndex < ControlRigBlueprint->Hierarchy->Num(); ++ElementIndex)
+		{
+			FRigBaseElement* Element = ControlRigBlueprint->Hierarchy->Get(ElementIndex);
+			if (Element == nullptr)
+			{
+				continue;
+			}
+
+			if (!FirstBoneKey.IsValid() && Cast<FRigBoneElement>(Element) != nullptr)
+			{
+				FirstBoneKey = Element->GetKey();
+			}
+
+			if (FirstControl == nullptr)
+			{
+				FirstControl = Cast<FRigControlElement>(Element);
+			}
+
+			if (FirstCurve == nullptr)
+			{
+				FirstCurve = Cast<FRigCurveElement>(Element);
+			}
+
+			if (FirstControl != nullptr && FirstCurve != nullptr)
+			{
+				break;
+			}
+		}
+
+		if (FirstControl == nullptr)
+		{
+			URigHierarchyController* HierarchyController = ControlRigBlueprint->Hierarchy->GetController(true);
+			if (HierarchyController == nullptr)
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("ControlRig smoke asset '%s' does not have a hierarchy controller."), ControlRigObjectPath);
+				return;
+			}
+
+			FRigControlSettings SmokeControlSettings;
+			SmokeControlSettings.AnimationType = ERigControlAnimationType::AnimationControl;
+			SmokeControlSettings.ControlType = ERigControlType::Float;
+			SmokeControlSettings.DisplayName = TEXT("SmokeControl");
+			SmokeControlSettings.PrimaryAxis = ERigControlAxis::X;
+			SmokeControlSettings.ShapeName = TEXT("Gizmo");
+			SmokeControlSettings.bShapeVisible = true;
+			SmokeControlSettings.ShapeColor = FLinearColor(0.85f, 0.35f, 0.15f, 1.0f);
+			SmokeControlSettings.bIsTransientControl = false;
+			SmokeControlSettings.bGroupWithParentControl = false;
+			SmokeControlSettings.bRestrictSpaceSwitching = false;
+			SmokeControlSettings.SetupLimitArrayForType();
+
+			const FRigElementKey SmokeControlKey = HierarchyController->AddControl(
+				TEXT("SmokeControl"),
+				FirstBoneKey,
+				SmokeControlSettings,
+				FRigControlValue::Make<float>(0.0f),
+				FTransform::Identity,
+				FTransform::Identity,
+				false,
+				false);
+
+			FirstControl = ControlRigBlueprint->Hierarchy->Find<FRigControlElement>(SmokeControlKey);
+			if (FirstControl == nullptr)
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to add SmokeControl to ControlRig smoke asset '%s'."), ControlRigObjectPath);
+				return;
+			}
+
+			ControlRigBlueprint->Hierarchy->SetControlValue(SmokeControlKey, FRigControlValue::Make<float>(0.0f), ERigControlValueType::Current, false, false);
+			ControlRigBlueprint->Hierarchy->SetInitialControlValue(ControlRigBlueprint->Hierarchy->GetIndex(SmokeControlKey), FRigControlValue::Make<float>(0.0f), false);
+		}
+
+		if (FirstControl != nullptr)
+		{
+			FRigControlSettings Settings = FirstControl->Settings;
+			Settings.ShapeName = TEXT("Gizmo");
+			Settings.bShapeVisible = true;
+			Settings.ShapeColor = FLinearColor(0.2f, 0.7f, 1.0f, 1.0f);
+			Settings.bIsTransientControl = false;
+			Settings.bGroupWithParentControl = false;
+			Settings.bRestrictSpaceSwitching = false;
+			ControlRigBlueprint->Hierarchy->SetControlSettings(FirstControl, Settings, false, true);
+		}
+
+		if (FirstCurve != nullptr)
+		{
+			ControlRigBlueprint->Hierarchy->SetCurveValue(FirstCurve, 0.0f, false, true);
+		}
+
+		ControlRigBlueprint->PostEditChange();
+		ControlRigBlueprint->PropagateHierarchyFromBPToInstances();
+		ControlRigBlueprint->RequestAutoVMRecompilation();
+		ControlRigBlueprint->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(ControlRigBlueprint, TEXT("ControlRig smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save ControlRig smoke asset '%s': %s"), ControlRigObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("ControlRig smoke asset ready: %s (%s)"),
+			ControlRigObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	void ConfigureSkeletonSmokeAsset()
 	{
 		bool bCreatedAsset = false;
@@ -1401,6 +1601,11 @@ namespace
 		TEXT("UnrealAssistant.CreateCurveLinearColorSmoke"),
 		TEXT("Create or refresh a CurveLinearColor smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureCurveLinearColorSmokeAsset));
+
+	FAutoConsoleCommand CreateControlRigSmokeCommand(
+		TEXT("UnrealAssistant.CreateControlRigSmoke"),
+		TEXT("Create or refresh a ControlRigBlueprint smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureControlRigSmokeAsset));
 
 	FAutoConsoleCommand CreateLevelSequenceSmokeCommand(
 		TEXT("UnrealAssistant.CreateLevelSequenceSmoke"),

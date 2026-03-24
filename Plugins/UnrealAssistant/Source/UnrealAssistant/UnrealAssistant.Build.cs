@@ -12,6 +12,7 @@ public class UnrealAssistant : ModuleRules
 			{
 				"AIModule",
 				"AIGraph",
+				"AnimationCore",
 				"AnimGraph",
 				"AssetRegistry",
 				"BehaviorTreeEditor",

@@ -510,7 +510,7 @@ $export
 - `DataAsset`：`/defaults`、`/properties`
 - `PrimaryDataAsset`：`/defaults`、`/primary_asset`、`/properties`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
-- `ControlRigBlueprint`：`/defaults`、`/variables`、`/hierarchy/elements`、`/modules/references`、`/graphs/model_graphs`
+- `ControlRigBlueprint`：Layer 1 已执行 `/defaults`、`/variables`、`/hierarchy`；Layer 2 仍声明 `/modules/references`、`/graphs/model_graphs`
 
 本轮验证到的代表性顶层字段：
 
@@ -710,7 +710,8 @@ $export
 - `list_assets` 可按 `/Script/ControlRigDeveloper.ControlRigBlueprint` 正确列出目标资源
 - `inspect_asset.asset_type = ControlRigBlueprint`
 - `inspect_asset.export_profile = deep_structured`
-- `inspect_asset.supported_patch_roots = [/defaults, /variables, /hierarchy/elements, /modules/references, /graphs/model_graphs]`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /hierarchy]`
+- `inspect_asset.declared_patch_roots = [/defaults, /variables, /hierarchy/elements, /modules/references, /graphs/model_graphs]`
 - `export_asset_json` 返回的顶层字段包含 `metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 - `defaults` 下已包含 Control Rig 类型、预览网格、RigVM 运行与编译设置、图表显示设置
 - `hierarchy` 下已包含层级计数、根元素列表以及每个元素的父子关系、变换与控制器摘要
@@ -730,6 +731,55 @@ $export
 
 结论：
 - `ControlRigBlueprint` 已不再只是 Asset Registry 级别可读，而是能让 AI 直接读取 RigVM 变量、层级元素、控制器摘要、模块关系和图表结构，适合做 Control Rig 规划与后续正式写回设计
+
+### 5.15 `apply_patch + get_audit + revert_audit`：ControlRigBlueprint Layer 1 写能力烟测
+
+测试时间：
+- `2026-03-25 06:11 +08:00`
+
+测试资产：
+- `/Game/UnrealAssistantSmoke/CR_UnrealAssistantSmoke`
+
+准备方式：
+- 以后台模式启动 Unreal Editor：`-Unattended -NullRHI -ExecCmds=UnrealAssistant.CreateControlRigSmoke`
+- smoke helper 会复制合法模板 Rig，并在样本里自动补建 `Control(SmokeControl)`，用于覆盖 `control/*` 路由
+
+关键结论：
+- `inspect_asset.can_patch = true`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /hierarchy]`
+- `three_layer_model.status = active`
+- `Control(SmokeControl)` 已真实出现在 `hierarchy.elements` 中，且导出 `control.shape_name`、`control.current_value`
+- `apply_patch(dry_run=true)` 正确规划出 6 条 Layer 1 改动
+- live apply 成功生成 `audit_id = f9c56882-4466-67a0-5ba6-5ba39b51d4c5`
+- `get_audit(include_snapshots=true)` 返回的 `layer_summary.active_changed_layers = [layer_1]`
+- `revert_audit` 已把 6 条改动全部恢复
+
+实际烟测路径：
+- `/defaults/item_type_display_name`
+- `/variables/ShouldDoIKTrace/default_value`
+- `/hierarchy/elements/Curve(applyHipfireOverridePose)/curve_value`
+- `/hierarchy/elements/Bone(ankle_bck_l)/local_transform`
+- `/hierarchy/elements/Control(SmokeControl)/control/shape_name`
+- `/hierarchy/elements/Control(SmokeControl)/control/current_value`
+
+live apply 结果：
+- `item_type_display_name = UA ControlRig Layer1 Live`
+- `ShouldDoIKTrace.default_value = True`
+- `Curve(applyHipfireOverridePose).curve_value = 0.25`
+- `Bone(ankle_bck_l).local_transform.location.x = 1.6127077341079712`
+- `Control(SmokeControl).control.shape_name = ControlRig_Box_1mm`
+- `Control(SmokeControl).control.current_value = 1.5`
+
+revert 结果：
+- `item_type_display_name = Control Rig`
+- `ShouldDoIKTrace.default_value = False`
+- `Curve(applyHipfireOverridePose).curve_value = 0`
+- `Bone(ankle_bck_l).local_transform.location.x = 0.6127077341079712`
+- `Control(SmokeControl).control.shape_name = Gizmo`
+- `Control(SmokeControl).control.current_value = 0.0`
+
+结论：
+- `ControlRigBlueprint` 现在不仅可深度结构化读取，而且 Layer 1 的 defaults、变量默认值、curve、transform 和 control 值/显示字段都已经进入真实可写、可审计、可回滚状态；模块结构与 RigVM 图拓扑仍然留在 Layer 2。
 
 ## 6. 测试观察
 
