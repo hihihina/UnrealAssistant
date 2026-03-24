@@ -11,8 +11,10 @@ public class UnrealAssistant : ModuleRules
 			new string[]
 			{
 				"AIModule",
+				"AIGraph",
 				"AnimGraph",
 				"AssetRegistry",
+				"BehaviorTreeEditor",
 				"BlueprintGraph",
 				"Core",
 				"CoreUObject",

@@ -1821,24 +1821,25 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeBehaviorTreeThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("existing node parameters"),
 						TEXT("blackboard references"),
+						TEXT("existing node parameters"),
 						TEXT("existing decorator, service, and task scalar properties")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/blackboard"),
+						TEXT("/blackboard/asset_path"),
 						TEXT("/tree/.../properties/<field>"),
 						TEXT("/root_decorators/<decorator>/properties/<field>")
 					},
-					{},
-					TEXT("BehaviorTree layer-1 routes are declared only.")
+					{
+						TEXT("/blackboard/asset_path")
+					},
+					TEXT("BehaviorTree now has a live layer-1 writer for blackboard asset references. existing node property routes remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1864,7 +1865,7 @@ namespace
 						TEXT("graph-editor transient data")
 					})
 			},
-			TEXT("BehaviorTree is now initialized into the three-layer model.")
+			TEXT("BehaviorTree now has an executable blackboard-reference layer-1 writer while node-property and structural edits remain declaration-only.")
 		);
 	}
 
@@ -2792,13 +2793,14 @@ namespace
 				TEXT("BehaviorTree"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
 					TEXT("/blackboard"),
 					TEXT("/root_decorators"),
 					TEXT("/root_decorator_logic"),
 					TEXT("/tree")
 				},
-				{},
+				{
+					TEXT("/blackboard")
+				},
 				MakeBehaviorTreeThreeLayerModel());
 		}
 
