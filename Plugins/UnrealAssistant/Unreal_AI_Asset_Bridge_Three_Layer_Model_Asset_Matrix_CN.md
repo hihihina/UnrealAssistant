@@ -172,11 +172,11 @@
 ### `AnimMontage`
 
 - 真实输出块：运行时抽样顶层是 `metadata`、`defaults`、`sections`、`notifies`；导出器内部还会写 `blend_in`、`blend_out`。当前没有独立顶层的 `slot_tracks`、`segments`、`sync_markers` 输出块。
-- 第 1 层真实内容：播放速率、Blend In/Out、根运动相关设置、已有 section/notify 上的普通配置值。
+- 第 1 层真实内容：`defaults.rate_scale`、`defaults.enable_auto_blend_out`、`defaults.blend_in.blend_time`、`defaults.blend_out.blend_time`。
 - 第 2 层真实内容：Section 集合、Section 跳转关系、Slot Track、Segment、Notify、NotifyState、Sync Marker 编排。
 - 第 3 层真实内容：压缩动画数据、底层轨道 BulkData、导入源动画数据。
-- 截至 `2026-03-24` 的初始化状态：三层模型已声明，`declared_patch_roots` 包含 `/slot_tracks`、`/segments`、`/sections`、`/notifies`、`/sync_markers`，但 `can_patch=false`。
-- 未初始化项与原因：写入层完全未接；并且声明路由与当前导出顶层并不完全一致，说明在做 writer 前，导出层还要先把 `slot_tracks / segments / sync_markers` 补成独立、稳定、可审计的结构块。
+- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/defaults`，`can_patch=true`；Layer 1 writer、审计快照、回滚 inverse patch 已接通，真实烟测已覆盖 rate scale、auto blend out、blend in、blend out 四条安全路径。
+- 未初始化项与原因：`sections`、`slot_tracks`、`segments`、`notifies`、`sync_markers` 仍然是结构/编排层，当前导出也还没有独立稳定的 `slot_tracks`、`segments`、`sync_markers` 顶层块，因此继续保留在 Layer 2 declaration-only；压缩动画、轨道 BulkData 与导入源继续归第 3 层硬阻断。
 
 ### `AnimSequence`
 
@@ -435,7 +435,7 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`AnimMontage`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`BlendSpace`、`Skeleton`、`Material`、`MaterialFunction`、`MaterialParameterCollection`、`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`CurveFloat`、`CurveLinearColor`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -445,6 +445,7 @@
 - `AnimBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`。
 - `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `WidgetBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
+- `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。
 - `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
