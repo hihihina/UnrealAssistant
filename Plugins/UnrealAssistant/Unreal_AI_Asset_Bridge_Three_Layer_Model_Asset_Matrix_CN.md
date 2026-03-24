@@ -424,12 +424,12 @@
 
 ### `NiagaraEmitter`
 
-- 真实输出块：`metadata`、`defaults`、`fixed_bounds`、`versioning`、`parent_emitter`、`parent_at_last_merge`、`scratch_pad_scripts`、`parent_scratch_pad_scripts`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`。
-- 第 1 层真实内容：元数据、库可见性、版本信息、已有模块参数值、已有渲染器参数值。
-- 第 2 层真实内容：模块栈、Renderer、Event Handler、Simulation Stage、脚本图结构。
+- 真实输出块：`metadata`、`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`。
+- 第 1 层真实内容：发射器稳定默认参数与 fixed bounds 数值块，当前可执行路由是 `/defaults/local_space`、`/defaults/determinism`、`/defaults/random_seed`、`/defaults/calculate_bounds_mode`、`/defaults/requires_persistent_ids`、`/defaults/allocation_mode`、`/defaults/pre_allocation_count`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`；`metadata`、`versioning` 与 `editor_state` 继续作为只读摘要导出，不进入本轮 Layer 1 writer。
+- 第 2 层真实内容：脚本集合、依赖集合、Renderer 集合、Event Handler 集合、Simulation Stage 集合，以及它们之间的拓扑关系与版本结构。
 - 第 3 层真实内容：编译后 VM 字节码、脚本缓存、Shader 派生缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，路由声明已经较细，但 `can_patch=false`。
-- 未初始化项与原因：NiagaraEmitter 是典型的“导出比写入容易得多”的资产；如果没有专用结构 writer，模块栈和脚本结构根本不能安全回写。
+- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /fixed_bounds`，`declared_patch_roots = /defaults, /fixed_bounds, /scripts, /dependencies, /renderers, /event_handlers, /simulation_stages`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
+- 未初始化项与原因：`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages` 仍然停留在 Layer 2 declaration-only，因为这些修改会牵涉 Niagara 模块栈身份、脚本结构关系和结构级回滚；`versioning` 虽然导出完整，但当前仍保持只读，避免直接修改版本身份链与 merge 关系。
 
 ### `NiagaraParameterCollection`
 
@@ -447,8 +447,8 @@
 截至 `2026-03-25`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Material`、`MaterialFunction`、`NiagaraEmitter`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Material`、`MaterialFunction`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -466,6 +466,7 @@
 - `MaterialParameterCollection` Layer 1：`/parameters/scalar/<parameter>/default_value`、`/parameters/vector/<parameter>/default_value`。
 - `NiagaraParameterCollection` Layer 1：`/parameters/<parameter>/default_value`。
 - `NiagaraSystem` Layer 1：`/defaults/determinism`、`/defaults/random_seed`、`/defaults/warmup_time`、`/defaults/warmup_tick_delta`、`/defaults/has_fixed_tick_delta`、`/defaults/fixed_tick_delta_time`、`/fixed_bounds/enabled`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`。
+- `NiagaraEmitter` Layer 1：`/defaults/local_space`、`/defaults/determinism`、`/defaults/random_seed`、`/defaults/calculate_bounds_mode`、`/defaults/requires_persistent_ids`、`/defaults/allocation_mode`、`/defaults/pre_allocation_count`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`。
 - `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。

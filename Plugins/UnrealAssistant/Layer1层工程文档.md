@@ -296,6 +296,7 @@
 -  SkeletalMesh：Layer 1 已完成收口，既有 bounds、LOD screen size、material slot material 与 mesh-owned socket 骨骼/布尔/transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合与 material slot 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  PhysicsAsset：Layer 1 已完成收口，既有 body flag/material 与 constraint collision/motion 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；body/constraint 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  Skeleton：Layer 1 已完成收口，既有 skeleton socket 的骨骼名、布尔开关与 transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket/virtual bone/notify/compatible skeleton 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  NiagaraEmitter：`/defaults/local_space`、`/defaults/determinism`、`/defaults/random_seed`、`/defaults/calculate_bounds_mode`、`/defaults/requires_persistent_ids`、`/defaults/allocation_mode`、`/defaults/pre_allocation_count` 与 `/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*` 这 13 条安全路由均已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；脚本栈、渲染器、事件处理器和 simulation stage 结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
@@ -310,6 +311,7 @@
 -  AnimBlueprint：当前导出里 selected safe defaults、variables 与 existing graph-node reflected properties 路由均已接入 writer，并已完成真实 apply/revert 烟测；`animation/groups`、`animation/asset_overrides` 与状态机/AnimGraph 拓扑编辑继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  LevelSequence：当前导出里 `/defaults/playback` 下的 playback_range、view/working_range、tick/display rate、evaluation_type、clock_source、playback_range_locked 这 13 条安全路由均已接入 writer，并已完成编译、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、审计查询、revert 与导出复查烟测；`bindings`、`tracks`、`folders`、`marked_frames` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  NiagaraSystem：`/defaults` 与 `/fixed_bounds` 下的 13 条 Layer 1 安全路由现已全部接入 writer，dispatcher / exporter / three-layer model 也已对齐；本轮已把 smoke helper 从非法裸建 `UNiagaraSystem` 改为复制合法模板系统，并完成编译、`inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测。期间还补了两个回滚收口点：一是 `fixed_bounds.enabled` 现在兼容审计快照里的 `0/1` 布尔值回放，二是 warmup 写回顺序改为“先 `warmup_tick_delta` 后 `warmup_time`”，避免 Niagara 内部重算 `WarmupTickCount` 时把 `2.5s @ 0.1` 错量化成 `2.4s`。`emitters` 与 `user_parameters` 继续留在 Layer 2 结构块，不需要回头重做现有 Layer 1。
+-  NiagaraEmitter：`/defaults` 与 `/fixed_bounds` 下的 13 条 Layer 1 安全路由现已全部接入 writer，dispatcher / exporter / three-layer model 也已对齐；本轮新增了专用 writer，并把 smoke helper 固化为复制合法模板发射器 `/Niagara/DefaultAssets/Templates/Emitters/SimpleSpriteBurst.SimpleSpriteBurst`，随后完成编译、`inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测。期间还补了一个预览链路收口点：`fixed_bounds` 的 preview snapshot 现在会写回真实顶层块，而不是误写到 `box/min` 子对象里，因此 `preview_diff`、按层审计摘要和真实 live 结果已经完全对齐；`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages` 继续留在 Layer 2 结构块，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -323,7 +325,6 @@
 -  ControlRigBlueprint
 -  Material
 -  MaterialFunction
--  NiagaraEmitter
 
 基于 Layer1层工程文档.md 和当前代码状态，最快路线不是“按文档顺序全铺开”，而是“先把已经半接通的资产收口，再做最便宜的新资产，最后再碰图资产”。
 
@@ -352,7 +353,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第六批已完成 `NiagaraSystem`，下一项是 `NiagaraEmitter`。
+当前执行位置：第六批已完成 `NiagaraEmitter`，下一项是 `Material`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。
@@ -363,4 +364,4 @@ D 类里很多资产还只有声明，直接做会分散精力。
 如果按这条路线走，第一阶段的最优目标
 
 当前已经完成 C 类清零，系统里大多数常见可编辑资产已经进入“可稳定写、可审计、可回滚”的状态。
-下一阶段继续按第六批推进 D 类起步组，先做 `NiagaraEmitter`，再继续 `Material -> MaterialFunction -> ControlRigBlueprint`，之后再回头处理 B 类统一结构收口。
+下一阶段继续按第六批推进 D 类起步组，先做 `Material`，再继续 `MaterialFunction -> ControlRigBlueprint`，之后再回头处理 B 类统一结构收口。

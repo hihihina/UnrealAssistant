@@ -18,6 +18,7 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialInterface.h"
 #include "MovieScene.h"
+#include "NiagaraEmitter.h"
 #include "NiagaraSystem.h"
 #include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
@@ -40,6 +41,9 @@ namespace
 	constexpr const TCHAR* LevelSequenceObjectPath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke.LS_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraEmitterPackagePath = TEXT("/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraEmitterObjectPath = TEXT("/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke.NE_UnrealAssistantSmoke");
+	constexpr const TCHAR* NiagaraEmitterSourceObjectPath = TEXT("/Niagara/DefaultAssets/Templates/Emitters/SimpleSpriteBurst.SimpleSpriteBurst");
 	constexpr const TCHAR* NiagaraSystemPackagePath = TEXT("/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraSystemObjectPath = TEXT("/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke.NS_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraSystemSourceObjectPath = TEXT("/Niagara/DefaultAssets/DefaultSystem.DefaultSystem");
@@ -344,6 +348,87 @@ namespace
 			Display,
 			TEXT("LevelSequence smoke asset ready: %s (%s)"),
 			LevelSequenceObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	UNiagaraEmitter* LoadOrCreateNiagaraEmitterSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UNiagaraEmitter* ExistingAsset = LoadObject<UNiagaraEmitter>(nullptr, NiagaraEmitterObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UNiagaraEmitter* SourceEmitter = LoadObject<UNiagaraEmitter>(nullptr, NiagaraEmitterSourceObjectPath);
+		if (SourceEmitter == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load NiagaraEmitter smoke source asset '%s'."), NiagaraEmitterSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(NiagaraEmitterPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for NiagaraEmitter smoke asset."), NiagaraEmitterPackagePath);
+			return nullptr;
+		}
+
+		UNiagaraEmitter* NewAsset = DuplicateObject<UNiagaraEmitter>(SourceEmitter, Package, FName(TEXT("NE_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate NiagaraEmitter smoke asset from '%s'."), NiagaraEmitterSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureNiagaraEmitterSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UNiagaraEmitter* NiagaraEmitter = LoadOrCreateNiagaraEmitterSmokeAsset(bCreatedAsset);
+		if (NiagaraEmitter == nullptr)
+		{
+			return;
+		}
+
+		FVersionedNiagaraEmitterData* EmitterData = NiagaraEmitter->GetLatestEmitterData();
+		if (EmitterData == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("NiagaraEmitter smoke asset '%s' is missing latest emitter data."), NiagaraEmitterObjectPath);
+			return;
+		}
+
+		NiagaraEmitter->Modify();
+		NiagaraEmitter->PreEditChange(nullptr);
+		EmitterData->bLocalSpace = false;
+		EmitterData->bDeterminism = false;
+		EmitterData->RandomSeed = 7;
+		EmitterData->CalculateBoundsMode = ENiagaraEmitterCalculateBoundMode::Dynamic;
+		EmitterData->bRequiresPersistentIDs = 0u;
+		EmitterData->AllocationMode = EParticleAllocationMode::AutomaticEstimate;
+		EmitterData->PreAllocationCount = 0;
+		EmitterData->FixedBounds = FBox(FVector(-10.0f, -20.0f, -30.0f), FVector(40.0f, 50.0f, 60.0f));
+		NiagaraEmitter->PostEditChange();
+		NiagaraEmitter->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(NiagaraEmitter, TEXT("NiagaraEmitter smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save NiagaraEmitter smoke asset '%s': %s"), NiagaraEmitterObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("NiagaraEmitter smoke asset ready: %s (%s)"),
+			NiagaraEmitterObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -1098,6 +1183,11 @@ namespace
 		TEXT("UnrealAssistant.CreateLevelSequenceSmoke"),
 		TEXT("Create or refresh a LevelSequence smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureLevelSequenceSmokeAsset));
+
+	FAutoConsoleCommand CreateNiagaraEmitterSmokeCommand(
+		TEXT("UnrealAssistant.CreateNiagaraEmitterSmoke"),
+		TEXT("Create or refresh a NiagaraEmitter smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureNiagaraEmitterSmokeAsset));
 
 	FAutoConsoleCommand CreateNiagaraSystemSmokeCommand(
 		TEXT("UnrealAssistant.CreateNiagaraSystemSmoke"),

@@ -2668,27 +2668,47 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeNiagaraEmitterThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("metadata"),
-						TEXT("library visibility"),
-						TEXT("version information"),
-						TEXT("existing module parameter values"),
-						TEXT("existing renderer parameter values")
+						TEXT("emitter defaults"),
+						TEXT("determinism and allocation hints"),
+						TEXT("fixed bounds")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/fixed_bounds/<field>"),
-						TEXT("/renderers/<renderer>/properties/<field>"),
-						TEXT("/event_handlers/<handler>/properties/<field>"),
-						TEXT("/simulation_stages/<stage>/properties/<field>")
+						TEXT("/defaults/local_space"),
+						TEXT("/defaults/determinism"),
+						TEXT("/defaults/random_seed"),
+						TEXT("/defaults/calculate_bounds_mode"),
+						TEXT("/defaults/requires_persistent_ids"),
+						TEXT("/defaults/allocation_mode"),
+						TEXT("/defaults/pre_allocation_count"),
+						TEXT("/fixed_bounds/box/min/x"),
+						TEXT("/fixed_bounds/box/min/y"),
+						TEXT("/fixed_bounds/box/min/z"),
+						TEXT("/fixed_bounds/box/max/x"),
+						TEXT("/fixed_bounds/box/max/y"),
+						TEXT("/fixed_bounds/box/max/z")
 					},
-					{},
-					TEXT("NiagaraEmitter layer-1 routes are declared only.")
+					{
+						TEXT("/defaults/local_space"),
+						TEXT("/defaults/determinism"),
+						TEXT("/defaults/random_seed"),
+						TEXT("/defaults/calculate_bounds_mode"),
+						TEXT("/defaults/requires_persistent_ids"),
+						TEXT("/defaults/allocation_mode"),
+						TEXT("/defaults/pre_allocation_count"),
+						TEXT("/fixed_bounds/box/min/x"),
+						TEXT("/fixed_bounds/box/min/y"),
+						TEXT("/fixed_bounds/box/min/z"),
+						TEXT("/fixed_bounds/box/max/x"),
+						TEXT("/fixed_bounds/box/max/y"),
+						TEXT("/fixed_bounds/box/max/z")
+					},
+					TEXT("NiagaraEmitter now has a live layer-1 writer for stable defaults and fixed_bounds routes. scripts, renderers, event_handlers, and simulation_stages remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2716,7 +2736,7 @@ namespace
 						TEXT("shader derived cache")
 					})
 			},
-			TEXT("NiagaraEmitter is now initialized into the three-layer model.")
+			TEXT("NiagaraEmitter now has executable layer-1 defaults and fixed_bounds routes while structural blocks remain declaration-only.")
 		);
 	}
 
@@ -3322,7 +3342,10 @@ namespace
 					TEXT("/event_handlers"),
 					TEXT("/simulation_stages")
 				},
-				{},
+				{
+					TEXT("/defaults"),
+					TEXT("/fixed_bounds")
+				},
 				MakeNiagaraEmitterThreeLayerModel());
 		}
 

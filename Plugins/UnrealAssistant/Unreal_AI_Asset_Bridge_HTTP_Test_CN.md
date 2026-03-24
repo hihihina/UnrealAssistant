@@ -22,6 +22,7 @@
 - 最新增补测试：`2026-03-23 06:02:43 +08:00`
 - 最新增补测试：`2026-03-23 19:26:33 +08:00`
 - 最新增补测试：`2026-03-25 02:52:10 +08:00`
+- 最新增补测试：`2026-03-25 03:25:09 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -72,6 +73,7 @@
 - InputMappingContext 已升级为 deep_structured，并完成项目内真实资产联调
 - DataAsset 已升级为 deep_structured，并完成项目内真实资产联调
 - PrimaryDataAsset 已升级为 deep_structured，并完成项目内真实资产联调
+- NiagaraEmitter 已完成 Layer 1 写能力闭环，并完成后台模式真实联调
 
 ## 4. 测试用例汇总
 
@@ -105,6 +107,8 @@
 | TC-027 | list_assets + inspect_asset + export_asset_json | 验证 WidgetBlueprint UMG 可读闭环补全 | 通过 |
 | TC-028 | export_asset_json + apply_patch + get_audit + revert_audit | 验证普通 Blueprint 写能力闭环 | 通过 |
 | TC-029 | export_asset_json + apply_patch + get_audit + revert_audit | 验证角色蓝图 `use_controller_rotation_yaw` 写回与回滚 | 通过 |
+| TC-030 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraSystem Layer 1 写能力闭环 | 通过 |
+| TC-031 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraEmitter Layer 1 写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -490,7 +494,7 @@ $export
 - `World`：`/defaults`、`/world_settings`、`/streaming_levels`
 - `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
 - `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
-- `NiagaraEmitter`：`/defaults`、`/fixed_bounds`、`/scripts`、`/dependencies`、`/renderers`、`/event_handlers`、`/simulation_stages`
+- `NiagaraEmitter`：`/defaults`、`/fixed_bounds`
 - `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
 - `CurveFloat`：`/defaults`、`/keys`
@@ -838,7 +842,7 @@ PowerShell：
 结论：
 - LevelSequence 已从无专用导出升级为 deep_structured
 - 即使在最小空序列上，也能稳定导出播放配置、绑定容器、轨道容器、文件夹容器、标记帧容器和编辑器状态
-- 后续继续补 NiagaraEmitter 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
+- 后续继续补 Material、MaterialFunction、ControlRigBlueprint 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
 
 ### 5.16 list_assets + inspect_asset + export_asset_json：NiagaraEmitter 深度结构化验证
 
@@ -852,7 +856,8 @@ PowerShell：
 关键结果：
 - `inspect_asset.asset_type = NiagaraEmitter`
 - `inspect_asset.export_profile = deep_structured`
-- `inspect_asset.supported_patch_roots = [/defaults, /fixed_bounds, /scripts, /dependencies, /renderers, /event_handlers, /simulation_stages]`
+- `inspect_asset.supported_patch_roots = [/defaults, /fixed_bounds]`
+- `inspect_asset.declared_patch_roots = [/defaults, /fixed_bounds, /scripts, /dependencies, /renderers, /event_handlers, /simulation_stages]`
 - `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`
 - `SimpleSpriteBurst.defaults.renderer_count = 1`
 - `SimpleSpriteBurst.renderers[0].class = /Script/Niagara.NiagaraSpriteRendererProperties`
@@ -1435,3 +1440,71 @@ Invoke-RestMethod -Method Post `
 - `NiagaraSystem` 已完成 Layer 1 最小写能力闭环
 - 当前 `/defaults` 与 `/fixed_bounds` 下的 13 条安全路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
 - 本轮同时验证了两个关键兼容点：`fixed_bounds.enabled` 回滚时兼容审计快照里的 `0/1` 布尔值，`warmup_tick_delta -> warmup_time` 的写入顺序可以避免 warmup 时间在回滚时被错误量化
+
+### 5.31 `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`NiagaraEmitter` Layer 1 写回验证
+
+测试时间：
+
+- `2026-03-25 03:25:09 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke`
+
+测试准备：
+
+- 先通过后台命令 `UnrealAssistant.CreateNiagaraEmitterSmoke` 创建或刷新烟测资产
+- `NiagaraEmitter` 烟测资产创建方式已固定为复制合法模板发射器 `/Niagara/DefaultAssets/Templates/Emitters/SimpleSpriteBurst.SimpleSpriteBurst`
+
+测试写入路径：
+
+- `/defaults/local_space`
+- `/defaults/determinism`
+- `/defaults/random_seed`
+- `/defaults/calculate_bounds_mode`
+- `/defaults/requires_persistent_ids`
+- `/defaults/allocation_mode`
+- `/defaults/pre_allocation_count`
+- `/fixed_bounds/box/min/x`
+- `/fixed_bounds/box/min/y`
+- `/fixed_bounds/box/min/z`
+- `/fixed_bounds/box/max/x`
+- `/fixed_bounds/box/max/y`
+- `/fixed_bounds/box/max/z`
+
+测试方式：
+
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 先执行 `inspect_asset`，确认 `asset_type = NiagaraEmitter`、`supported_patch_roots = [/defaults, /fixed_bounds]`
+- 再执行 `export_asset_json`，记录初始 defaults 与 fixed bounds 值
+- 对上述 13 条 Layer 1 路由执行 `apply_patch(dry_run=true)`
+- 正式执行 `apply_patch`
+- 用 `get_audit(include_snapshots=true)` 读取审计快照
+- 再用 `revert_audit` 按审计回滚
+- 最后再次导出确认所有值恢复
+
+关键结果：
+
+- `inspect_asset.success = true`
+- `inspect_asset.result.three_layer_model.status = active`
+- `inspect_asset.result.supported_patch_roots = [/defaults, /fixed_bounds]`
+- 初始导出结果：`local_space = false`、`determinism = false`、`random_seed = 7`、`calculate_bounds_mode = Dynamic`、`requires_persistent_ids = 0`、`allocation_mode = AutomaticEstimate`、`pre_allocation_count = 0`
+- 初始导出结果：`fixed_bounds.min = (-10, -20, -30)`、`fixed_bounds.max = (40, 50, 60)`
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 13`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 4b215255-498b-29fd-002c-988fc1df8de0`
+- 正式写回后的再次导出结果：`local_space = true`、`determinism = true`、`random_seed = 99`、`calculate_bounds_mode = Fixed`、`requires_persistent_ids = 1`、`allocation_mode = ManualEstimate`、`pre_allocation_count = 128`
+- 正式写回后的再次导出结果：`fixed_bounds.min = (-15, -25, -35)`、`fixed_bounds.max = (45, 55, 65)`
+- `get_audit.success = true`
+- `get_audit.result.items[0].before_snapshot.defaults.local_space = false`
+- `get_audit.result.items[0].after_snapshot.defaults.local_space = true`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 959826e9-45e4-d5d1-eafd-89b4e8e8be5c`
+- 回滚后的再次导出结果与初始基线完全一致
+
+结论：
+
+- `NiagaraEmitter` 已完成 Layer 1 最小写能力闭环
+- 当前 `/defaults` 与 `/fixed_bounds` 下的 13 条安全路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- 本轮同时验证了 `fixed_bounds` 预览快照已和真实 live 写入完全对齐，不再出现 preview 只改 defaults、live 才改 bounds 的错位
