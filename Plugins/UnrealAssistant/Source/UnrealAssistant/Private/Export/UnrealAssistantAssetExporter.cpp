@@ -1924,27 +1924,36 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeStateTreeThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("existing evaluator, task, and condition parameter values"),
-						TEXT("schema references"),
-						TEXT("default parameters"),
-						TEXT("general settings")
+						TEXT("root parameter values"),
+						TEXT("existing evaluator, task, and condition node values"),
+						TEXT("state parameter values")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/schema"),
-						TEXT("/parameters/<parameter>"),
-						TEXT("/evaluators/<entry>/properties/<field>"),
-						TEXT("/global_tasks/<entry>/properties/<field>"),
-						TEXT("/states/.../properties/<field>")
+						TEXT("/parameters/properties/<parameter>/value"),
+						TEXT("/evaluators/<entry>/node/<field>"),
+						TEXT("/evaluators/<entry>/instance/<field>"),
+						TEXT("/global_tasks/<entry>/node/<field>"),
+						TEXT("/global_tasks/<entry>/instance/<field>"),
+						TEXT("/states/.../parameters/properties/<parameter>/value"),
+						TEXT("/states/.../enter_conditions/<entry>/node/<field>"),
+						TEXT("/states/.../enter_conditions/<entry>/instance/<field>"),
+						TEXT("/states/.../tasks/<entry>/node/<field>"),
+						TEXT("/states/.../tasks/<entry>/instance/<field>"),
+						TEXT("/states/.../considerations/<entry>/node/<field>"),
+						TEXT("/states/.../considerations/<entry>/instance/<field>"),
+						TEXT("/states/.../single_task/node/<field>"),
+						TEXT("/states/.../single_task/instance/<field>")
 					},
-					{},
-					TEXT("StateTree layer-1 routes are declared only.")
+					{
+						TEXT("/parameters/properties/<parameter>/value")
+					},
+					TEXT("StateTree now has a live layer-1 writer for root parameter values. node-instance, state-parameter, and transition property routes remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1953,9 +1962,12 @@ namespace
 						TEXT("transitions"),
 						TEXT("task, evaluator, and condition collections"),
 						TEXT("property-binding collections"),
-						TEXT("subtree structure")
+						TEXT("subtree structure"),
+						TEXT("context and external data declarations")
 					},
 					{
+						TEXT("/context_data"),
+						TEXT("/external_data"),
 						TEXT("/states"),
 						TEXT("/evaluators"),
 						TEXT("/global_tasks"),
@@ -1972,7 +1984,7 @@ namespace
 						TEXT("runtime layout")
 					})
 			},
-			TEXT("StateTree is now initialized into the three-layer model.")
+			TEXT("StateTree now has an executable root-parameter layer-1 writer while node, transition, binding, and structural edits remain declaration-only.")
 		);
 	}
 
@@ -2825,15 +2837,17 @@ namespace
 				TEXT("StateTree"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
-					TEXT("/schema"),
 					TEXT("/parameters"),
+					TEXT("/context_data"),
+					TEXT("/external_data"),
 					TEXT("/evaluators"),
 					TEXT("/global_tasks"),
 					TEXT("/bindings"),
 					TEXT("/states")
 				},
-				{},
+				{
+					TEXT("/parameters")
+				},
 				MakeStateTreeThreeLayerModel());
 		}
 

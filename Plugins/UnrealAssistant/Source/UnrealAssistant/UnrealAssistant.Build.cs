@@ -27,6 +27,7 @@ public class UnrealAssistant : ModuleRules
 				"HTTPServer",
 				"InputCore",
 				"Json",
+				"JsonUtilities",
 				"LevelSequence",
 				"MovieScene",
 				"MovieSceneTracks",
