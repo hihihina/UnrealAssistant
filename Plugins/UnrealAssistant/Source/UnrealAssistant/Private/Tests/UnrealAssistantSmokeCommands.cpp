@@ -15,6 +15,8 @@
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSocket.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
 #include "LevelSequence.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
@@ -35,6 +37,10 @@
 #include "Rigs/RigHierarchyController.h"
 #include "UnrealAssistantLog.h"
 #include "UObject/UnrealType.h"
+#include "WidgetBlueprint.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/OverlaySlot.h"
+#include "Components/SizeBox.h"
 
 namespace
 {
@@ -82,6 +88,9 @@ namespace
 	constexpr const TCHAR* SkeletonPackagePath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletonObjectPath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke.SKEL_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletonSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin");
+	constexpr const TCHAR* WidgetBlueprintPackagePath = TEXT("/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke");
+	constexpr const TCHAR* WidgetBlueprintObjectPath = TEXT("/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke.WBP_UnrealAssistantSmoke");
+	constexpr const TCHAR* WidgetBlueprintSourceObjectPath = TEXT("/Game/Input/Touch/UI_Thumbstick.UI_Thumbstick");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -1545,6 +1554,110 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	UWidgetBlueprint* LoadOrCreateWidgetBlueprintSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UWidgetBlueprint* ExistingAsset = LoadObject<UWidgetBlueprint>(nullptr, WidgetBlueprintObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UWidgetBlueprint* SourceWidgetBlueprint = LoadObject<UWidgetBlueprint>(nullptr, WidgetBlueprintSourceObjectPath);
+		if (SourceWidgetBlueprint == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load WidgetBlueprint smoke source asset '%s'."), WidgetBlueprintSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(WidgetBlueprintPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for WidgetBlueprint smoke asset."), WidgetBlueprintPackagePath);
+			return nullptr;
+		}
+
+		UWidgetBlueprint* NewAsset = DuplicateObject<UWidgetBlueprint>(SourceWidgetBlueprint, Package, FName(TEXT("WBP_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate WidgetBlueprint smoke asset from '%s'."), WidgetBlueprintSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureWidgetBlueprintSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UWidgetBlueprint* WidgetBlueprint = LoadOrCreateWidgetBlueprintSmokeAsset(bCreatedAsset);
+		if (WidgetBlueprint == nullptr)
+		{
+			return;
+		}
+
+		if (WidgetBlueprint->WidgetTree == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("WidgetBlueprint smoke asset '%s' is missing a WidgetTree."), WidgetBlueprintObjectPath);
+			return;
+		}
+
+		USizeBox* Container = Cast<USizeBox>(WidgetBlueprint->WidgetTree->FindWidget(TEXT("Container")));
+		if (Container == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("WidgetBlueprint smoke asset '%s' is missing the expected SizeBox widget 'Container'."), WidgetBlueprintObjectPath);
+			return;
+		}
+
+		UOverlaySlot* ContainerSlot = Cast<UOverlaySlot>(Container->Slot);
+		if (ContainerSlot == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("WidgetBlueprint smoke asset '%s' expected 'Container' to use an OverlaySlot."), WidgetBlueprintObjectPath);
+			return;
+		}
+
+		WidgetBlueprint->Modify();
+		WidgetBlueprint->WidgetTree->Modify();
+		Container->Modify();
+		ContainerSlot->Modify();
+		WidgetBlueprint->PreEditChange(nullptr);
+
+		WidgetBlueprint->PaletteCategory = TEXT("");
+		WidgetBlueprint->bCanCallInitializedWithoutPlayerContext = false;
+
+		Container->SetWidthOverride(200.0f);
+		Container->SetHeightOverride(200.0f);
+		Container->SetRenderOpacity(1.0f);
+		Container->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+
+		ContainerSlot->SetHorizontalAlignment(HAlign_Left);
+		ContainerSlot->SetVerticalAlignment(VAlign_Top);
+		ContainerSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 0.0f));
+
+		WidgetBlueprint->PostEditChange();
+		FBlueprintEditorUtils::MarkBlueprintAsModified(WidgetBlueprint);
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint);
+		WidgetBlueprint->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(WidgetBlueprint, TEXT("WidgetBlueprint smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save WidgetBlueprint smoke asset '%s': %s"), WidgetBlueprintObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("WidgetBlueprint smoke asset ready: %s (%s)"),
+			WidgetBlueprintObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	void ConfigureSkeletonSmokeAsset()
 	{
 		bool bCreatedAsset = false;
@@ -1606,6 +1719,11 @@ namespace
 		TEXT("UnrealAssistant.CreateControlRigSmoke"),
 		TEXT("Create or refresh a ControlRigBlueprint smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureControlRigSmokeAsset));
+
+	FAutoConsoleCommand CreateWidgetBlueprintSmokeCommand(
+		TEXT("UnrealAssistant.CreateWidgetBlueprintSmoke"),
+		TEXT("Create or refresh a WidgetBlueprint smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureWidgetBlueprintSmokeAsset));
 
 	FAutoConsoleCommand CreateLevelSequenceSmokeCommand(
 		TEXT("UnrealAssistant.CreateLevelSequenceSmoke"),

@@ -336,7 +336,7 @@
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
--  WidgetBlueprint：已有选定默认值（`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`）、控件属性链（`/widget_tree/widgets/<widget>/properties/...`）、Slot 布局属性链（`/widget_tree/widgets/<widget>/slot/properties/...`）写入；`defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 仍是只读导出项；结构层如 widget_tree 增删改排布、绑定、动画结构仍未接通。
+-  WidgetBlueprint：`2026-03-25` 已完成 Layer 1 收口，`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...` 已全部接入 writer，并完成 `inspect_asset`、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、`get_audit(include_snapshots=true)`、`revert_audit` 与导出复查烟测；真实烟测覆盖了 `palette_category`、`TrackInput.default_value`、`Container.WidthOverride`、`Container.slot.HorizontalAlignment` 与 `Container.slot.Padding.Left` 五条 Layer 1 路由。`defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 仍是只读导出项；结构层如 widget_tree 增删改排布、绑定、动画结构和图结构仍未接通，因此继续留在 B 类等待 Layer 2 统一结构收口。
 
 **C 类：此前的“部分完成资产”已全部补完，当前为空**
 
@@ -372,7 +372,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第六批已完成 `ControlRigBlueprint`，Layer 1 writer 收口阶段已经完成。
+当前执行位置：`WidgetBlueprint` 已完成提交前复查，Layer 1 writer 收口阶段已经全部完成；下一阶段不再新增 Layer 1 writer，而是切换到 B 类统一结构收口与 Layer 2 结构 writer。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。

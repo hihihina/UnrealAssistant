@@ -1264,7 +1264,8 @@ PowerShell：
 - `list_assets` 可按 `/Script/UMGEditor.WidgetBlueprint` 正确列出目标资源
 - `inspect_asset.asset_type = WidgetBlueprint`
 - `inspect_asset.export_profile = deep_structured`
-- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree, /bindings, /animations]`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree]`
+- `inspect_asset.declared_patch_roots = [/defaults, /variables, /widget_tree, /bindings, /animations, /graphs]`
 - `export_asset_json` 返回的顶层字段包含 `metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`
 - `widget_tree.root` 已稳定返回，并且根控件上同时包含 `slot` 字段与 `properties` 字段
 - 子控件现在会导出 `slot.class`、`slot.object_path`、`slot.parent_widget_name`、`slot.content_widget_name`、`slot.index_in_parent`
@@ -1293,6 +1294,64 @@ PowerShell：
 
 - `WidgetBlueprint` 现在已经不只是“能列出控件树”，而是能让 AI 同时读取控件层级、容器布局语义、控件属性、slot 属性和蓝图图表逻辑，UMG 已进入真正可读的闭环
 - 对当前已适配的常见 `PanelSlot`，AI 可以直接基于 JSON 判断控件排版方式；遇到较少见的 slot 类型时，仍然至少可以读取其通用反射属性
+
+### 5.27A `inspect_asset + apply_patch + get_audit + revert_audit`：WidgetBlueprint Layer 1 写能力烟测
+
+测试时间：
+
+- `2026-03-25 14:42 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke`
+
+准备方式：
+
+- 先以短会话后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds=UnrealAssistant.CreateWidgetBlueprintSmoke`
+- smoke helper 会复制合法模板 `/Game/Input/Touch/UI_Thumbstick`，并把 `Container` 的基线值重置为 `WidthOverride=200`、`HorizontalAlignment=HAlign_Left`、`Padding.Left=0`
+- 再以后台常驻会话启动 Unreal Editor，并通过 HTTP 执行 `inspect_asset -> apply_patch(dry_run=true) -> apply_patch -> get_audit(include_snapshots=true) -> revert_audit -> export_asset_json`
+- 注意：`dry_run` 是请求根级字段，不在 `payload` 内
+
+关键结论：
+
+- `inspect_asset.can_patch = true`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree]`
+- `inspect_asset.declared_patch_roots = [/defaults, /variables, /widget_tree, /bindings, /animations, /graphs]`
+- `three_layer_model.status = active`
+- `three_layer_model.layers[layer_1].status = active`
+- 根级 `dry_run=true` 时，`WidgetBlueprint patch dry-run planned 5 change(s).`，且真实资产状态保持不变
+- live apply 成功生成 `audit_id = 5d2bfca8-4bb9-81ed-f42b-8490d9c016da`
+- `get_audit(include_snapshots=true)` 返回 `layer_summary.active_changed_layers = [layer_1]`
+- `revert_audit` 已把 5 条改动全部恢复，生成回滚审计 `e1068ae2-4d26-5bf0-ebc0-36a07bb95893`
+
+实际烟测路径：
+
+- `/defaults/palette_category`
+- `/variables/TrackInput/default_value`
+- `/widget_tree/widgets/Container/properties/WidthOverride`
+- `/widget_tree/widgets/Container/slot/properties/HorizontalAlignment`
+- `/widget_tree/widgets/Container/slot/properties/Padding/Left`
+
+live apply 结果：
+
+- `palette_category = UA Widget Layer1 Live`
+- `TrackInput.default_value = true`
+- `Container.WidthOverride = 240`
+- `Container.slot.HorizontalAlignment = HAlign_Fill`
+- `Container.slot.Padding.Left = 8`
+
+revert 结果：
+
+- `palette_category = ""`
+- `TrackInput.default_value = false`
+- `Container.WidthOverride = 200`
+- `Container.slot.HorizontalAlignment = HAlign_Left`
+- `Container.slot.Padding.Left = 0`
+
+结论：
+
+- `WidgetBlueprint` 现在不仅是可读闭环，而且 Layer 1 的默认字段、变量默认值、控件属性、slot 枚举属性和 slot 结构体叶子字段都已经进入真实可写、可审计、可回滚状态
+- `bindings`、`animations`、`graphs` 仍然留在 Layer 2 declaration-only，后续要通过统一结构 writer 来补齐
 
 ### 5.28 `export_asset_json + apply_patch + get_audit + revert_audit`：普通 Blueprint 写能力闭环验证
 

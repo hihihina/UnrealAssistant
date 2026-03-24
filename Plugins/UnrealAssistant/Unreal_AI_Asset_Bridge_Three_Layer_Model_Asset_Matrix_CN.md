@@ -161,8 +161,9 @@
 - 第 1 层真实内容：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`；这部分已经能覆盖已选定的安全默认字段、已有控件属性链和已有 slot 布局属性链。
 - 第 2 层真实内容：控件树的增删改、父子关系重排、绑定集合、动画时间线结构、蓝图图结构；读取层里这些对象都已经可见。
 - 第 3 层真实内容：生成类模板树内部缓存、绑定编译缓存、底层 Slate 运行态数据。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前真正活跃的是第 1 层属性写入，其中 `/defaults` 只开放 `palette_category` 与 `can_call_initialized_without_player_context` 两条真实路由；`bindings`、`animations`、`graphs` 虽然已在三层模型中声明，但尚未进入 dispatcher 的共享结构 writer。
-- 未初始化项与原因：UMG 的“可读闭环”已较完整，但“控件树拓扑可写”“Binding 可写”“Widget 动画可写”“图结构可写”都还是声明层，原因是还没有统一的 Widget 结构 writer 和对应回滚流；同时 `defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 属于派生/摘要信息，不进入 Layer 1 writer。
+- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /variables, /widget_tree`，`declared_patch_roots = /defaults, /variables, /widget_tree, /bindings, /animations, /graphs`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
+- 当前 Layer 1 已执行路由：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`；其中结构体属性按叶子字段写入，例如 `Padding/Left`、`RenderTransformPivot/x` 这类路径已经可以通过反射子字段进入 Layer 1。
+- 未初始化项与原因：`widget_tree` 的拓扑增删改、Binding 集合、Widget 动画结构和蓝图图结构仍然停留在 Layer 2 declaration-only，因为还没有统一的 Widget 结构 writer 与结构级回滚流；同时 `defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 属于派生/摘要信息，不进入 Layer 1 writer。当前真实烟测已覆盖 `palette_category`、变量默认值、控件属性 `WidthOverride`、slot 枚举属性 `HorizontalAlignment` 与 slot 结构体叶子字段 `Padding/Left` 五类 Layer 1 路径。
 
 ### `ControlRigBlueprint`
 
@@ -449,8 +450,8 @@
 
 截至 `2026-03-25`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`、`ControlRigBlueprint`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`、`ControlRigBlueprint`、`WidgetBlueprint`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -609,7 +610,7 @@
 当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
 - 全部目标资产都已经进入三层模型声明范围。
-- `Blueprint / AnimBlueprint / WidgetBlueprint` 已经进入“部分可执行”阶段。
+- `Blueprint / AnimBlueprint` 仍处在“部分可执行”阶段，`WidgetBlueprint` 已进入“Layer 1 可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
 - 目前仍有少数重型图资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段，`ControlRigBlueprint`、`WidgetBlueprint` 等都属于这一类。
 

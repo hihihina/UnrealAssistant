@@ -1027,11 +1027,11 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeWidgetBlueprintThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("partial"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("partial"),
+					TEXT("active"),
 					{
 						TEXT("existing widget properties"),
 						TEXT("existing slot layout properties"),
@@ -1053,7 +1053,7 @@ namespace
 						TEXT("/widget_tree/widgets/<widget>/properties/..."),
 						TEXT("/widget_tree/widgets/<widget>/slot/properties/...")
 					},
-					TEXT("WidgetBlueprint currently has live Layer 1 routes for the selected safe defaults palette_category/can_call_initialized_without_player_context, widget variable default values, existing widget property chains, and existing slot layout property chains.")
+					TEXT("WidgetBlueprint now has executable Layer 1 routes for the selected safe defaults palette_category/can_call_initialized_without_player_context, widget variable default values, existing widget property chains, and existing slot layout property chains. Leaf fields inside exported struct properties remain writable through their reflected child paths.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -1079,7 +1079,7 @@ namespace
 						TEXT("runtime Slate data")
 					})
 			},
-			TEXT("WidgetBlueprint is now classified by the three-layer model. The property layer is active, while the structural layer is still declaration-only.")
+			TEXT("WidgetBlueprint is now classified by the three-layer model with Layer 1 active and Layer 2 still declaration-only.")
 		);
 	}
 
