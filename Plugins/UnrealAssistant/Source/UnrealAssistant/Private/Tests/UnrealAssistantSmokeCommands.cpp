@@ -1,0 +1,152 @@
+#include "HAL/IConsoleManager.h"
+
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "BehaviorTree/BehaviorTree.h"
+#include "BehaviorTree/BlackboardData.h"
+#include "BehaviorTree/BTCompositeNode.h"
+#include "BehaviorTree/BTAuxiliaryNode.h"
+#include "BehaviorTree/Composites/BTComposite_Sequence.h"
+#include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
+#include "BehaviorTree/Tasks/BTTask_Wait.h"
+#include "Patching/UnrealAssistantPatchJsonUtils.h"
+#include "Protocol/UnrealAssistantProtocolModel.h"
+#include "UnrealAssistantLog.h"
+
+namespace
+{
+	constexpr const TCHAR* BehaviorTreePackagePath = TEXT("/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode");
+	constexpr const TCHAR* BehaviorTreeObjectPath = TEXT("/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode.BT_UnrealAssistantSmokeNode");
+	constexpr const TCHAR* BlackboardObjectPath = TEXT("/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke.BB_UnrealAssistantSmoke");
+
+	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UBehaviorTree* ExistingAsset = LoadObject<UBehaviorTree>(nullptr, BehaviorTreeObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UPackage* Package = CreatePackage(BehaviorTreePackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for BehaviorTree smoke asset."), BehaviorTreePackagePath);
+			return nullptr;
+		}
+
+		UBehaviorTree* NewAsset = NewObject<UBehaviorTree>(
+			Package,
+			UBehaviorTree::StaticClass(),
+			FName(TEXT("BT_UnrealAssistantSmokeNode")),
+			RF_Public | RF_Standalone | RF_Transactional);
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate BehaviorTree smoke asset in package '%s'."), BehaviorTreePackagePath);
+			return nullptr;
+		}
+
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	template <typename TObjectType>
+	TObjectType* FindOrCreateNode(UBehaviorTree* BehaviorTreeAsset, const TCHAR* ObjectName)
+	{
+		if (BehaviorTreeAsset == nullptr)
+		{
+			return nullptr;
+		}
+
+		if (TObjectType* ExistingNode = FindObject<TObjectType>(BehaviorTreeAsset, ObjectName))
+		{
+			return ExistingNode;
+		}
+
+		return NewObject<TObjectType>(BehaviorTreeAsset, FName(ObjectName), RF_Transactional);
+	}
+
+	void ConfigureBehaviorTreeSmokeAsset()
+	{
+		UBlackboardData* BlackboardAsset = LoadObject<UBlackboardData>(nullptr, BlackboardObjectPath);
+		if (BlackboardAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("BehaviorTree smoke asset requires blackboard '%s'."), BlackboardObjectPath);
+			return;
+		}
+
+		bool bCreatedAsset = false;
+		UBehaviorTree* BehaviorTreeAsset = LoadOrCreateBehaviorTreeAsset(bCreatedAsset);
+		if (BehaviorTreeAsset == nullptr)
+		{
+			return;
+		}
+
+		UBTComposite_Sequence* RootSequence = FindOrCreateNode<UBTComposite_Sequence>(BehaviorTreeAsset, TEXT("UA_RootSequence"));
+		UBTTask_Wait* WaitTask = FindOrCreateNode<UBTTask_Wait>(BehaviorTreeAsset, TEXT("UA_WaitTask"));
+		UBTDecorator_Cooldown* RootCooldown = FindOrCreateNode<UBTDecorator_Cooldown>(BehaviorTreeAsset, TEXT("UA_RootCooldown"));
+		if (RootSequence == nullptr || WaitTask == nullptr || RootCooldown == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate one or more BehaviorTree smoke nodes."));
+			return;
+		}
+
+		BehaviorTreeAsset->Modify();
+		BehaviorTreeAsset->PreEditChange(nullptr);
+
+		BehaviorTreeAsset->BlackboardAsset = BlackboardAsset;
+
+		RootSequence->Modify();
+		RootSequence->InitializeFromAsset(*BehaviorTreeAsset);
+		RootSequence->InitializeNode(nullptr, 0, 0, 0);
+		RootSequence->Children.Reset();
+		RootSequence->Services.Reset();
+		RootSequence->Children.AddDefaulted();
+
+		WaitTask->Modify();
+		WaitTask->InitializeFromAsset(*BehaviorTreeAsset);
+		WaitTask->InitializeNode(RootSequence, 1, 0, 1);
+		WaitTask->WaitTime = FValueOrBBKey_Float(0.25f);
+		WaitTask->RandomDeviation = FValueOrBBKey_Float(0.0f);
+
+		RootSequence->Children[0].ChildComposite = nullptr;
+		RootSequence->Children[0].ChildTask = WaitTask;
+		RootSequence->Children[0].Decorators.Reset();
+		RootSequence->Children[0].DecoratorOps.Reset();
+		RootSequence->InitializeComposite(1);
+
+		RootCooldown->Modify();
+		RootCooldown->InitializeFromAsset(*BehaviorTreeAsset);
+		RootCooldown->InitializeNode(nullptr, MAX_uint16, 0, 0);
+		RootCooldown->InitializeParentLink(0);
+		RootCooldown->CoolDownTime = FValueOrBBKey_Float(2.0f);
+
+		BehaviorTreeAsset->RootDecorators.Reset();
+		BehaviorTreeAsset->RootDecorators.Add(RootCooldown);
+		BehaviorTreeAsset->RootDecoratorOps.Reset();
+		BehaviorTreeAsset->RootNode = RootSequence;
+
+		BehaviorTreeAsset->PostEditChange();
+		BehaviorTreeAsset->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(BehaviorTreeAsset, TEXT("BehaviorTree smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save BehaviorTree smoke asset '%s': %s"), BehaviorTreeObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("BehaviorTree smoke asset ready: %s (%s)"),
+			BehaviorTreeObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
+		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
+		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureBehaviorTreeSmokeAsset));
+}
