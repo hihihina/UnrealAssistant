@@ -207,11 +207,12 @@
 ### `Skeleton`
 
 - 真实输出块：`metadata`、`defaults`、`bones`、`virtual_bones`、`sockets`、`animation_notifies`、`compatible_skeletons`。当前顶层没有独立 `slots` 块。
-- 第 1 层真实内容：兼容骨架引用、预览资源、已有 socket 属性、已有 virtual bone 属性、普通骨架配置。
-- 第 2 层真实内容：Socket 集合、Slot/SlotGroup 集合、VirtualBone 集合、Notify 定义集合。
+- 第 1 层真实内容：已有 skeleton socket 的 `bone_name`、`force_always_animated`、`relative_transform.location|rotation|scale`。`defaults` 里的 `bone_count`、`socket_count`、`virtual_bone_count`、`animation_notify_count`、`compatible_skeleton_count` 以及 `bones` 数组都只是只读导出摘要，不进入 Layer 1 writer。
+- 第 2 层真实内容：Socket 集合、Virtual Bone 集合、Notify 定义集合、Compatible Skeleton 集合。由于真实导出顶层没有 `slots`，本轮彻底移除了伪结构根 `/slots`。
 - 第 3 层真实内容：参考骨架原始拓扑、底层骨骼导入源、不可逆骨架重建区。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`；声明里有 `/slots`，但导出层当前并没有独立 `slots` 顶层；`can_patch=false`。
-- 未初始化项与原因：Skeleton 是典型的“声明已建好、导出细节还没完全对齐”的资产；在写入前必须先把 slot group 真正结构化导出，否则审计和回滚都无法稳定定位。
+- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/sockets`，`declared_patch_roots` 为 `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 skeleton socket 的骨骼名、布尔开关与 transform 五条路径。
+- 当前 Layer 1 已执行路由：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location`、`/sockets/<socket>/relative_transform/rotation`、`/sockets/<socket>/relative_transform/scale`。
+- 未初始化项与原因：Socket 集合、Virtual Bone 集合、Notify 定义集合与 Compatible Skeleton 集合仍没有统一 structure writer，所以当前只能修改已有 socket 属性，不能做集合增删改和重排；slot group 体系则要等真实结构化导出之后再进入 Layer 2。
 
 ---
 
@@ -446,8 +447,8 @@
 截至 `2026-03-24`，真实状态可以分成三档：
 
 - 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
-- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Skeleton`、`Material`、`MaterialFunction`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`。
+- 已进入“声明完成、读取完成、写入未接”档：`ControlRigBlueprint`、`Material`、`MaterialFunction`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -467,6 +468,7 @@
 - `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
+- `Skeleton` Layer 1：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 
@@ -475,7 +477,7 @@
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：例如 `Material`、`MaterialFunction` 等虽然字段天然适合属性写入，但目前还没有通用或资产专用 writer。
 - Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
-- 导出块与声明路由未完全对齐：`Skeleton:/slots`、`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
+- 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences`、`NiagaraSystem:/system_bindings` 等都存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展

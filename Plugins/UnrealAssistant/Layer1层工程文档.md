@@ -55,6 +55,16 @@
 - 已完成编译、inspect 复查、真实 smoke 资产创建、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke` 上 `calf_l` body 的 bounds flag、double-sided geometry、physical material 引用，以及同名 constraint 的 collision 开关、三轴 linear motion、三轴 angular motion 的 live 写入与回滚。
 - 本轮同时把 `PhysicsAsset` 的三层声明与真实导出块对齐为 `/bodies`、`/constraints` 两组根路径，彻底移除了未真实导出的 `/profiles` 路由；Layer 1 只开放真实 JSON 中稳定存在的 body/constraint 字段，profile 体系后续要等独立导出块和结构 writer 一起做。
+- 2026-03-25 `Skeleton` 已完成 Layer 1 收口，`/sockets` 下的既有属性路由已接入 writer；socket 集合、virtual bone 集合、notify 定义集合与 compatible skeleton 集合结构编辑继续保留在 Layer 2 declaration-only。
+- 已激活路由：
+  `/sockets/<socket>/bone_name`
+  `/sockets/<socket>/force_always_animated`
+  `/sockets/<socket>/relative_transform/location`
+  `/sockets/<socket>/relative_transform/rotation`
+  `/sockets/<socket>/relative_transform/scale`
+- 已完成编译、inspect 复查、真实 smoke 资产创建、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke` 上 `SmokeSocket` 的骨骼名、布尔开关与 transform 五条 socket 路由的 live 写入与回滚。
+- 本轮同时把 `Skeleton` 的三层声明与真实导出块对齐为 socket property Layer 1 与 `sockets/virtual_bones/animation_notifies/compatible_skeletons` 结构 Layer 2，彻底移除了未真实导出的 `/slots` 根；inspect 中 `supported_patch_roots` 现在只保留 `/sockets`，而 `declared_patch_roots` 会继续暴露剩余结构层根路径。
 - 2026-03-24 `NiagaraParameterCollection` 已完成 Layer 1 收口，`/parameters/<parameter>/default_value` 已接入 writer，参数定义增删改与命名结构调整继续保留在 Layer 2 declaration-only。
 - 已激活路由：
   `/parameters/<parameter>/default_value`
@@ -284,6 +294,7 @@
 -  StaticMesh：Layer 1 已完成收口，既有 lightmap defaults、material slot material、socket tag/transform 与 BodySetup collision 配置路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合、碰撞体集合与 section/material 映射结构继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  SkeletalMesh：Layer 1 已完成收口，既有 bounds、LOD screen size、material slot material 与 mesh-owned socket 骨骼/布尔/transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合与 material slot 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  PhysicsAsset：Layer 1 已完成收口，既有 body flag/material 与 constraint collision/motion 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；body/constraint 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  Skeleton：Layer 1 已完成收口，既有 skeleton socket 的骨骼名、布尔开关与 transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket/virtual bone/notify/compatible skeleton 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
@@ -309,7 +320,6 @@
 -  ControlRigBlueprint
 -  Material
 -  MaterialFunction
--  Skeleton
 -  LevelSequence
 -  NiagaraSystem
 -  NiagaraEmitter
@@ -341,7 +351,7 @@ D 类里很多资产还只有声明，直接做会分散精力。
 第四批，简单新开组：CurveLinearColor -> MaterialParameterCollection -> NiagaraParameterCollection
 第五批，中等复杂资源组：StaticMesh -> SkeletalMesh -> PhysicsAsset -> Skeleton
 第六批，重型图/系统资产组：LevelSequence -> NiagaraSystem -> NiagaraEmitter -> Material -> MaterialFunction -> ControlRigBlueprint
-当前执行位置：第五批已完成 `StaticMesh`、`SkeletalMesh`、`PhysicsAsset`，下一项是 `Skeleton`。
+当前执行位置：第五批已完成 `StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`，下一项是第六批的 `LevelSequence`。
 这条路线的关键原则
 
 现在不要碰 Layer 2，先把所有资产的 Layer 1 做完整。

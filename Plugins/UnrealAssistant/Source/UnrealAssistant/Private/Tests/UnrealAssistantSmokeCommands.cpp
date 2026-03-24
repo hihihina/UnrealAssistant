@@ -1,5 +1,6 @@
 #include "HAL/IConsoleManager.h"
 
+#include "Animation/Skeleton.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "BehaviorTree/BehaviorTree.h"
 #include "BehaviorTree/BlackboardData.h"
@@ -47,6 +48,9 @@ namespace
 	constexpr const TCHAR* PhysicsAssetPackagePath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke");
 	constexpr const TCHAR* PhysicsAssetObjectPath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke.PA_UnrealAssistantSmoke");
 	constexpr const TCHAR* PhysicsAssetSourceObjectPath = TEXT("/Game/Characters/Mannequins/Rigs/PA_Mannequin.PA_Mannequin");
+	constexpr const TCHAR* SkeletonPackagePath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke");
+	constexpr const TCHAR* SkeletonObjectPath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke.SKEL_UnrealAssistantSmoke");
+	constexpr const TCHAR* SkeletonSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin");
 
 	UBehaviorTree* LoadOrCreateBehaviorTreeAsset(bool& bOutCreated)
 	{
@@ -775,6 +779,89 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	USkeleton* LoadOrCreateSkeletonSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (USkeleton* ExistingAsset = LoadObject<USkeleton>(nullptr, SkeletonObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		USkeleton* SourceSkeleton = LoadObject<USkeleton>(nullptr, SkeletonSourceObjectPath);
+		if (SourceSkeleton == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load Skeleton smoke source asset '%s'."), SkeletonSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(SkeletonPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for Skeleton smoke asset."), SkeletonPackagePath);
+			return nullptr;
+		}
+
+		USkeleton* NewAsset = DuplicateObject<USkeleton>(SourceSkeleton, Package, FName(TEXT("SKEL_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate Skeleton smoke asset from '%s'."), SkeletonSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureSkeletonSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		USkeleton* Skeleton = LoadOrCreateSkeletonSmokeAsset(bCreatedAsset);
+		if (Skeleton == nullptr)
+		{
+			return;
+		}
+
+		Skeleton->Modify();
+		Skeleton->PreEditChange(nullptr);
+		Skeleton->Sockets.Reset();
+
+		USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(Skeleton, FName(TEXT("SmokeSocket")), RF_Transactional);
+		if (Socket == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate Skeleton smoke socket."));
+			return;
+		}
+
+		Socket->SocketName = TEXT("SmokeSocket");
+		Socket->BoneName = TEXT("root");
+		Socket->bForceAlwaysAnimated = false;
+		Socket->RelativeLocation = FVector(10.0f, 20.0f, 30.0f);
+		Socket->RelativeRotation = FRotator(5.0f, 10.0f, 15.0f);
+		Socket->RelativeScale = FVector(1.0f, 1.0f, 1.0f);
+		Skeleton->Sockets.Add(Socket);
+
+		Skeleton->PostEditChange();
+		Skeleton->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(Skeleton, TEXT("Skeleton smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save Skeleton smoke asset '%s': %s"), SkeletonObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("Skeleton smoke asset ready: %s (%s)"),
+			SkeletonObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	FAutoConsoleCommand CreateBehaviorTreeSmokeCommand(
 		TEXT("UnrealAssistant.CreateBehaviorTreeSmoke"),
 		TEXT("Create or refresh a non-empty BehaviorTree smoke asset for Layer 1 validation."),
@@ -809,4 +896,9 @@ namespace
 		TEXT("UnrealAssistant.CreatePhysicsAssetSmoke"),
 		TEXT("Create or refresh a PhysicsAsset smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigurePhysicsAssetSmokeAsset));
+
+	FAutoConsoleCommand CreateSkeletonSmokeCommand(
+		TEXT("UnrealAssistant.CreateSkeletonSmoke"),
+		TEXT("Create or refresh a Skeleton smoke asset for Layer 1 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureSkeletonSmokeAsset));
 }

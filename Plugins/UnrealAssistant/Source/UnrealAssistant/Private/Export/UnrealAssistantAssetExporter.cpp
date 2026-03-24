@@ -1355,40 +1355,43 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeSkeletonThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("declared_only"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("compatible skeleton references"),
-						TEXT("preview asset references"),
-						TEXT("bone-level general settings"),
-						TEXT("existing socket, slot, and virtual-bone property values")
+						TEXT("existing skeleton socket properties")
 					},
 					{
-						TEXT("/defaults/<field>"),
-						TEXT("/compatible_skeletons/<entry>"),
-						TEXT("/sockets/<socket>/properties/<field>"),
-						TEXT("/slots/<slot>/properties/<field>"),
-						TEXT("/virtual_bones/<entry>/properties/<field>")
+						TEXT("/sockets/<socket>/bone_name"),
+						TEXT("/sockets/<socket>/force_always_animated"),
+						TEXT("/sockets/<socket>/relative_transform/location"),
+						TEXT("/sockets/<socket>/relative_transform/rotation"),
+						TEXT("/sockets/<socket>/relative_transform/scale")
 					},
-					{},
-					TEXT("Skeleton layer-1 editing is declared but not yet wired.")
+					{
+						TEXT("/sockets/<socket>/bone_name"),
+						TEXT("/sockets/<socket>/force_always_animated"),
+						TEXT("/sockets/<socket>/relative_transform/location"),
+						TEXT("/sockets/<socket>/relative_transform/rotation"),
+						TEXT("/sockets/<socket>/relative_transform/scale")
+					},
+					TEXT("Skeleton now has an executable Layer 1 writer for exported socket fields while collection edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
 					{
 						TEXT("socket collections"),
-						TEXT("slot and slot-group collections"),
 						TEXT("virtual bone collections"),
-						TEXT("notify definition collections")
+						TEXT("notify definition collections"),
+						TEXT("compatible skeleton collections")
 					},
 					{
 						TEXT("/sockets"),
-						TEXT("/slots"),
 						TEXT("/virtual_bones"),
-						TEXT("/animation_notifies")
+						TEXT("/animation_notifies"),
+						TEXT("/compatible_skeletons")
 					},
 					{},
 					TEXT("Skeleton structural edits remain declaration-only until the dedicated writer and rollback flow exist.")
@@ -1400,7 +1403,7 @@ namespace
 						TEXT("irreversible skeleton rebuild regions")
 					})
 			},
-			TEXT("Skeleton now participates in the three-layer model with both writable layers declared.")
+			TEXT("Skeleton now has active Layer 1 socket routes while structural collections remain declaration-only.")
 		);
 	}
 
@@ -2985,14 +2988,14 @@ namespace
 				TEXT("Skeleton"),
 				TEXT("deep_structured"),
 				{
-					TEXT("/defaults"),
 					TEXT("/sockets"),
-					TEXT("/slots"),
 					TEXT("/virtual_bones"),
 					TEXT("/animation_notifies"),
 					TEXT("/compatible_skeletons")
 				},
-				{},
+				{
+					TEXT("/sockets")
+				},
 				MakeSkeletonThreeLayerModel());
 		}
 
