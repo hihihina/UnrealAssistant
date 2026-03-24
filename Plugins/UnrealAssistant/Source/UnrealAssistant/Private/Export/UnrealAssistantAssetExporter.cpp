@@ -2145,7 +2145,9 @@ namespace
 						TEXT("description"),
 						TEXT("registration settings"),
 						TEXT("filter configuration"),
-						TEXT("existing mapping scalar properties")
+						TEXT("existing mapping setting behavior"),
+						TEXT("existing local player mappable settings fields"),
+						TEXT("existing mapping trigger and modifier properties")
 					},
 					{
 						TEXT("/defaults/context_description"),
@@ -2154,7 +2156,6 @@ namespace
 						TEXT("/input_mode_filter/query_override"),
 						TEXT("/mappings/<mapping>/display_name"),
 						TEXT("/mappings/<mapping>/display_category"),
-						TEXT("/mappings/<mapping>/should_be_ignored"),
 						TEXT("/mappings/<mapping>/setting_behavior"),
 						TEXT("/mappings/<mapping>/player_mappable_settings/<field>"),
 						TEXT("/mappings/<mapping>/triggers/<trigger>/properties/<field>"),
@@ -2163,9 +2164,15 @@ namespace
 					{
 						TEXT("/defaults/context_description"),
 						TEXT("/defaults/registration_tracking_mode"),
-						TEXT("/input_mode_filter/options")
+						TEXT("/input_mode_filter/options"),
+						TEXT("/mappings/<mapping>/display_name"),
+						TEXT("/mappings/<mapping>/display_category"),
+						TEXT("/mappings/<mapping>/setting_behavior"),
+						TEXT("/mappings/<mapping>/player_mappable_settings/<field>"),
+						TEXT("/mappings/<mapping>/triggers/<trigger>/properties/<field>"),
+						TEXT("/mappings/<mapping>/modifiers/<modifier>/properties/<field>")
 					},
-					TEXT("InputMappingContext now has a live layer-1 writer for defaults and filter-option fields. query_override and per-mapping property routes remain declaration-only.")
+					TEXT("InputMappingContext now has a live layer-1 writer for defaults, existing mapping setting_behavior, local player_mappable fields and direct display aliases, plus existing trigger/modifier properties. query_override remains declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
@@ -2187,10 +2194,11 @@ namespace
 				MakeLayerThreeDescriptor(
 					{
 						TEXT("runtime resolved mapping cache"),
-						TEXT("platform input derived data")
+						TEXT("platform input derived data"),
+						TEXT("transient mapping flags like should_be_ignored")
 					})
 			},
-			TEXT("InputMappingContext now has an executable defaults/filter layer-1 writer while mapping structure edits remain declaration-only.")
+			TEXT("InputMappingContext now has executable defaults and existing mapping layer-1 routes while query_override and mapping structure edits remain declaration-only.")
 		);
 	}
 
@@ -2974,7 +2982,8 @@ namespace
 				},
 				{
 					TEXT("/defaults"),
-					TEXT("/input_mode_filter")
+					TEXT("/input_mode_filter"),
+					TEXT("/mappings")
 				},
 				MakeInputMappingContextThreeLayerModel());
 		}
@@ -8402,6 +8411,30 @@ namespace
 		Writer->WriteObjectEnd();
 	}
 
+	const UPlayerMappableKeySettings* GetLocalInputMappingPlayerMappableKeySettings(const FEnhancedActionKeyMapping& Mapping)
+	{
+		const FObjectPropertyBase* Property = FindFProperty<FObjectPropertyBase>(FEnhancedActionKeyMapping::StaticStruct(), TEXT("PlayerMappableKeySettings"));
+		if (Property == nullptr)
+		{
+			return nullptr;
+		}
+
+		const void* ValuePtr = Property->ContainerPtrToValuePtr<void>(&Mapping);
+		return Cast<UPlayerMappableKeySettings>(Property->GetObjectPropertyValue(ValuePtr));
+	}
+
+	FString GetInputMappingPlayerMappableSettingsSource(const FEnhancedActionKeyMapping& Mapping)
+	{
+		const UPlayerMappableKeySettings* EffectiveSettings = Mapping.GetPlayerMappableKeySettings();
+		const UPlayerMappableKeySettings* LocalSettings = GetLocalInputMappingPlayerMappableKeySettings(Mapping);
+		if (EffectiveSettings == nullptr)
+		{
+			return TEXT("none");
+		}
+
+		return EffectiveSettings == LocalSettings ? TEXT("local_override") : TEXT("input_action");
+	}
+
 	void WriteInputTriggerObject(
 		const UInputTrigger* Trigger,
 		int32 TriggerIndex,
@@ -8467,6 +8500,8 @@ namespace
 	{
 		FUnrealAssistantReflectedWriteContext Context;
 		Context.RootAsset = RootAsset;
+		const UPlayerMappableKeySettings* LocalPlayerMappableSettings = GetLocalInputMappingPlayerMappableKeySettings(Mapping);
+		const UPlayerMappableKeySettings* EffectivePlayerMappableSettings = Mapping.GetPlayerMappableKeySettings();
 
 		Writer->WriteObjectStart();
 		Writer->WriteValue(TEXT("index"), MappingIndex);
@@ -8480,12 +8515,15 @@ namespace
 		Writer->WriteValue(TEXT("mapping_name"), Mapping.GetMappingName().ToString());
 		Writer->WriteValue(TEXT("display_name"), Mapping.GetDisplayName().ToString());
 		Writer->WriteValue(TEXT("display_category"), Mapping.GetDisplayCategory().ToString());
+		Writer->WriteValue(TEXT("player_mappable_settings_source"), GetInputMappingPlayerMappableSettingsSource(Mapping));
+		Writer->WriteValue(TEXT("has_local_player_mappable_settings"), LocalPlayerMappableSettings != nullptr);
+		Writer->WriteValue(TEXT("uses_local_player_mappable_settings"), EffectivePlayerMappableSettings != nullptr && EffectivePlayerMappableSettings == LocalPlayerMappableSettings);
 		Writer->WriteValue(TEXT("should_be_ignored"), Mapping.bShouldBeIgnored != 0);
 		Writer->WriteValue(TEXT("has_always_tick_trigger"), Mapping.bHasAlwaysTickTrigger != 0);
 		Writer->WriteIdentifierPrefix(TEXT("setting_behavior"));
 		WriteNamedReflectedPropertyValue(FEnhancedActionKeyMapping::StaticStruct(), &Mapping, TEXT("SettingBehavior"), 0, Context, Writer);
 		Writer->WriteIdentifierPrefix(TEXT("player_mappable_settings"));
-		WritePlayerMappableKeySettingsObject(Mapping.GetPlayerMappableKeySettings(), RootAsset, Writer);
+		WritePlayerMappableKeySettingsObject(LocalPlayerMappableSettings, RootAsset, Writer);
 		Writer->WriteArrayStart(TEXT("triggers"));
 		for (int32 TriggerIndex = 0; TriggerIndex < Mapping.Triggers.Num(); ++TriggerIndex)
 		{

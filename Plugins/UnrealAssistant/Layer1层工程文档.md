@@ -28,6 +28,20 @@
   `/streaming_levels/<level>/properties/level_transform`
 - 已完成编译、dry-run、真实 apply、审计查询、revert 回滚烟测。
 - 当前项目内 4 张 World 资产的 `streaming_level_count` 都为 `0`，因此 streaming level 属性路由已完成代码接入与三层模型对齐，但暂时没有项目内正向 live 样本可做实际写入烟测。
+- 2026-03-24 `InputMappingContext` 已完成 Layer 1 收口，`query_override` 保持 declaration-only。
+- 已激活路由：
+  `/defaults/context_description`
+  `/defaults/registration_tracking_mode`
+  `/input_mode_filter/options`
+  `/mappings/<mapping>/display_name`
+  `/mappings/<mapping>/display_category`
+  `/mappings/<mapping>/setting_behavior`
+  `/mappings/<mapping>/player_mappable_settings/<field>`
+  `/mappings/<mapping>/triggers/<trigger>/properties/<field>`
+  `/mappings/<mapping>/modifiers/<modifier>/properties/<field>`
+- 已完成编译、dry-run、真实 apply、审计查询、revert 回滚烟测。
+- 已验证 `IMC_Default` 上 `/defaults/context_description`、`/mappings/2/setting_behavior`、`/mappings/10/modifiers/0/properties/LowerThreshold` 的 live 写入与回滚；当前项目里没有带 local `player_mappable_settings` override 的 mapping 样本，因此 direct display alias 和 `/player_mappable_settings/<field>` 目前通过导出对齐与明确错误烟测覆盖。
+- 当前项目设置里 `InputMappingContext` auto-save 关闭，因此真实 apply/revert 是基于编辑器内 live 资产与审计记录完成，未把烟测改动落盘到资产文件。
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
@@ -37,6 +51,7 @@
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。
 -  World：Layer 1 已完成收口，`world_settings` 持久化字段和现有 `streaming_levels` 属性路由均已接入 writer；后续主要进入下一个资产类型。
+-  InputMappingContext：defaults、existing mapping `setting_behavior`、existing local `player_mappable_settings` field/direct display alias、existing trigger/modifier property 路由均已接入 writer；`query_override` 继续保持 declaration-only，避免伪装成可执行写入。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
@@ -49,7 +64,6 @@
 -  AnimMontage 964f111：当前偏向播放参数、blend 默认项；section、notify、slot track 等还没进 writer。
 -  AnimSequence e14538b：当前偏向 defaults、additive、root_motion；notify、marker、curve、attribute track 还没进 writer。
 -  BlendSpace 69d7358：当前偏向 defaults 和 axis；sample 布局仍未接通。
--  InputMappingContext 148c045：当前主要是 defaults 和 filter；per-mapping 属性和更细粒度映射写入还没接通。
 -  BlackboardData f3abb05：当前主要是已有 key 的元数据；parent 变更、key-type 细项还没接通。
 -  BehaviorTree a6f9655：当前主要是 blackboard 引用；节点属性和树内部更细节的 Layer 1 还没接通。
 -  StateTree 3169a2f：当前主要是 root parameters；state、transition、node instance 属性还没接通。
