@@ -150,11 +150,11 @@
 ### `WidgetBlueprint`
 
 - 真实输出块：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`。`widget_tree` 已真实包含控件层级、父子关系、每个控件的属性与 slot 布局属性。
-- 第 1 层真实内容：`/defaults/<field>`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`；这部分已经能覆盖已有控件属性和已有 slot 布局参数。
+- 第 1 层真实内容：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`；这部分已经能覆盖已选定的安全默认字段、已有控件属性链和已有 slot 布局属性链。
 - 第 2 层真实内容：控件树的增删改、父子关系重排、绑定集合、动画时间线结构、蓝图图结构；读取层里这些对象都已经可见。
 - 第 3 层真实内容：生成类模板树内部缓存、绑定编译缓存、底层 Slate 运行态数据。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前真正活跃的是第 1 层属性写入；`bindings`、`animations`、`graphs` 虽然已在三层模型中声明，但尚未进入 dispatcher 的共享结构 writer。
-- 未初始化项与原因：UMG 的“可读闭环”已较完整，但“控件树拓扑可写”“Binding 可写”“Widget 动画可写”“图结构可写”都还是声明层，原因是还没有统一的 Widget 结构 writer 和对应回滚流。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前真正活跃的是第 1 层属性写入，其中 `/defaults` 只开放 `palette_category` 与 `can_call_initialized_without_player_context` 两条真实路由；`bindings`、`animations`、`graphs` 虽然已在三层模型中声明，但尚未进入 dispatcher 的共享结构 writer。
+- 未初始化项与原因：UMG 的“可读闭环”已较完整，但“控件树拓扑可写”“Binding 可写”“Widget 动画可写”“图结构可写”都还是声明层，原因是还没有统一的 Widget 结构 writer 和对应回滚流；同时 `defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 属于派生/摘要信息，不进入 Layer 1 writer。
 
 ### `ControlRigBlueprint`
 
@@ -444,7 +444,7 @@
 - `Blueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `AnimBlueprint` Layer 1：`/defaults/preview_mesh`、`/defaults/preview_animation_blueprint`、`/defaults/preview_animation_blueprint_application_method`、`/defaults/preview_animation_blueprint_tag`、`/defaults/use_multi_threaded_animation_update`、`/defaults/warn_about_blueprint_usage`、`/defaults/enable_linked_anim_layer_instance_sharing`、`/variables/<var>/default_value`、`/graphs/.../nodes/<node>/properties/<field>`。
 - `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
-- `WidgetBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
+- `WidgetBlueprint` Layer 1：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
 - `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。
 - `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。
 - `BlendSpace` Layer 1：`/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/*`、`/axis_settings/axis_y/*`。

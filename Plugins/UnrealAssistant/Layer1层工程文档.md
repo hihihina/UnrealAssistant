@@ -184,7 +184,7 @@
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
--  WidgetBlueprint：已有默认值、控件属性、Slot 布局属性写入；但结构层如 widget_tree 增删改排布、绑定、动画结构仍未接通。
+-  WidgetBlueprint：已有选定默认值（`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`）、控件属性链（`/widget_tree/widgets/<widget>/properties/...`）、Slot 布局属性链（`/widget_tree/widgets/<widget>/slot/properties/...`）写入；`defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 仍是只读导出项；结构层如 widget_tree 增删改排布、绑定、动画结构仍未接通。
 
 **C 类：Layer 1 已启动，但现在只接通了首批字段，属于“部分完成”**
 

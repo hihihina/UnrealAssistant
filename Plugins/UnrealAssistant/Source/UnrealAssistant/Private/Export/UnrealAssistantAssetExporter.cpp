@@ -1035,23 +1035,25 @@ namespace
 					{
 						TEXT("existing widget properties"),
 						TEXT("existing slot layout properties"),
-						TEXT("reflected widget blueprint defaults"),
+						TEXT("selected safe widget blueprint defaults"),
 						TEXT("widget variable default values"),
 						TEXT("safe editor-facing widget settings")
 					},
 					{
-						TEXT("/defaults/<field>"),
+						TEXT("/defaults/palette_category"),
+						TEXT("/defaults/can_call_initialized_without_player_context"),
 						TEXT("/variables/<variable>/default_value"),
-						TEXT("/widget_tree/widgets/<widget>/properties/<field>"),
-						TEXT("/widget_tree/widgets/<widget>/slot/properties/<field>")
+						TEXT("/widget_tree/widgets/<widget>/properties/..."),
+						TEXT("/widget_tree/widgets/<widget>/slot/properties/...")
 					},
 					{
-						TEXT("/defaults/<field>"),
+						TEXT("/defaults/palette_category"),
+						TEXT("/defaults/can_call_initialized_without_player_context"),
 						TEXT("/variables/<variable>/default_value"),
-						TEXT("/widget_tree/widgets/<widget>/properties/<field>"),
-						TEXT("/widget_tree/widgets/<widget>/slot/properties/<field>")
+						TEXT("/widget_tree/widgets/<widget>/properties/..."),
+						TEXT("/widget_tree/widgets/<widget>/slot/properties/...")
 					},
-					TEXT("WidgetBlueprint currently has live property-layer routes for defaults, widget properties, and slot layout properties.")
+					TEXT("WidgetBlueprint currently has live Layer 1 routes for the selected safe defaults palette_category/can_call_initialized_without_player_context, widget variable default values, existing widget property chains, and existing slot layout property chains.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("declared_only"),
