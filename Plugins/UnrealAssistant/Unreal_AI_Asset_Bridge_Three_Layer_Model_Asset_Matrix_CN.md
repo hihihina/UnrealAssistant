@@ -132,11 +132,11 @@
 ### `Blueprint`
 
 - 真实输出块：`metadata`、`defaults`、`variables`、`components`、`graphs`、`editor_state`。`graphs` 里已经包含图、子图、节点、Pin、links、subgraphs 等真实拓扑信息。
-- 第 1 层真实内容：`/defaults/<field>`、`/variables/<variable>/default_value`、`/components/<component>/properties/<field>`；本质上是已有类默认值、已有蓝图变量默认值、已有组件模板属性值。
+- 第 1 层真实内容：`/defaults/<field>`、`/variables/<variable>/default_value`、`/components/<component>/properties/<field>`、`/graphs/.../nodes/<node>/properties/<field>`；本质上是已有类默认值、已有蓝图变量默认值、已有组件模板属性值，以及已有图节点的安全 reflected property。
 - 第 2 层真实内容：变量声明集合、组件树/挂接关系、函数图/事件图/宏图/委托图的节点与连线；当前真正活跃的结构 writer 路由是 `/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - 第 3 层真实内容：`GeneratedClass`、编译后字节码、节点重建缓存、成员引用修复缓存、包和对象身份链。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前活跃 patch roots 为 `/defaults`、`/variables`、`/components`、`/graphs`；第 1 层和第 2 层都已进入可执行阶段，但都还是“部分完成”。
-- 未初始化项与原因：图内已有节点的安全属性值在模型里已经声明为第 1 层，但没有单独的 Layer 1 路由，仍然被 `/graphs` 体系吸收或拒绝；变量声明结构、组件结构虽然归第 2 层，但还没有统一纳入共享结构 writer。
+- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前活跃 patch roots 为 `/defaults`、`/variables`、`/components`、`/graphs`；其中第 1 层已真正覆盖 defaults、variables、components 与 existing graph-node reflected properties，第 2 层仍然只对 `/graphs/...` 结构 writer 可执行。
+- 未初始化项与原因：Blueprint 当前未完成的部分已经不在 Layer 1，而在 Layer 2；变量声明结构、组件结构虽然归第 2 层，但还没有统一纳入共享结构 writer，因此整体模型仍保持 `partial`。
 
 ### `AnimBlueprint`
 
@@ -440,7 +440,7 @@
 
 当前真正已经初始化到代码执行层的内容：
 
-- `Blueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/components/<component>/properties/<field>`。
+- `Blueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/components/<component>/properties/<field>`、`/graphs/.../nodes/<node>/properties/<field>`。
 - `Blueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `AnimBlueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`。
 - `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。

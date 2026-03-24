@@ -24,6 +24,8 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/SoftObjectPath.h"
+#include "UObject/SoftObjectPtr.h"
+#include "UObject/UnrealType.h"
 
 #include "Protocol/UnrealAssistantProtocolTypes.h"
 
@@ -37,10 +39,27 @@ namespace
 		NodeObject,
 		NodePositionX,
 		NodePositionY,
+		NodeProperty,
 		PinDefaultValue,
 		PinDefaultObject,
 		PinDefaultText,
 		Link
+	};
+
+	enum class EUnrealAssistantResolvedValueKind : uint8
+	{
+		Bool,
+		Int32,
+		Int64,
+		Double,
+		Name,
+		String,
+		Text,
+		Enum,
+		Byte,
+		Object,
+		SoftObject,
+		NameArray
 	};
 
 	enum class EUnrealAssistantBlueprintGraphNodeKind : uint8
@@ -74,6 +93,14 @@ namespace
 		FString TargetNodeId;
 	};
 
+	struct FUnrealAssistantResolvedNodePropertyBinding
+	{
+		UEdGraphNode* TargetNode = nullptr;
+		FProperty* Property = nullptr;
+		EUnrealAssistantResolvedValueKind ValueKind = EUnrealAssistantResolvedValueKind::String;
+		const UEnum* Enum = nullptr;
+	};
+
 	struct FUnrealAssistantBlueprintGraphPatchStep
 	{
 		FString Op;
@@ -83,9 +110,11 @@ namespace
 		EUnrealAssistantBlueprintGraphTargetKind TargetKind = EUnrealAssistantBlueprintGraphTargetKind::NodeObject;
 		FString NodeId;
 		FString PinId;
+		FString PropertyName;
 		UEdGraph* Graph = nullptr;
 		UEdGraphNode* Node = nullptr;
 		UEdGraphPin* Pin = nullptr;
+		FUnrealAssistantResolvedNodePropertyBinding PropertyBinding;
 		FUnrealAssistantBlueprintGraphNodeSpec NodeSpec;
 		FUnrealAssistantBlueprintGraphLinkSpec LinkSpec;
 		TSharedPtr<FJsonValue> OldValue;
@@ -900,6 +929,7 @@ namespace
 		SizeObject->SetNumberField(TEXT("height"), Spec.Height);
 		NodeObject->SetObjectField(TEXT("size"), SizeObject);
 
+		NodeObject->SetObjectField(TEXT("properties"), MakeShared<FJsonObject>());
 		NodeObject->SetArrayField(TEXT("pins"), TArray<TSharedPtr<FJsonValue>>());
 
 		if (Spec.NodeKind == EUnrealAssistantBlueprintGraphNodeKind::Comment)
@@ -1202,6 +1232,507 @@ namespace
 		return true;
 	}
 
+	bool TryResolveEnumValueByName(
+		const UEnum* Enum,
+		const FString& InputName,
+		int64& OutValue,
+		FString& OutCanonicalName)
+	{
+		OutValue = 0;
+		OutCanonicalName.Reset();
+
+		if (Enum == nullptr)
+		{
+			return false;
+		}
+
+		const FString TrimmedInput = InputName.TrimStartAndEnd();
+		if (TrimmedInput.IsEmpty())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < Enum->NumEnums(); ++Index)
+		{
+			const FString CanonicalName = Enum->GetNameStringByIndex(Index);
+			const FString FullyQualifiedName = Enum->GetNameByIndex(Index).ToString();
+			const FString DisplayName = Enum->GetDisplayNameTextByIndex(Index).ToString();
+			if (CanonicalName.Equals(TrimmedInput, ESearchCase::IgnoreCase) ||
+				FullyQualifiedName.Equals(TrimmedInput, ESearchCase::IgnoreCase) ||
+				DisplayName.Equals(TrimmedInput, ESearchCase::IgnoreCase))
+			{
+				OutValue = Enum->GetValueByIndex(Index);
+				OutCanonicalName = CanonicalName;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool IsSafeBlueprintNodeObjectPropertyClass(const UClass* PropertyClass)
+	{
+		if (PropertyClass == nullptr)
+		{
+			return false;
+		}
+
+		return !PropertyClass->IsChildOf(UEdGraph::StaticClass()) &&
+			!PropertyClass->IsChildOf(UBlueprint::StaticClass());
+	}
+
+	bool TryResolveNodePropertyBinding(
+		UEdGraphNode* Node,
+		const FString& PropertyName,
+		FUnrealAssistantResolvedNodePropertyBinding& OutBinding,
+		FString& OutReason)
+	{
+		OutBinding = {};
+		if (Node == nullptr || PropertyName.IsEmpty())
+		{
+			OutReason = TEXT("Missing node or property name.");
+			return false;
+		}
+
+		FProperty* Property = Node->GetClass()->FindPropertyByName(FName(*PropertyName));
+		if (Property == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Property '%s' was not found on node class '%s'."), *PropertyName, *Node->GetClass()->GetName());
+			return false;
+		}
+
+		if (!Property->HasAnyPropertyFlags(CPF_Edit) ||
+			Property->HasAnyPropertyFlags(CPF_EditConst | CPF_Deprecated | CPF_Transient | CPF_Parm | CPF_ReturnParm))
+		{
+			OutReason = FString::Printf(TEXT("Node property '%s' is not writable through the Layer 1 graph-property route."), *PropertyName);
+			return false;
+		}
+
+		OutBinding.TargetNode = Node;
+		OutBinding.Property = Property;
+		OutBinding.Enum = nullptr;
+
+		if (CastField<FBoolProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Bool;
+			return true;
+		}
+
+		if (CastField<FIntProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Int32;
+			return true;
+		}
+
+		if (CastField<FInt64Property>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Int64;
+			return true;
+		}
+
+		if (CastField<FFloatProperty>(Property) || CastField<FDoubleProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Double;
+			return true;
+		}
+
+		if (CastField<FNameProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Name;
+			return true;
+		}
+
+		if (CastField<FStrProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::String;
+			return true;
+		}
+
+		if (CastField<FTextProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Text;
+			return true;
+		}
+
+		if (FEnumProperty* EnumProperty = CastField<FEnumProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Enum;
+			OutBinding.Enum = EnumProperty->GetEnum();
+			return true;
+		}
+
+		if (FByteProperty* ByteProperty = CastField<FByteProperty>(Property))
+		{
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Byte;
+			OutBinding.Enum = ByteProperty->Enum;
+			return true;
+		}
+
+		if (FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property))
+		{
+			if (!IsSafeBlueprintNodeObjectPropertyClass(SoftObjectProperty->PropertyClass))
+			{
+				OutReason = FString::Printf(TEXT("Node property '%s' references editor graph objects and stays outside Layer 1."), *PropertyName);
+				return false;
+			}
+
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::SoftObject;
+			return true;
+		}
+
+		if (FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+		{
+			if (!IsSafeBlueprintNodeObjectPropertyClass(ObjectProperty->PropertyClass))
+			{
+				OutReason = FString::Printf(TEXT("Node property '%s' references editor graph objects and stays outside Layer 1."), *PropertyName);
+				return false;
+			}
+
+			OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::Object;
+			return true;
+		}
+
+		if (FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
+		{
+			if (CastField<FNameProperty>(ArrayProperty->Inner))
+			{
+				OutBinding.ValueKind = EUnrealAssistantResolvedValueKind::NameArray;
+				return true;
+			}
+		}
+
+		OutReason = FString::Printf(TEXT("Node property '%s' is not part of the supported Blueprint graph Layer 1 property types."), *PropertyName);
+		return false;
+	}
+
+	bool TryCanonicalizeNodePropertyValue(
+		const FUnrealAssistantResolvedNodePropertyBinding& Binding,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason)
+	{
+		OutCanonicalValue.Reset();
+
+		switch (Binding.ValueKind)
+		{
+		case EUnrealAssistantResolvedValueKind::Bool:
+			if (!InputValue.IsValid() || InputValue->Type != EJson::Boolean)
+			{
+				OutReason = TEXT("Expected a boolean value.");
+				return false;
+			}
+			OutCanonicalValue = MakeShared<FJsonValueBoolean>(InputValue->AsBool());
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Int32:
+		{
+			if (!InputValue.IsValid() || InputValue->Type != EJson::Number)
+			{
+				OutReason = TEXT("Expected a number value.");
+				return false;
+			}
+
+			const double Number = InputValue->AsNumber();
+			const double Rounded = FMath::RoundToDouble(Number);
+			if (!FMath::IsNearlyEqual(Number, Rounded) ||
+				Rounded < static_cast<double>(MIN_int32) ||
+				Rounded > static_cast<double>(MAX_int32))
+			{
+				OutReason = TEXT("Expected an int32-compatible integer value.");
+				return false;
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueNumber>(Rounded);
+			return true;
+		}
+
+		case EUnrealAssistantResolvedValueKind::Int64:
+		{
+			if (!InputValue.IsValid() || InputValue->Type != EJson::Number)
+			{
+				OutReason = TEXT("Expected a number value.");
+				return false;
+			}
+
+			const double Number = InputValue->AsNumber();
+			const double Rounded = FMath::RoundToDouble(Number);
+			if (!FMath::IsNearlyEqual(Number, Rounded))
+			{
+				OutReason = TEXT("Expected an int64-compatible integer value.");
+				return false;
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueNumber>(Rounded);
+			return true;
+		}
+
+		case EUnrealAssistantResolvedValueKind::Double:
+			if (!InputValue.IsValid() || InputValue->Type != EJson::Number)
+			{
+				OutReason = TEXT("Expected a number value.");
+				return false;
+			}
+			OutCanonicalValue = MakeShared<FJsonValueNumber>(InputValue->AsNumber());
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Name:
+		case EUnrealAssistantResolvedValueKind::String:
+		case EUnrealAssistantResolvedValueKind::Text:
+		{
+			FString StringValue;
+			if (!InputValue.IsValid() || !InputValue->TryGetString(StringValue))
+			{
+				OutReason = TEXT("Expected a string value.");
+				return false;
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueString>(StringValue);
+			return true;
+		}
+
+		case EUnrealAssistantResolvedValueKind::Enum:
+		{
+			FString EnumName;
+			if (!InputValue.IsValid() || !InputValue->TryGetString(EnumName))
+			{
+				OutReason = TEXT("Expected an enum name string.");
+				return false;
+			}
+
+			int64 EnumValue = 0;
+			FString CanonicalName;
+			if (!TryResolveEnumValueByName(Binding.Enum, EnumName, EnumValue, CanonicalName))
+			{
+				OutReason = FString::Printf(TEXT("Enum value '%s' is not valid for '%s'."), *EnumName, Binding.Enum != nullptr ? *Binding.Enum->GetName() : TEXT("<null>"));
+				return false;
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueString>(CanonicalName);
+			return true;
+		}
+
+		case EUnrealAssistantResolvedValueKind::Byte:
+		{
+			if (Binding.Enum != nullptr)
+			{
+				FString EnumName;
+				if (!InputValue.IsValid() || !InputValue->TryGetString(EnumName))
+				{
+					OutReason = TEXT("Expected an enum name string.");
+					return false;
+				}
+
+				int64 EnumValue = 0;
+				FString CanonicalName;
+				if (!TryResolveEnumValueByName(Binding.Enum, EnumName, EnumValue, CanonicalName))
+				{
+					OutReason = FString::Printf(TEXT("Enum value '%s' is not valid for '%s'."), *EnumName, *Binding.Enum->GetName());
+					return false;
+				}
+
+				OutCanonicalValue = MakeShared<FJsonValueString>(CanonicalName);
+				return true;
+			}
+
+			if (!InputValue.IsValid() || InputValue->Type != EJson::Number)
+			{
+				OutReason = TEXT("Expected a byte-compatible number value.");
+				return false;
+			}
+
+			const double Number = InputValue->AsNumber();
+			const double Rounded = FMath::RoundToDouble(Number);
+			if (!FMath::IsNearlyEqual(Number, Rounded) || Rounded < 0.0 || Rounded > 255.0)
+			{
+				OutReason = TEXT("Expected a byte-compatible integer value.");
+				return false;
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueNumber>(Rounded);
+			return true;
+		}
+
+		case EUnrealAssistantResolvedValueKind::Object:
+		case EUnrealAssistantResolvedValueKind::SoftObject:
+		{
+			if (!InputValue.IsValid() || InputValue->Type == EJson::Null)
+			{
+				OutCanonicalValue = MakeShared<FJsonValueString>(FString());
+				return true;
+			}
+
+			FString ObjectReference;
+			if (!InputValue->TryGetString(ObjectReference))
+			{
+				OutReason = TEXT("Expected an object reference string.");
+				return false;
+			}
+
+			UObject* ResolvedObject = nullptr;
+			FString StableReference;
+			if (!TryResolveObjectReference(ObjectReference, ResolvedObject, StableReference, OutReason))
+			{
+				return false;
+			}
+
+			if (ResolvedObject != nullptr && !ResolvedObject->IsAsset() && !ResolvedObject->IsA<UClass>())
+			{
+				OutReason = TEXT("Graph node Layer 1 object properties only accept asset or class references.");
+				return false;
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueString>(StableReference);
+			return true;
+		}
+
+		case EUnrealAssistantResolvedValueKind::NameArray:
+		{
+			if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+			{
+				OutReason = TEXT("Expected an array of strings.");
+				return false;
+			}
+
+			TArray<TSharedPtr<FJsonValue>> CanonicalValues;
+			CanonicalValues.Reserve(InputValue->AsArray().Num());
+			for (const TSharedPtr<FJsonValue>& Entry : InputValue->AsArray())
+			{
+				FString Value;
+				if (!Entry.IsValid() || !Entry->TryGetString(Value) || Value.IsEmpty())
+				{
+					OutReason = TEXT("Expected an array of non-empty strings.");
+					return false;
+				}
+
+				CanonicalValues.Add(MakeShared<FJsonValueString>(Value));
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueArray>(CanonicalValues);
+			return true;
+		}
+
+		default:
+			OutReason = TEXT("Unsupported property type for Blueprint graph node patching.");
+			return false;
+		}
+	}
+
+	bool TryApplyCanonicalNodePropertyValue(
+		const FUnrealAssistantResolvedNodePropertyBinding& Binding,
+		const TSharedPtr<FJsonValue>& NewValue,
+		FString& OutReason)
+	{
+		if (Binding.TargetNode == nullptr || Binding.Property == nullptr)
+		{
+			OutReason = TEXT("Binding is incomplete.");
+			return false;
+		}
+
+		void* ValuePtr = Binding.Property->ContainerPtrToValuePtr<void>(Binding.TargetNode);
+		if (ValuePtr == nullptr)
+		{
+			OutReason = TEXT("Failed to resolve the target node property value pointer.");
+			return false;
+		}
+
+		switch (Binding.ValueKind)
+		{
+		case EUnrealAssistantResolvedValueKind::Bool:
+			CastFieldChecked<FBoolProperty>(Binding.Property)->SetPropertyValue(ValuePtr, NewValue->AsBool());
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Int32:
+			CastFieldChecked<FIntProperty>(Binding.Property)->SetPropertyValue(ValuePtr, static_cast<int32>(FMath::RoundToInt(NewValue->AsNumber())));
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Int64:
+			CastFieldChecked<FInt64Property>(Binding.Property)->SetPropertyValue(ValuePtr, static_cast<int64>(FMath::RoundToDouble(NewValue->AsNumber())));
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Double:
+			if (FFloatProperty* FloatProperty = CastField<FFloatProperty>(Binding.Property))
+			{
+				FloatProperty->SetPropertyValue(ValuePtr, static_cast<float>(NewValue->AsNumber()));
+				return true;
+			}
+
+			CastFieldChecked<FDoubleProperty>(Binding.Property)->SetPropertyValue(ValuePtr, NewValue->AsNumber());
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Name:
+			CastFieldChecked<FNameProperty>(Binding.Property)->SetPropertyValue(ValuePtr, FName(*NewValue->AsString()));
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::String:
+			CastFieldChecked<FStrProperty>(Binding.Property)->SetPropertyValue(ValuePtr, NewValue->AsString());
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Text:
+			CastFieldChecked<FTextProperty>(Binding.Property)->SetPropertyValue(ValuePtr, FText::FromString(NewValue->AsString()));
+			return true;
+
+		case EUnrealAssistantResolvedValueKind::Enum:
+		case EUnrealAssistantResolvedValueKind::Byte:
+		case EUnrealAssistantResolvedValueKind::Object:
+		case EUnrealAssistantResolvedValueKind::SoftObject:
+		{
+			FString ImportText;
+			if (Binding.ValueKind == EUnrealAssistantResolvedValueKind::Enum || (Binding.ValueKind == EUnrealAssistantResolvedValueKind::Byte && Binding.Enum != nullptr))
+			{
+				ImportText = NewValue->AsString();
+			}
+			else if (Binding.ValueKind == EUnrealAssistantResolvedValueKind::Byte)
+			{
+				ImportText = LexToString(static_cast<uint8>(FMath::RoundToInt(NewValue->AsNumber())));
+			}
+			else
+			{
+				const FString StableReference = NewValue->AsString();
+				if (StableReference.IsEmpty())
+				{
+					ImportText = TEXT("None");
+				}
+				else
+				{
+					UObject* ResolvedObject = nullptr;
+					FString StableOutput;
+					if (!TryResolveObjectReference(StableReference, ResolvedObject, StableOutput, OutReason))
+					{
+						return false;
+					}
+					ImportText = ResolvedObject != nullptr ? ResolvedObject->GetPathName() : TEXT("None");
+				}
+			}
+
+			if (!Binding.Property->ImportText_Direct(*ImportText, ValuePtr, Binding.TargetNode, PPF_None, GWarn))
+			{
+				OutReason = FString::Printf(TEXT("Property '%s' rejected value '%s'."), *Binding.Property->GetName(), *ImportText);
+				return false;
+			}
+			return true;
+		}
+
+		case EUnrealAssistantResolvedValueKind::NameArray:
+		{
+			const TArray<TSharedPtr<FJsonValue>>& ArrayValues = NewValue->AsArray();
+			FArrayProperty* ArrayProperty = CastFieldChecked<FArrayProperty>(Binding.Property);
+			FNameProperty* InnerNameProperty = CastFieldChecked<FNameProperty>(ArrayProperty->Inner);
+			FScriptArrayHelper ArrayHelper(ArrayProperty, ValuePtr);
+			ArrayHelper.EmptyValues();
+			ArrayHelper.Resize(ArrayValues.Num());
+			for (int32 Index = 0; Index < ArrayValues.Num(); ++Index)
+			{
+				InnerNameProperty->SetPropertyValue(ArrayHelper.GetRawPtr(Index), FName(*ArrayValues[Index]->AsString()));
+			}
+			return true;
+		}
+
+		default:
+			OutReason = TEXT("Unsupported property type for Blueprint graph node patching.");
+			return false;
+		}
+	}
+
 	bool TryCreateNodeFromSpec(
 		UBlueprint* Blueprint,
 		UEdGraph* Graph,
@@ -1360,6 +1891,33 @@ namespace
 			}
 
 			OutValue = MakeShared<FJsonValueNumber>(Number);
+			return true;
+		}
+
+		case EUnrealAssistantBlueprintGraphTargetKind::NodeProperty:
+		{
+			TSharedPtr<FJsonObject> NodeObject;
+			if (!TryFindNodeSnapshotObject(GraphObject, Step.NodeId, NodeObject))
+			{
+				OutReason = FString::Printf(TEXT("Node '%s' was not found in the snapshot."), *Step.NodeId);
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> PropertiesObject;
+			if (!TryGetObjectFieldChecked(NodeObject, TEXT("properties"), PropertiesObject))
+			{
+				OutReason = FString::Printf(TEXT("Node '%s' is missing the properties object."), *Step.NodeId);
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue>* ExistingValue = PropertiesObject->Values.Find(Step.PropertyName);
+			if (ExistingValue == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Node property '%s' was not found in the snapshot for node '%s'."), *Step.PropertyName, *Step.NodeId);
+				return false;
+			}
+
+			OutValue = CloneJsonValue(*ExistingValue);
 			return true;
 		}
 
@@ -1535,6 +2093,26 @@ namespace
 
 			const FString FieldName = Step.TargetKind == EUnrealAssistantBlueprintGraphTargetKind::NodePositionX ? TEXT("x") : TEXT("y");
 			PositionObject->SetField(FieldName, CloneJsonValue(Step.NewValue));
+			return true;
+		}
+
+		case EUnrealAssistantBlueprintGraphTargetKind::NodeProperty:
+		{
+			TSharedPtr<FJsonObject> NodeObject;
+			if (!TryFindNodeSnapshotObject(GraphObject, Step.NodeId, NodeObject))
+			{
+				OutReason = FString::Printf(TEXT("Node '%s' was not found in the snapshot."), *Step.NodeId);
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> PropertiesObject;
+			if (!TryGetObjectFieldChecked(NodeObject, TEXT("properties"), PropertiesObject))
+			{
+				OutReason = FString::Printf(TEXT("Node '%s' is missing the properties object."), *Step.NodeId);
+				return false;
+			}
+
+			PropertiesObject->SetField(Step.PropertyName, CloneJsonValue(Step.NewValue));
 			return true;
 		}
 
@@ -1780,6 +2358,37 @@ namespace
 
 				OutStep.NewValue = MakeShared<FJsonValueNumber>(Operation.Value->AsNumber());
 			}
+			else if (Tokens.Num() == 7 && Tokens[5] == TEXT("properties"))
+			{
+				if (NormalizedOp != TEXT("replace") || !Operation.Value.IsValid())
+				{
+					OutError = MakePatchError(TEXT("TYPE_MISMATCH"), TEXT("Node property routes require a replace value."), AssetPath, Operation.Path);
+					return false;
+				}
+
+				OutStep.NodeId = Tokens[4];
+				OutStep.PropertyName = Tokens[6];
+				OutStep.Path = Operation.Path;
+				OutStep.TargetKind = EUnrealAssistantBlueprintGraphTargetKind::NodeProperty;
+
+				if (!TryResolveNode(Graph, OutStep.NodeId, OutStep.Node, ResolveReason))
+				{
+					OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), ResolveReason, AssetPath, Operation.Path);
+					return false;
+				}
+
+				if (!TryResolveNodePropertyBinding(OutStep.Node, OutStep.PropertyName, OutStep.PropertyBinding, ResolveReason))
+				{
+					OutError = MakePatchError(TEXT("UNSUPPORTED_OPERATION"), ResolveReason, AssetPath, Operation.Path);
+					return false;
+				}
+
+				if (!TryCanonicalizeNodePropertyValue(OutStep.PropertyBinding, Operation.Value, OutStep.NewValue, ResolveReason))
+				{
+					OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ResolveReason, AssetPath, Operation.Path);
+					return false;
+				}
+			}
 			else if (Tokens.Num() == 8 && Tokens[5] == TEXT("pins"))
 			{
 				if (NormalizedOp != TEXT("replace") || !Operation.Value.IsValid())
@@ -1999,6 +2608,30 @@ namespace
 			}
 
 			Step.Node->GetGraph()->NotifyGraphChanged();
+			return true;
+		}
+
+		case EUnrealAssistantBlueprintGraphTargetKind::NodeProperty:
+		{
+			if (Step.Node == nullptr)
+			{
+				OutReason = TEXT("Node is null.");
+				return false;
+			}
+
+			FUnrealAssistantResolvedNodePropertyBinding LiveBinding;
+			if (!TryResolveNodePropertyBinding(Step.Node, Step.PropertyName, LiveBinding, OutReason))
+			{
+				return false;
+			}
+
+			Step.Node->Modify();
+			if (!TryApplyCanonicalNodePropertyValue(LiveBinding, Step.NewValue, OutReason))
+			{
+				return false;
+			}
+
+			Step.Graph->NotifyGraphChanged();
 			return true;
 		}
 

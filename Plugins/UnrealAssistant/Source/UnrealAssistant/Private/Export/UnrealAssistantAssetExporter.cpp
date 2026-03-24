@@ -364,6 +364,7 @@ namespace
 		bool bHasCompilerMessage = false;
 		bool bPure = false;
 		TArray<FString> SubgraphPaths;
+		TArray<FUnrealAssistantBlueprintComponentPropertyExport> Properties;
 		TArray<FUnrealAssistantBlueprintNodeDetailExport> Details;
 		TArray<FUnrealAssistantBlueprintPinExport> Pins;
 	};
@@ -920,9 +921,10 @@ namespace
 					{
 						TEXT("/defaults/<field>"),
 						TEXT("/variables/<variable>/default_value"),
-						TEXT("/components/<component>/properties/<field>")
+						TEXT("/components/<component>/properties/<field>"),
+						TEXT("/graphs/.../nodes/<node>/properties/<field>")
 					},
-					TEXT("Safe property edits on existing graph nodes are declared at layer 1 but are not yet exposed as a dedicated route.")
+					TEXT("Blueprint Layer 1 now has live routes for defaults, variable defaults, existing component properties, and existing graph-node reflected properties.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("partial"),
@@ -952,7 +954,7 @@ namespace
 						TEXT("package and object identity internals")
 					})
 			},
-			TEXT("Blueprint is the first asset type formally initialized into the three-layer model. Layer 1 and Layer 2 already have live routes, but they are still only partially unified.")
+			TEXT("Blueprint now has executable Layer 1 routes for defaults, variables, components, and existing graph-node reflected properties. Structural graph edits remain partially unified under Layer 2.")
 		);
 	}
 
@@ -3646,6 +3648,14 @@ namespace
 		WriteLinearColorObject(Node.CommentColor, Writer);
 		WriteStringArrayField(TEXT("subgraph_paths"), Node.SubgraphPaths, Writer);
 
+		Writer->WriteObjectStart(TEXT("properties"));
+		for (const FUnrealAssistantBlueprintComponentPropertyExport& Property : Node.Properties)
+		{
+			Writer->WriteIdentifierPrefix(Property.Name);
+			WriteExportValue(Property.Value, Writer);
+		}
+		Writer->WriteObjectEnd();
+
 		Writer->WriteIdentifierPrefix(TEXT("details"));
 		WriteBlueprintNodeDetailsObject(Node.Details, Writer);
 
@@ -5765,6 +5775,71 @@ namespace
 		return false;
 	}
 
+	void CollectBlueprintNodeProperties(const UEdGraphNode* Node, FUnrealAssistantBlueprintNodeExport& OutNode)
+	{
+		if (Node == nullptr)
+		{
+			return;
+		}
+
+		for (TFieldIterator<FProperty> It(Node->GetClass(), EFieldIteratorFlags::IncludeSuper); It; ++It)
+		{
+			const FProperty* Property = *It;
+			if (Property == nullptr ||
+				!Property->HasAnyPropertyFlags(CPF_Edit) ||
+				Property->HasAnyPropertyFlags(CPF_EditConst | CPF_Deprecated | CPF_Transient | CPF_Parm | CPF_ReturnParm))
+			{
+				continue;
+			}
+
+			const void* ValuePtr = Property->ContainerPtrToValuePtr<void>(Node);
+			if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
+			{
+				const UClass* PropertyClass = ObjectProperty->PropertyClass;
+				if (PropertyClass == nullptr ||
+					PropertyClass->IsChildOf(UEdGraph::StaticClass()) ||
+					PropertyClass->IsChildOf(UBlueprint::StaticClass()))
+				{
+					continue;
+				}
+
+				const UObject* ObjectValue = ObjectProperty->GetObjectPropertyValue(ValuePtr);
+				if (ObjectValue != nullptr && !ObjectValue->IsAsset() && !ObjectValue->IsA<UClass>())
+				{
+					continue;
+				}
+			}
+
+			if (const FSoftObjectProperty* SoftObjectProperty = CastField<FSoftObjectProperty>(Property))
+			{
+				const UClass* PropertyClass = SoftObjectProperty->PropertyClass;
+				if (PropertyClass == nullptr ||
+					PropertyClass->IsChildOf(UEdGraph::StaticClass()) ||
+					PropertyClass->IsChildOf(UBlueprint::StaticClass()))
+				{
+					continue;
+				}
+			}
+
+			FString Type;
+			FUnrealAssistantExportValue ExportValue;
+			if (!TryBuildExportValue(Property, ValuePtr, Type, ExportValue))
+			{
+				continue;
+			}
+
+			OutNode.Properties.Add({
+				Property->GetName(),
+				MoveTemp(ExportValue)
+			});
+		}
+
+		Algo::Sort(OutNode.Properties, [](const FUnrealAssistantBlueprintComponentPropertyExport& Left, const FUnrealAssistantBlueprintComponentPropertyExport& Right)
+		{
+			return Left.Name < Right.Name;
+		});
+	}
+
 	void CollectBlueprintVariables(UBlueprint* Blueprint, TArray<FUnrealAssistantBlueprintVariableExport>& OutVariables)
 	{
 		if (Blueprint == nullptr || Blueprint->GeneratedClass == nullptr)
@@ -6482,6 +6557,7 @@ namespace
 			Algo::Sort(NodeExport.SubgraphPaths);
 			NodeExport.SubgraphPaths.SetNum(Algo::Unique(NodeExport.SubgraphPaths));
 
+			CollectBlueprintNodeProperties(Node, NodeExport);
 			CollectBlueprintNodeDetails(Node, NodeExport);
 			OutGraph.Nodes.Add(MoveTemp(NodeExport));
 		}

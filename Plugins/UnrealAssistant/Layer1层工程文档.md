@@ -140,6 +140,15 @@
 - 已完成编译、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run` 上 `/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/min`、`/axis_settings/axis_x/wrap_input`、`/axis_settings/axis_y/max`、`/axis_settings/axis_y/grid_num` 的 live 写入与回滚。
 - 本轮确认 `BlendSpace` 当前真实可执行范围就是 defaults 和 axis_settings 下的安全属性路由；`samples` 涉及样本布局与拓扑重建，继续保留在 Layer 2 declaration-only，而不是继续算作“未完成的 Layer 1”。
+- 2026-03-24 `Blueprint` 已完成图节点属性路由接入，当前 Layer 1 收口到 defaults、variables、components、existing graph-node reflected properties。
+- 已激活路由：
+  `/defaults/<field>`
+  `/variables/<variable>/default_value`
+  `/components/<component>/properties/<field>`
+  `/graphs/.../nodes/<node>/properties/<field>`
+- 已完成编译、根级 `dry_run=true` 协议格式下的 dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
+- 已验证 `/Game/LevelPrototyping/Interactable/JumpPad/BP_JumpPad` 上 `/graphs/ubergraph_pages/c6bab703-476f-9df6-cb09-fc96a5b1217b/nodes/42ca4975-475e-b3b4-022e-5b896e16320d/properties/FontSize` 的 live 写入与回滚。
+- 本轮同时把 Blueprint 图节点真实导出补齐为 `properties` 块，保证 Layer 1 声明、实际导出结构、writer、审计快照和回滚链路一致；变量声明结构、组件结构与图拓扑编辑仍继续保留在 Layer 2。
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
@@ -153,13 +162,13 @@
 -  BlackboardData：existing key metadata 与 existing `key_type` reflected property 路由均已接入 writer；`/parent` 与 key 增删改仍留在 Layer 2，不需要回头重做 Layer 1。
 -  BehaviorTree：`/blackboard/asset_path`、existing `/tree/.../properties/<field>`、existing `/root_decorators/<decorator>/properties/<field>` 路由均已接入 writer；树拓扑和 decorator logic 继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  StateTree：root parameters、global evaluator/task node-instance 字段、state direct fields、transition direct fields、state task/condition node-instance 字段都已接入 writer；`/bindings`、`/context_data`、`/external_data` 与状态结构编辑继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  Blueprint：defaults、variables、components、existing graph-node reflected property 路由均已接入 writer，并已完成真实 apply/revert 烟测；变量声明结构、组件结构与图拓扑编辑继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  AnimSequence：当前导出里 defaults/additive/root_motion 这 11 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`notifies`、`sync_markers`、`float_curves`、`attributes` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  AnimMontage：当前导出里 defaults 下的播放速率与 Blend In/Out 这 4 条安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`sections`、`slot_tracks`、`segments`、`notifies`、`sync_markers` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  BlendSpace：当前导出里 defaults 与 axis_settings 下的安全路由均已接入 writer，并已完成真实 apply/revert 烟测；`samples` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 
 **B 类：历史上已经有较强写能力，但三层模型下还没完全统一收口**
 
--  Blueprint：已有默认值、变量默认值、组件属性写入，也有图拓扑 writer；但 Layer 1 里“节点属性路由”还没完全独立化。
 -  AnimBlueprint：已有默认值/变量默认值写入，也能读写部分图拓扑；但动画节点属性、状态机内部更多属性路由还没补齐。
 -  WidgetBlueprint：已有默认值、控件属性、Slot 布局属性写入；但结构层如 widget_tree 增删改排布、绑定、动画结构仍未接通。
 
