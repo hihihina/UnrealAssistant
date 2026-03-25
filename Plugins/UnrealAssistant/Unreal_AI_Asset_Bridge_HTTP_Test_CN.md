@@ -23,6 +23,7 @@
 - 最新增补测试：`2026-03-23 19:26:33 +08:00`
 - 最新增补测试：`2026-03-25 02:52:10 +08:00`
 - 最新增补测试：`2026-03-25 03:25:09 +08:00`
+- 最新增补测试：`2026-03-25 12:01:47 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -61,6 +62,7 @@
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 - `AnimBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
 - `WidgetBlueprint` 已补齐 UMG 控件树、slot 布局、控件/slot 属性与图表逻辑的后台模式真实联调
+- `WidgetBlueprint` 已完成 Layer 2 图结构写能力烟测，并确认 `/graphs/...` 路由具备审计与回滚链路
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -112,6 +114,7 @@
 | TC-031 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraEmitter Layer 1 写能力闭环 | 通过 |
 | TC-032 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Material Layer 1 写能力闭环 | 通过 |
 | TC-033 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 1 写能力闭环 | 通过 |
+| TC-034 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 WidgetBlueprint Layer 2 图结构写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -1264,7 +1267,7 @@ PowerShell：
 - `list_assets` 可按 `/Script/UMGEditor.WidgetBlueprint` 正确列出目标资源
 - `inspect_asset.asset_type = WidgetBlueprint`
 - `inspect_asset.export_profile = deep_structured`
-- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree]`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree, /graphs]`
 - `inspect_asset.declared_patch_roots = [/defaults, /variables, /widget_tree, /bindings, /animations, /graphs]`
 - `export_asset_json` 返回的顶层字段包含 `metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`
 - `widget_tree.root` 已稳定返回，并且根控件上同时包含 `slot` 字段与 `properties` 字段
@@ -1351,7 +1354,70 @@ revert 结果：
 结论：
 
 - `WidgetBlueprint` 现在不仅是可读闭环，而且 Layer 1 的默认字段、变量默认值、控件属性、slot 枚举属性和 slot 结构体叶子字段都已经进入真实可写、可审计、可回滚状态
-- `bindings`、`animations`、`graphs` 仍然留在 Layer 2 declaration-only，后续要通过统一结构 writer 来补齐
+- `bindings`、`animations` 仍然留在 Layer 2 declaration-only；`graphs` 已在下一个小节进入 Layer 2 partial 并完成真实烟测
+
+### 5.27B `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：WidgetBlueprint Layer 2 图结构写能力烟测
+
+测试时间：
+
+- `2026-03-25 12:01:47 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke`
+
+测试方式：
+
+- 先执行 `inspect_asset`，确认 `supported_patch_roots` 已包含 `/graphs`
+- 再执行 `export_asset_json(bridge_full)`，读取 `EventGraph.graph_guid = 35963217-4a21-89db-73ca-87a924d23909`
+- 对路径 `/graphs/ubergraph_pages/35963217-4a21-89db-73ca-87a924d23909/nodes` 执行根级 `dry_run=true` 的 `apply_patch`
+- 正式执行 `apply_patch`，向 `EventGraph` 新增 comment 节点 `0e5d2524-5c74-4fa1-96c8-66da0f7da001`
+- 再次导出确认节点已真实出现
+- 用 `get_audit(include_snapshots=true)` 验证审计快照里的 `layer_2` 标记与前后图结构快照
+- 最后执行 `revert_audit`，再次导出确认 comment 节点已被移除
+
+测试写入路径：
+
+- `/graphs/ubergraph_pages/35963217-4a21-89db-73ca-87a924d23909/nodes`
+
+测试写入值：
+
+```json
+{
+  "node_id": "0e5d2524-5c74-4fa1-96c8-66da0f7da001",
+  "node_type": "Comment",
+  "position": {
+    "x": 120,
+    "y": 1480
+  },
+  "size": {
+    "width": 360,
+    "height": 120
+  },
+  "comment": "UA WidgetBlueprint Layer2 Graph Smoke"
+}
+```
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree, /graphs]`
+- `inspect_asset.declared_patch_roots = [/defaults, /variables, /widget_tree, /bindings, /animations, /graphs]`
+- 根级 `dry_run=true` 时，`WidgetBlueprint patch dry-run planned 1 change(s).`
+- `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
+- dry-run 命中的变更路径为 `/graphs/ubergraph_pages/35963217-4a21-89db-73ca-87a924d23909/nodes/0e5d2524-5c74-4fa1-96c8-66da0f7da001`
+- 正式写回成功生成 `audit_id = 9f622d8e-4a16-d9bb-7233-1ebb2b33cf63`
+- live apply 后再次导出结果：`EventGraph` 节点数从 `60` 变为 `61`，且 comment 节点真实存在
+- `get_audit(include_snapshots=true)` 返回 `active_changed_layers = [layer_2]`
+- `get_audit(...).diff.changes[0].layer_id = layer_2`
+- `get_audit(...).before_snapshot` 中该 comment 节点不存在，`after_snapshot` 中该 comment 节点存在
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = a1c52cd4-486a-96a3-fb85-01ac4a16b2c4`
+- 回滚后的再次导出结果：`EventGraph` 节点数恢复为 `60`，comment 节点已移除
+
+结论：
+
+- `WidgetBlueprint` 现已不只是 Layer 1 可写，`/graphs/...` 路由已经进入 Layer 2 partial，并具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- 当前仍未接通的 Widget 专属 Layer 2 结构只剩 `widget_tree` 拓扑、`bindings` 与 `animations`
 
 ### 5.28 `export_asset_json + apply_patch + get_audit + revert_audit`：普通 Blueprint 写能力闭环验证
 

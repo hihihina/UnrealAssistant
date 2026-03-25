@@ -1,6 +1,7 @@
 #include "Widget/UnrealAssistantWidgetBlueprintWriter.h"
 
 #include "AssetRegistry/AssetData.h"
+#include "Blueprint/UnrealAssistantBlueprintGraphWriter.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Dom/JsonValue.h"
 #include "Editor.h"
@@ -79,6 +80,14 @@ namespace
 		OutJsonObject.Reset();
 		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonText);
 		return FJsonSerializer::Deserialize(Reader, OutJsonObject) && OutJsonObject.IsValid();
+	}
+
+	bool IsGraphPatchPath(const FString& Path)
+	{
+		FString NormalizedPath = Path;
+		NormalizedPath.TrimStartAndEndInline();
+		return NormalizedPath.StartsWith(TEXT("/graphs/"), ESearchCase::CaseSensitive) ||
+			NormalizedPath.StartsWith(TEXT("graphs/"), ESearchCase::CaseSensitive);
 	}
 
 	TSharedPtr<FJsonValue> CloneJsonValue(const TSharedPtr<FJsonValue>& Value);
@@ -1825,5 +1834,45 @@ bool FUnrealAssistantWidgetBlueprintWriter::ExecutePatch(
 	bool bAutoSave,
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
+	bool bHasGraphOperations = false;
+	bool bHasNonGraphOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (IsGraphPatchPath(Operation.Path))
+		{
+			bHasGraphOperations = true;
+		}
+		else
+		{
+			bHasNonGraphOperations = true;
+		}
+	}
+
+	if (bHasGraphOperations && bHasNonGraphOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("WidgetBlueprint property patches and WidgetBlueprint graph patches cannot be mixed in the same request yet."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			TEXT("Send graph routes under /graphs/... in a separate apply_patch request.")
+		});
+		return false;
+	}
+
+	if (bHasGraphOperations)
+	{
+		return FUnrealAssistantBlueprintGraphWriter::ExecutePatch(
+			AssetData,
+			Cast<UBlueprint>(WidgetBlueprint),
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoCompile,
+			bAutoSave,
+			OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, WidgetBlueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
 }

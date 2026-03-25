@@ -1056,7 +1056,7 @@ namespace
 					TEXT("WidgetBlueprint now has executable Layer 1 routes for the selected safe defaults palette_category/can_call_initialized_without_player_context, widget variable default values, existing widget property chains, and existing slot layout property chains. Leaf fields inside exported struct properties remain writable through their reflected child paths.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
 						TEXT("widget tree add/remove/reparent/reorder"),
 						TEXT("binding collections"),
@@ -1067,10 +1067,13 @@ namespace
 						TEXT("/widget_tree"),
 						TEXT("/bindings"),
 						TEXT("/animations"),
-						TEXT("/graphs")
+						TEXT("/graphs"),
+						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
 					},
-					{},
-					TEXT("Structural widget-tree, binding, animation, and graph writers are declared in the three-layer model but are not yet wired into the shared dispatcher.")
+					{
+						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
+					},
+					TEXT("WidgetBlueprint graph topology patches are now live through the shared Blueprint graph writer. Widget-tree structure, binding collections, and widget animation structure remain declared-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1079,7 +1082,7 @@ namespace
 						TEXT("runtime Slate data")
 					})
 			},
-			TEXT("WidgetBlueprint is now classified by the three-layer model with Layer 1 active and Layer 2 still declaration-only.")
+			TEXT("WidgetBlueprint keeps Layer 1 fully active, and Layer 2 now has live graph topology routes while widget-tree structure, bindings, and animations remain pending.")
 		);
 	}
 
@@ -3366,7 +3369,8 @@ namespace
 				{
 					TEXT("/defaults"),
 					TEXT("/variables"),
-					TEXT("/widget_tree")
+					TEXT("/widget_tree"),
+					TEXT("/graphs")
 				},
 				MakeWidgetBlueprintThreeLayerModel());
 		}
