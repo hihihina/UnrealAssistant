@@ -110,7 +110,7 @@
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
 - `StateTree`
   `Layer 2` 内容：State 层级、Transition、Task/Evaluator/Condition 集合、Property Binding 集合、子树结构。
-  当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
+  当前状态：`Layer 1 active`，`Layer 2 partial`；exact `/global_tasks` 已完成结构 writer、按层审计、回滚与真实烟测，exact `/evaluators` 已完成代码接入，exact `/bindings` 与 exact `/states` 仍为 declaration-only；由于当前项目缺少合法 evaluator live 样本，`/evaluators` 烟测暂记保留。
 - `InputAction`
   `Layer 2` 内容：Trigger 集合、Modifier 集合、顺序调整。
   当前状态：读取与分层声明已清楚，当前仍缺正式结构 writer。
@@ -193,7 +193,7 @@
 `StaticMesh -> SkeletalMesh -> PhysicsAsset -> World`
 
 当前执行位置：
-`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环。下一步按顺序进入 `StateTree` 的 Layer 2 结构 writer 开发。
+`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已进入 Layer 2 第一阶段收口，exact `/global_tasks` 已完成真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，exact `/evaluators` 已在三层模型中激活但因缺少合法样本暂记 live 烟测保留，exact `/bindings` 与 exact `/states` 当前仍显式返回 declared-only / not executable yet。当前仍在 `StateTree` 资产内继续收口，不跳到 `ControlRigBlueprint`。
 
 ## 这条路线的关键原则
 

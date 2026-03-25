@@ -26,6 +26,7 @@
 - 最新增补测试：`2026-03-25 12:01:47 +08:00`
 - 最新增补测试：`2026-03-25 12:25:28 +08:00`
 - 最新增补测试：`2026-03-25 13:25:35 +08:00`
+- 最新增补测试：`2026-03-25 19:02:41 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -69,6 +70,7 @@
 - `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
 - `AnimBlueprint` 已完成 Layer 2 `animation.groups` 写能力烟测，并确认 `animation.asset_overrides` 新路由已被 `dry_run` 正确识别为 `layer_2`
 - `BehaviorTree` 已完成 Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力烟测，并确认结构路由、审计 diff 与回滚链路都稳定落在 `layer_2`
+- `StateTree` 已完成 Layer 2 exact `/global_tasks` 写能力烟测，并确认结构路由、审计 diff 与回滚链路稳定落在 `layer_2`；exact `/evaluators` 已接线但因缺少合法项目样本，live 烟测暂记保留
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -125,6 +127,7 @@
 | TC-036 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 组件结构写能力闭环 | 通过 |
 | TC-037 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimBlueprint Layer 2 `animation.groups` 写能力闭环，并记录 `asset_overrides` live 补测保留 | 通过 |
 | TC-038 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BehaviorTree Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力闭环 | 通过 |
+| TC-039 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StateTree Layer 2 exact `/global_tasks` 写能力闭环，并记录 `/evaluators` live 补测保留与 `/bindings` declared-only 拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -517,7 +520,7 @@ $export
 - `CurveLinearColor`：`/defaults`、`/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`
 - `BehaviorTree`：`/blackboard`、`/root_decorators`、`/root_decorator_logic`、`/tree`
 - `BlackboardData`：`/parent`、`/keys`
-- `StateTree`：`/defaults`、`/schema`、`/parameters`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`
+- `StateTree`：`/parameters`、`/evaluators`、`/global_tasks`、`/states`
 - `InputAction`：`/defaults`、`/player_mappable_settings`、`/triggers`、`/modifiers`
 - `InputMappingContext`：`/defaults`、`/input_mode_filter`、`/mappings`
 - `DataAsset`：`/defaults`、`/properties`
@@ -1107,7 +1110,9 @@ PowerShell：
 - `list_assets` 可正确列出两个项目内 `StateTree` 资产：`ST_CombatEnemy` 与 `ST_SideScrollingNPC`
 - `inspect_asset.asset_type = StateTree`
 - `inspect_asset.export_profile = deep_structured`
-- `inspect_asset.supported_patch_roots = [/defaults, /schema, /parameters, /evaluators, /global_tasks, /bindings, /states]`
+- `inspect_asset.supported_patch_roots = [/parameters, /evaluators, /global_tasks, /states]`
+- 当前 `inspect_asset.declared_patch_roots = [/parameters, /context_data, /external_data, /evaluators, /global_tasks, /bindings, /states]`
+- 这里出现 `/states`，表示 `/states/...` 下已有 Layer 1 路由可写，并不等于 exact `/states` 结构替换已经开放
 - `export_asset_json` 顶层字段包含 `metadata`、`defaults`、`schema`、`parameters`、`context_data`、`external_data`、`evaluators`、`global_tasks`、`bindings`、`states`、`runtime_summary`、`editor_state`
 - `ST_CombatEnemy.defaults.total_state_count = 21`
 - `ST_CombatEnemy.defaults.global_task_count = 1`
@@ -2127,3 +2132,74 @@ Invoke-RestMethod -Method Post `
 - `BehaviorTree` 已完成 Layer 2 结构写能力闭环
 - 当前 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条结构根路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
 - 本轮同时修正了一个三层模型路由错位点：`/tree` 现在不会再被 `Layer 1` 的 `/tree/root_node/.../properties/<field>` 模式误判，结构审计与回滚都稳定只归属 `layer_2`
+
+### 5.35 `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`StateTree` Layer 2 exact `/global_tasks` 写能力验证
+
+测试时间：
+
+- `2026-03-25 19:02:41 +08:00`
+
+测试资产：
+
+- `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy`
+
+测试写入路径：
+
+- `/global_tasks`
+
+补充拒绝验证路径：
+
+- `/bindings`
+
+测试方式：
+
+- 先执行 `inspect_asset`，确认 `three_layer_model.layers[1].status = partial`，且 `active_route_patterns = [/evaluators, /global_tasks]`
+- 再执行 `export_asset_json`，确认基线 `global_task_count = 1`、`evaluator_count = 0`、`binding_count = 22`
+- 用顶层 `dry_run=true` 对 exact `/global_tasks` 执行一次整数组 `replace`，在现有第一个 global task 基础上复制出一条新增任务，确认该根路由被识别为 `layer_2`
+- 正式执行 `apply_patch`，再导出一次确认 `global_task_count` 从 `1` 变成 `2`
+- 用 `get_audit(include_snapshots=true)` 读取审计快照、diff 与 `layer_summary`
+- 最后执行 `revert_audit`，再次导出确认 `global_task_count` 回到 `1`
+- 额外对 exact `/bindings` 执行一次根级 `dry_run=true` 的 `replace`，确认当前返回 declared-only / not executable yet，而不是误判为可执行结构路由
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/parameters, /evaluators, /global_tasks, /states]`
+- `inspect_asset.three_layer_model.layers[layer_2].status = partial`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/evaluators, /global_tasks]`
+- 基线导出结果：`global_task_count = 1`
+- 基线导出结果：`evaluator_count = 0`
+- 基线导出结果：`binding_count = 22`
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
+- `dry_run.result.preview_diff.changes[0].path = /global_tasks`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = c29a0e94-4c43-a66d-b23d-5680b2f58aee`
+- 正式写回后的再次导出结果：`global_task_count = 2`
+- `get_audit.success = true`
+- `get_audit.result.items[0].diff.count = 1`
+- `get_audit.result.items[0].diff.changes[0].path = /global_tasks`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].before_snapshot.defaults.global_task_count = 1`
+- `get_audit.result.items[0].after_snapshot.defaults.global_task_count = 2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = b93de6b5-43e8-37c8-0f85-2887de46a54f`
+- 回滚后的再次导出结果：`global_task_count = 1`
+- 对 exact `/bindings` 的根级 `dry_run=true` 返回 `success = false`
+- `/bindings` 返回 `code = LAYER_NOT_EXECUTABLE`
+- `/bindings` 返回 `message = Path '/bindings' belongs to Structural Topology Layer (layer_2) on StateTree, but that route is declared only and not executable yet.`
+
+补测保留说明：
+
+- 当前项目内已抽样的两个真实 `StateTree` 资产 `evaluators` 都为空，当前会话下 `ST_CombatEnemy.evaluator_count = 0`
+- 当前 schema 虽然允许 evaluator，但项目里没有可复用的非空 evaluator live 样本，无法在不裸造新结构的前提下验证 exact `/evaluators` 的真实运行语义
+- 按本轮约束，不用“裸建最小 evaluator”来硬凑烟测，因此 exact `/evaluators` 目前只记录“代码接入 + 路由激活”，待拿到合法 evaluator 样本后再补正式 live 烟测
+
+结论：
+
+- `StateTree` 已不再是纯 declaration-only；Layer 2 已进入 `partial`
+- exact `/global_tasks` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- exact `/bindings` 当前会稳定返回 declared-only / not executable yet；exact `/states` 仍同属未开放结构根
+- exact `/evaluators` 已在三层模型中激活，但本轮仍保留 live 烟测缺口，原因是当前项目没有合法 evaluator 样本

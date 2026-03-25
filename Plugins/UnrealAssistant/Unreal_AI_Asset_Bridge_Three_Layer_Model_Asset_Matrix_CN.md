@@ -349,8 +349,8 @@
 - 第 1 层真实内容：根参数包 `parameters.properties[*].value`；已有 `evaluators[*].node/<field>`、`evaluators[*].instance/<field>`、`global_tasks[*].node/<field>`、`global_tasks[*].instance/<field>`；已有状态直接设置如 `description`、`selection_behavior`、`tasks_completion`、`enabled`、`weight`、`has_custom_tick_rate`、`custom_tick_rate`、`check_prerequisites_when_activating_child_directly`、`has_required_event_to_enter`；已有状态参数包 `states/.../parameters/bag/properties/<parameter>/value`；已有 `enter_conditions`、`tasks`、`considerations`、`single_task` 的 `node/<field>` 与 `instance/<field>`；已有 transition 直接设置如 `trigger`、`priority`、`transition_enabled`、`delay_enabled`、`delay_duration`、`delay_random_variance`；已有 transition conditions 的 `node/<field>` 与 `instance/<field>`。
 - 第 2 层真实内容：State 层级、Transition、Task/Evaluator/Condition 集合、Property Binding 集合、子树结构。
 - 第 3 层真实内容：编译后状态表、节点表、哈希缓存、运行时布局。
-- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`can_patch=true`；`supported_patch_roots` 已对齐为 `/parameters`、`/evaluators`、`/global_tasks`、`/states`；Layer 1 writer、审计快照、回滚 inverse patch 和 compile-after-apply 已全部接通，真实烟测已覆盖根参数、global task instance、state 直接字段、enter condition node、transition 直接字段、transition condition instance、task instance 七类路径。
-- 未初始化项与原因：`context_data`、`external_data`、`bindings`、state hierarchy、transition 集合和 task/evaluator/condition 集合增删改仍是 Layer 2 declaration-only，因为这些都涉及结构安全与链接一致性；`runtime_summary`、compiled tables、hash caches 继续完全归第 3 层硬阻断；项目当前样本里没有非空 state parameter bag，所以上述状态参数路径已完成实现与声明对齐，但还缺项目内正向 live 样本烟测。
+- 截至 `2026-03-25` 的初始化状态：三层模型整体 `status=active`，其中 Layer 1 为 `active`、Layer 2 为 `partial`、Layer 3 为 `blocked`，`can_patch=true`；`supported_patch_roots` 当前为 `/parameters`、`/evaluators`、`/global_tasks`、`/states`，`declared_patch_roots` 为 `/parameters`、`/context_data`、`/external_data`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`；Layer 1 writer、审计快照、回滚 inverse patch 和 compile-after-apply 已全部接通；Layer 2 已正式接通 exact `/evaluators` 与 exact `/global_tasks` 结构 writer，其中 `/global_tasks` 已完成项目内真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环。
+- 未初始化项与原因：`context_data`、`external_data`、exact `/bindings`、exact `/states` 以及更深层的 state hierarchy / transition / task-evaluator-condition 集合增删改仍是 Layer 2 declaration-only，因为这些都涉及结构安全与链接一致性；`supported_patch_roots` 继续出现 `/states`，表示 `/states/...` 下已有 Layer 1 路由可写，并不等于 exact `/states` 结构替换已开放；项目当前两个 StateTree 样本的 `evaluators` 都为空，因此 exact `/evaluators` 目前只记录“代码接入 + 路由激活”，真实 live 烟测保留到拿到合法 evaluator 样本后补测；`runtime_summary`、compiled tables、hash caches 继续完全归第 3 层硬阻断。
 
 ### `InputAction`
 
@@ -452,7 +452,7 @@
 
 截至 `2026-03-25`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`。
 - 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`、`ControlRigBlueprint`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
@@ -483,12 +483,13 @@
 - `Skeleton` Layer 1：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
+- `StateTree` Layer 2：exact `/evaluators`、exact `/global_tasks`；exact `/bindings` 与 exact `/states` 仍声明但未执行。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer：例如 `StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
+- Layer 2 无正式 writer或仍未收口：`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明；`StateTree` 已进入 `partial`，当前只接通了 exact `/evaluators` 与 exact `/global_tasks`。
 - 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences` 等仍存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 

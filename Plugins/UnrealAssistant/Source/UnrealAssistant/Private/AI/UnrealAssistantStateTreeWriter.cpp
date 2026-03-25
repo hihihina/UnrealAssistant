@@ -8,18 +8,24 @@
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
 #include "StateTree.h"
+#include "StateTreeConditionBase.h"
 #include "StateTreeCompilerLog.h"
+#include "StateTreeConsiderationBase.h"
 #include "StateTreeEditingSubsystem.h"
 #include "StateTreeEditorData.h"
 #include "StateTreeEditorNode.h"
+#include "StateTreeEvaluatorBase.h"
 #include "StateTreeState.h"
+#include "StateTreeTaskBase.h"
+#include "StateTreeTypes.h"
 #include "StructUtils/PropertyBag.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/UnrealType.h"
 
 namespace
 {
-	constexpr const TCHAR* StateTreePatchHint = TEXT("Use export_asset_json first and patch existing /parameters, /evaluators, /global_tasks, or /states routes. State hierarchy, binding collection, and link-topology edits remain layer 2.");
+	constexpr const TCHAR* StateTreePatchHint = TEXT("Use export_asset_json first and patch existing /parameters, /evaluators, /global_tasks, or /states routes. Exact /evaluators, /global_tasks, /bindings, and /states structure replacements are layer 2.");
+	constexpr const TCHAR* StateTreeStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /evaluators, /global_tasks, /bindings, or /states blocks. Do not mix these exact layer-2 structure routes with layer-1 property routes in one request.");
 
 	enum class EStateTreeResolvedTargetKind : uint8
 	{
@@ -27,7 +33,11 @@ namespace
 		StateParameter,
 		StateProperty,
 		TransitionProperty,
-		EditorNodeProperty
+		EditorNodeProperty,
+		EvaluatorStructure,
+		GlobalTaskStructure,
+		BindingStructure,
+		StateStructure
 	};
 
 	enum class EStateTreeNodeCollectionKind : uint8
@@ -70,6 +80,14 @@ namespace
 		TSharedPtr<FJsonValue> NewValue;
 	};
 
+	enum class EStateTreeEditorNodeSchemaKind : uint8
+	{
+		EvaluatorOnly,
+		TaskOnly,
+		ConditionOnly,
+		ConsiderationOnly
+	};
+
 	const FStateTreeDirectFieldSpec StateFieldSpecs[] =
 	{
 		{ TEXT("description"), TEXT("Description") },
@@ -102,6 +120,15 @@ namespace
 			Normalized = TEXT("/") + Normalized;
 		}
 		return Normalized;
+	}
+
+	bool IsStateTreeStructurePatchPath(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		return NormalizedPath.Equals(TEXT("/evaluators"), ESearchCase::CaseSensitive)
+			|| NormalizedPath.Equals(TEXT("/global_tasks"), ESearchCase::CaseSensitive)
+			|| NormalizedPath.Equals(TEXT("/bindings"), ESearchCase::CaseSensitive)
+			|| NormalizedPath.Equals(TEXT("/states"), ESearchCase::CaseSensitive);
 	}
 
 	FString DecodeJsonPointerToken(const FString& Token)
@@ -241,6 +268,76 @@ namespace
 		}
 
 		return true;
+	}
+
+	bool TryResolveEnumValueByName(const UEnum* Enum, const FString& RequestedName, int64& OutValue, FString& OutCanonicalName)
+	{
+		OutValue = 0;
+		OutCanonicalName.Reset();
+		if (Enum == nullptr)
+		{
+			return false;
+		}
+
+		const auto TryValue = [&](const FString& Candidate) -> bool
+		{
+			if (Candidate.IsEmpty())
+			{
+				return false;
+			}
+
+			const int64 FoundValue = Enum->GetValueByNameString(Candidate, EGetByNameFlags::CaseSensitive);
+			if (FoundValue == INDEX_NONE)
+			{
+				return false;
+			}
+
+			OutValue = FoundValue;
+			OutCanonicalName = Enum->GetNameStringByValue(FoundValue);
+			return true;
+		};
+
+		if (TryValue(RequestedName))
+		{
+			return true;
+		}
+
+		FString ShortName = RequestedName;
+		const int32 ScopeSeparator = RequestedName.Find(TEXT("::"), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+		if (ScopeSeparator != INDEX_NONE)
+		{
+			ShortName = RequestedName.Mid(ScopeSeparator + 2);
+			if (TryValue(ShortName))
+			{
+				return true;
+			}
+		}
+
+		for (int32 Index = 0; Index < Enum->NumEnums(); ++Index)
+		{
+			const int64 CandidateValue = Enum->GetValueByIndex(Index);
+			if (CandidateValue == INDEX_NONE)
+			{
+				continue;
+			}
+
+			const FString FullName = Enum->GetNameStringByIndex(Index);
+			FString CandidateShortName = FullName;
+			const int32 CandidateScopeSeparator = FullName.Find(TEXT("::"), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+			if (CandidateScopeSeparator != INDEX_NONE)
+			{
+				CandidateShortName = FullName.Mid(CandidateScopeSeparator + 2);
+			}
+
+			if (CandidateShortName.Equals(ShortName, ESearchCase::IgnoreCase))
+			{
+				OutValue = CandidateValue;
+				OutCanonicalName = FullName;
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	TSharedPtr<FJsonValue> MakeObjectReferenceJsonValue(UObject* LoadedObject, const FString& ReferencePath)
@@ -638,6 +735,42 @@ namespace
 	{
 		switch (Binding.TargetKind)
 		{
+		case EStateTreeResolvedTargetKind::EvaluatorStructure:
+		{
+			if (const TArray<TSharedPtr<FJsonValue>>* ArrayField = nullptr; Snapshot->TryGetArrayField(TEXT("evaluators"), ArrayField) && ArrayField != nullptr)
+			{
+				return MakeShared<FJsonValueArray>(*ArrayField);
+			}
+			return MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>());
+		}
+
+		case EStateTreeResolvedTargetKind::GlobalTaskStructure:
+		{
+			if (const TArray<TSharedPtr<FJsonValue>>* ArrayField = nullptr; Snapshot->TryGetArrayField(TEXT("global_tasks"), ArrayField) && ArrayField != nullptr)
+			{
+				return MakeShared<FJsonValueArray>(*ArrayField);
+			}
+			return MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>());
+		}
+
+		case EStateTreeResolvedTargetKind::BindingStructure:
+		{
+			if (const TArray<TSharedPtr<FJsonValue>>* ArrayField = nullptr; Snapshot->TryGetArrayField(TEXT("bindings"), ArrayField) && ArrayField != nullptr)
+			{
+				return MakeShared<FJsonValueArray>(*ArrayField);
+			}
+			return MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>());
+		}
+
+		case EStateTreeResolvedTargetKind::StateStructure:
+		{
+			if (const TArray<TSharedPtr<FJsonValue>>* ArrayField = nullptr; Snapshot->TryGetArrayField(TEXT("states"), ArrayField) && ArrayField != nullptr)
+			{
+				return MakeShared<FJsonValueArray>(*ArrayField);
+			}
+			return MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>());
+		}
+
 		case EStateTreeResolvedTargetKind::RootParameter:
 		{
 			TSharedPtr<FJsonObject> ParametersObject;
@@ -1494,6 +1627,34 @@ namespace
 			return false;
 		}
 
+		if (NormalizedPath.Equals(TEXT("/evaluators"), ESearchCase::CaseSensitive))
+		{
+			OutBinding.TargetKind = EStateTreeResolvedTargetKind::EvaluatorStructure;
+			OutBinding.RoutePath = NormalizedPath;
+			return true;
+		}
+
+		if (NormalizedPath.Equals(TEXT("/global_tasks"), ESearchCase::CaseSensitive))
+		{
+			OutBinding.TargetKind = EStateTreeResolvedTargetKind::GlobalTaskStructure;
+			OutBinding.RoutePath = NormalizedPath;
+			return true;
+		}
+
+		if (NormalizedPath.Equals(TEXT("/bindings"), ESearchCase::CaseSensitive))
+		{
+			OutBinding.TargetKind = EStateTreeResolvedTargetKind::BindingStructure;
+			OutBinding.RoutePath = NormalizedPath;
+			return true;
+		}
+
+		if (NormalizedPath.Equals(TEXT("/states"), ESearchCase::CaseSensitive))
+		{
+			OutBinding.TargetKind = EStateTreeResolvedTargetKind::StateStructure;
+			OutBinding.RoutePath = NormalizedPath;
+			return true;
+		}
+
 		if (Tokens[0].Equals(TEXT("parameters"), ESearchCase::CaseSensitive))
 		{
 			return TryParseRootParameterPath(StateTree, NormalizedPath, Tokens, OutBinding, OutReason);
@@ -1518,6 +1679,656 @@ namespace
 
 		OutReason = TEXT("StateTree writable routes currently live under /parameters, /evaluators, /global_tasks, or /states.");
 		return false;
+	}
+
+	bool TryCanonicalizePropertyValue(
+		FProperty* Property,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason);
+
+	bool TryApplyPropertyValue(
+		FProperty* Property,
+		void* ValuePtr,
+		const TSharedPtr<FJsonValue>& CanonicalValue,
+		FString& OutReason);
+
+	bool TryCanonicalizeStateTreeStructureValue(
+		const FResolvedStateTreeBinding& Binding,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason);
+
+	bool TryApplyStateTreeStructureValue(
+		UStateTreeEditorData* EditorData,
+		const FResolvedStateTreeBinding& Binding,
+		const TSharedPtr<FJsonValue>& CanonicalValue,
+		FString& OutReason);
+
+	bool TryGetJsonObjectValue(const TSharedPtr<FJsonValue>& Value, TSharedPtr<FJsonObject>& OutObject, FString& OutReason)
+	{
+		OutObject.Reset();
+		if (!Value.IsValid() || Value->Type != EJson::Object)
+		{
+			OutReason = TEXT("Expected a JSON object.");
+			return false;
+		}
+
+		OutObject = Value->AsObject();
+		if (!OutObject.IsValid())
+		{
+			OutReason = TEXT("The JSON object is invalid.");
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryGetJsonArrayValue(const TSharedPtr<FJsonValue>& Value, const TArray<TSharedPtr<FJsonValue>>*& OutArray, FString& OutReason)
+	{
+		OutArray = nullptr;
+		if (!Value.IsValid() || Value->Type != EJson::Array)
+		{
+			OutReason = TEXT("Expected a JSON array.");
+			return false;
+		}
+
+		OutArray = &Value->AsArray();
+		return true;
+	}
+
+	bool TryParseGuidString(const FString& GuidString, FGuid& OutGuid, FString& OutReason, const bool bAllowEmpty = false)
+	{
+		OutGuid.Invalidate();
+		const FString Trimmed = GuidString.TrimStartAndEnd();
+		if (Trimmed.IsEmpty())
+		{
+			if (bAllowEmpty)
+			{
+				return true;
+			}
+
+			OutReason = TEXT("GUID value is empty.");
+			return false;
+		}
+
+		if (!FGuid::Parse(Trimmed, OutGuid))
+		{
+			OutReason = FString::Printf(TEXT("'%s' is not a valid GUID."), *Trimmed);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryResolveGameplayTagFromString(const FString& TagString, FGameplayTag& OutTag, FString& OutReason)
+	{
+		OutTag = FGameplayTag();
+		const FString Trimmed = TagString.TrimStartAndEnd();
+		if (Trimmed.IsEmpty() || Trimmed.Equals(TEXT("None"), ESearchCase::CaseSensitive))
+		{
+			return true;
+		}
+
+		OutTag = FGameplayTag::RequestGameplayTag(FName(*Trimmed), false);
+		if (!OutTag.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("GameplayTag '%s' is not registered."), *Trimmed);
+			return false;
+		}
+
+		return true;
+	}
+
+	template<typename TEnum>
+	bool TryParseEnumString(const FString& EnumString, TEnum& OutValue, FString& OutCanonicalName, FString& OutReason)
+	{
+		const UEnum* Enum = StaticEnum<TEnum>();
+		if (Enum == nullptr)
+		{
+			OutReason = TEXT("Unable to resolve enum metadata.");
+			return false;
+		}
+
+		int64 NumericValue = 0;
+		if (!TryResolveEnumValueByName(Enum, EnumString.TrimStartAndEnd(), NumericValue, OutCanonicalName))
+		{
+			OutReason = FString::Printf(TEXT("'%s' is not a valid %s value."), *EnumString, *Enum->GetName());
+			return false;
+		}
+
+		OutValue = static_cast<TEnum>(NumericValue);
+		return true;
+	}
+
+	bool TryReadObjectField(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, TSharedPtr<FJsonObject>& OutValue, FString& OutReason)
+	{
+		if (!TryGetObjectField(Object, FieldName, OutValue))
+		{
+			OutReason = FString::Printf(TEXT("Missing object field '%s'."), *FieldName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryReadArrayField(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, const TArray<TSharedPtr<FJsonValue>>*& OutArray, FString& OutReason)
+	{
+		OutArray = nullptr;
+		if (!Object.IsValid() || !Object->TryGetArrayField(FieldName, OutArray) || OutArray == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Missing array field '%s'."), *FieldName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryReadStringFieldStrict(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, FString& OutValue, FString& OutReason)
+	{
+		OutValue.Reset();
+		if (!Object.IsValid() || !Object->TryGetStringField(FieldName, OutValue))
+		{
+			OutReason = FString::Printf(TEXT("Missing string field '%s'."), *FieldName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryReadBoolFieldStrict(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, bool& OutValue, FString& OutReason)
+	{
+		OutValue = false;
+		if (!Object.IsValid() || !Object->TryGetBoolField(FieldName, OutValue))
+		{
+			OutReason = FString::Printf(TEXT("Missing bool field '%s'."), *FieldName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryReadNumberFieldStrict(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, double& OutValue, FString& OutReason)
+	{
+		OutValue = 0.0;
+		if (!Object.IsValid() || !Object->TryGetNumberField(FieldName, OutValue))
+		{
+			OutReason = FString::Printf(TEXT("Missing numeric field '%s'."), *FieldName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryResolvePropertyBagValueType(const FString& TypeName, EPropertyBagPropertyType& OutType, FString& OutCanonicalName, FString& OutReason)
+	{
+		return TryParseEnumString<EPropertyBagPropertyType>(TypeName, OutType, OutCanonicalName, OutReason);
+	}
+
+	bool TryResolvePropertyBagContainerType(const FString& TypeName, EPropertyBagContainerType& OutType, FString& OutCanonicalName, FString& OutReason)
+	{
+		return TryParseEnumString<EPropertyBagContainerType>(TypeName, OutType, OutCanonicalName, OutReason);
+	}
+
+	TSharedPtr<FJsonObject> MakeCanonicalPropertyPathObject(const FPropertyBindingPath& Path)
+	{
+		TSharedPtr<FJsonObject> PathObject = MakeShared<FJsonObject>();
+		PathObject->SetStringField(TEXT("struct_id"), Path.GetStructID().IsValid() ? Path.GetStructID().ToString(EGuidFormats::DigitsWithHyphensLower) : FString());
+		PathObject->SetStringField(TEXT("path"), Path.ToString());
+		PathObject->SetNumberField(TEXT("segment_count"), Path.GetSegments().Num());
+
+		TArray<TSharedPtr<FJsonValue>> SegmentValues;
+		for (const FPropertyBindingPathSegment& Segment : Path.GetSegments())
+		{
+			TSharedPtr<FJsonObject> SegmentObject = MakeShared<FJsonObject>();
+			SegmentObject->SetStringField(TEXT("name"), Segment.GetName().ToString());
+			SegmentObject->SetNumberField(TEXT("array_index"), Segment.GetArrayIndex());
+			SegmentObject->SetStringField(TEXT("instance_struct"), Segment.GetInstanceStruct() != nullptr ? Segment.GetInstanceStruct()->GetPathName() : FString());
+			SegmentObject->SetStringField(TEXT("instanced_struct_access_type"), StaticEnum<EPropertyBindingPropertyAccessType>() != nullptr
+				? StaticEnum<EPropertyBindingPropertyAccessType>()->GetNameStringByValue(static_cast<int64>(Segment.GetInstancedStructAccessType()))
+				: FString());
+			SegmentValues.Add(MakeShared<FJsonValueObject>(SegmentObject));
+		}
+
+		PathObject->SetArrayField(TEXT("segments"), SegmentValues);
+		return PathObject;
+	}
+
+	bool TryCanonicalizePropertyPathObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		FString StructIdString;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("struct_id"), StructIdString, OutReason))
+		{
+			return false;
+		}
+
+		FGuid StructId;
+		if (!TryParseGuidString(StructIdString, StructId, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("StateTree property path struct_id is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		FString PathString;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("path"), PathString, OutReason))
+		{
+			return false;
+		}
+
+		FPropertyBindingPath Path(StructId);
+		if (!PathString.TrimStartAndEnd().IsEmpty() && !Path.FromString(PathString))
+		{
+			OutReason = FString::Printf(TEXT("StateTree property path '%s' could not be parsed."), *PathString);
+			return false;
+		}
+
+		OutObject = MakeCanonicalPropertyPathObject(Path);
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> MakeCanonicalStateTreeDataHandleObject(const TSharedPtr<FJsonObject>& InputObject)
+	{
+		return UnrealAssistant::Patching::CloneJsonObject(InputObject);
+	}
+
+	bool TryCanonicalizeStateTreeStateHandleObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		double NumericIndex = 0.0;
+		if (!TryReadNumberFieldStrict(InputObject, TEXT("index"), NumericIndex, OutReason))
+		{
+			return false;
+		}
+
+		bool bIsValid = false;
+		if (!TryReadBoolFieldStrict(InputObject, TEXT("is_valid"), bIsValid, OutReason))
+		{
+			return false;
+		}
+
+		FString Description;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("description"), Description, OutReason))
+		{
+			return false;
+		}
+
+		OutObject = MakeShared<FJsonObject>();
+		OutObject->SetNumberField(TEXT("index"), FMath::RoundToInt(NumericIndex));
+		OutObject->SetBoolField(TEXT("is_valid"), bIsValid);
+		OutObject->SetStringField(TEXT("description"), Description);
+		return true;
+	}
+
+	bool TryCanonicalizeStateTreeDataHandleObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		FString SourceName;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("source"), SourceName, OutReason))
+		{
+			return false;
+		}
+
+		EStateTreeDataSourceType SourceType = EStateTreeDataSourceType::None;
+		FString CanonicalSourceName;
+		if (!TryParseEnumString<EStateTreeDataSourceType>(SourceName, SourceType, CanonicalSourceName, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("StateTree data handle source is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		double NumericIndex = 0.0;
+		if (!TryReadNumberFieldStrict(InputObject, TEXT("index"), NumericIndex, OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> StateHandleObject;
+		if (!TryReadObjectField(InputObject, TEXT("state_handle"), StateHandleObject, OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> CanonicalStateHandleObject;
+		if (!TryCanonicalizeStateTreeStateHandleObject(StateHandleObject, CanonicalStateHandleObject, OutReason))
+		{
+			return false;
+		}
+
+		OutObject = MakeShared<FJsonObject>();
+		OutObject->SetStringField(TEXT("source"), CanonicalSourceName);
+		OutObject->SetNumberField(TEXT("index"), FMath::RoundToInt(NumericIndex));
+		OutObject->SetObjectField(TEXT("state_handle"), CanonicalStateHandleObject);
+		return true;
+	}
+
+	bool TryCanonicalizeStateTreeEventObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		FString TagString;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("tag"), TagString, OutReason))
+		{
+			return false;
+		}
+
+		FGameplayTag ParsedTag;
+		if (!TryResolveGameplayTagFromString(TagString, ParsedTag, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("StateTree event tag is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		FString PayloadStructPath;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("payload_struct"), PayloadStructPath, OutReason))
+		{
+			return false;
+		}
+
+		if (!PayloadStructPath.TrimStartAndEnd().IsEmpty())
+		{
+			UObject* PayloadObject = nullptr;
+			if (!TryLoadReferencedObject(PayloadStructPath, UScriptStruct::StaticClass(), PayloadObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree payload_struct is invalid: %s"), *OutReason);
+				return false;
+			}
+
+			PayloadStructPath = PayloadObject != nullptr ? PayloadObject->GetPathName() : FString();
+		}
+
+		bool bConsume = false;
+		if (!TryReadBoolFieldStrict(InputObject, TEXT("consume_event_on_select"), bConsume, OutReason))
+		{
+			return false;
+		}
+
+		OutObject = MakeShared<FJsonObject>();
+		OutObject->SetStringField(TEXT("tag"), ParsedTag.IsValid() ? ParsedTag.ToString() : FString(TEXT("None")));
+		OutObject->SetStringField(TEXT("payload_struct"), PayloadStructPath);
+		OutObject->SetBoolField(TEXT("consume_event_on_select"), bConsume);
+		OutObject->SetBoolField(TEXT("is_valid"), ParsedTag.IsValid() || !PayloadStructPath.IsEmpty());
+		return true;
+	}
+
+	bool TryCanonicalizeStateTreeStateLinkObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		FString Name;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("name"), Name, OutReason))
+		{
+			return false;
+		}
+
+		FString IdString;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("id"), IdString, OutReason))
+		{
+			return false;
+		}
+
+		FGuid ParsedId;
+		if (!TryParseGuidString(IdString, ParsedId, OutReason, true))
+		{
+			OutReason = FString::Printf(TEXT("StateTree link id is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		FString LinkTypeName;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("link_type"), LinkTypeName, OutReason))
+		{
+			return false;
+		}
+
+		EStateTreeTransitionType LinkType = EStateTreeTransitionType::None;
+		FString CanonicalLinkType;
+		if (!TryParseEnumString<EStateTreeTransitionType>(LinkTypeName, LinkType, CanonicalLinkType, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("StateTree link_type is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		FString FallbackName;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("fallback"), FallbackName, OutReason))
+		{
+			return false;
+		}
+
+		EStateTreeSelectionFallback Fallback = EStateTreeSelectionFallback::None;
+		FString CanonicalFallbackName;
+		if (!TryParseEnumString<EStateTreeSelectionFallback>(FallbackName, Fallback, CanonicalFallbackName, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("StateTree link fallback is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> StateHandleObject;
+		if (!TryReadObjectField(InputObject, TEXT("state_handle"), StateHandleObject, OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> CanonicalStateHandleObject;
+		if (!TryCanonicalizeStateTreeStateHandleObject(StateHandleObject, CanonicalStateHandleObject, OutReason))
+		{
+			return false;
+		}
+
+		OutObject = MakeShared<FJsonObject>();
+		OutObject->SetStringField(TEXT("name"), Name);
+		OutObject->SetStringField(TEXT("id"), ParsedId.IsValid() ? ParsedId.ToString(EGuidFormats::DigitsWithHyphensLower) : FString());
+		OutObject->SetStringField(TEXT("link_type"), CanonicalLinkType);
+		OutObject->SetStringField(TEXT("fallback"), CanonicalFallbackName);
+		OutObject->SetObjectField(TEXT("state_handle"), CanonicalStateHandleObject);
+		return true;
+	}
+
+	bool TryApplyJsonPropertiesToContainer(
+		const UStruct* StructType,
+		void* Container,
+		const TSharedPtr<FJsonObject>& PropertiesObject,
+		FString& OutReason)
+	{
+		if (!PropertiesObject.IsValid())
+		{
+			return true;
+		}
+
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : PropertiesObject->Values)
+		{
+			FProperty* Property = nullptr;
+			if (!TryResolveStructPropertyBinding(StructType, Pair.Key, Property, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree property '%s' is invalid: %s"), *Pair.Key, *OutReason);
+				return false;
+			}
+
+			TSharedPtr<FJsonValue> CanonicalValue;
+			if (!TryCanonicalizePropertyValue(Property, Pair.Value, CanonicalValue, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree property '%s' could not be canonicalized: %s"), *Pair.Key, *OutReason);
+				return false;
+			}
+
+			void* ValuePtr = Property->ContainerPtrToValuePtr<void>(Container);
+			if (!TryApplyPropertyValue(Property, ValuePtr, CanonicalValue, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree property '%s' could not be applied: %s"), *Pair.Key, *OutReason);
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryCanonicalizePropertyBagObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		bool bIsValid = false;
+		if (!TryReadBoolFieldStrict(InputObject, TEXT("is_valid"), bIsValid, OutReason))
+		{
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* PropertyArray = nullptr;
+		if (!TryReadArrayField(InputObject, TEXT("properties"), PropertyArray, OutReason))
+		{
+			return false;
+		}
+
+		TArray<TSharedPtr<FJsonValue>> CanonicalProperties;
+		for (int32 PropertyIndex = 0; PropertyIndex < PropertyArray->Num(); ++PropertyIndex)
+		{
+			TSharedPtr<FJsonObject> PropertyObject;
+			if (!TryGetJsonObjectValue((*PropertyArray)[PropertyIndex], PropertyObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree property bag property %d is invalid: %s"), PropertyIndex, *OutReason);
+				return false;
+			}
+
+			FString IdString;
+			if (!TryReadStringFieldStrict(PropertyObject, TEXT("id"), IdString, OutReason))
+			{
+				return false;
+			}
+
+			FGuid PropertyId;
+			if (!TryParseGuidString(IdString, PropertyId, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree property bag property %d has invalid id: %s"), PropertyIndex, *OutReason);
+				return false;
+			}
+
+			FString PropertyName;
+			if (!TryReadStringFieldStrict(PropertyObject, TEXT("name"), PropertyName, OutReason))
+			{
+				return false;
+			}
+
+			FString ValueTypeName;
+			if (!TryReadStringFieldStrict(PropertyObject, TEXT("value_type"), ValueTypeName, OutReason))
+			{
+				return false;
+			}
+
+			EPropertyBagPropertyType ValueType = EPropertyBagPropertyType::None;
+			FString CanonicalValueTypeName;
+			if (!TryResolvePropertyBagValueType(ValueTypeName, ValueType, CanonicalValueTypeName, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree property bag property '%s' has invalid value_type: %s"), *PropertyName, *OutReason);
+				return false;
+			}
+
+			FString ValueTypeObjectPath;
+			if (!TryReadStringFieldStrict(PropertyObject, TEXT("value_type_object"), ValueTypeObjectPath, OutReason))
+			{
+				return false;
+			}
+
+			if (!ValueTypeObjectPath.TrimStartAndEnd().IsEmpty())
+			{
+				UObject* LoadedValueTypeObject = nullptr;
+				if (!TryLoadReferencedObject(ValueTypeObjectPath, nullptr, LoadedValueTypeObject, OutReason))
+				{
+					OutReason = FString::Printf(TEXT("StateTree property bag property '%s' has invalid value_type_object: %s"), *PropertyName, *OutReason);
+					return false;
+				}
+
+				ValueTypeObjectPath = LoadedValueTypeObject != nullptr ? LoadedValueTypeObject->GetPathName() : FString();
+			}
+
+			double NumericFlags = 0.0;
+			if (!TryReadNumberFieldStrict(PropertyObject, TEXT("property_flags"), NumericFlags, OutReason))
+			{
+				return false;
+			}
+
+			const TArray<TSharedPtr<FJsonValue>>* ContainerArray = nullptr;
+			if (!TryReadArrayField(PropertyObject, TEXT("container_types"), ContainerArray, OutReason))
+			{
+				return false;
+			}
+
+			TArray<TSharedPtr<FJsonValue>> CanonicalContainerTypes;
+			for (const TSharedPtr<FJsonValue>& ContainerValue : *ContainerArray)
+			{
+				if (!ContainerValue.IsValid() || ContainerValue->Type != EJson::String)
+				{
+					OutReason = FString::Printf(TEXT("StateTree property bag property '%s' contains a non-string container type."), *PropertyName);
+					return false;
+				}
+
+				EPropertyBagContainerType ContainerType = EPropertyBagContainerType::None;
+				FString CanonicalContainerName;
+				if (!TryResolvePropertyBagContainerType(ContainerValue->AsString(), ContainerType, CanonicalContainerName, OutReason))
+				{
+					OutReason = FString::Printf(TEXT("StateTree property bag property '%s' has invalid container type: %s"), *PropertyName, *OutReason);
+					return false;
+				}
+
+				CanonicalContainerTypes.Add(MakeShared<FJsonValueString>(CanonicalContainerName));
+			}
+
+			TSharedPtr<FJsonObject> MetadataObject;
+			if (!TryReadObjectField(PropertyObject, TEXT("metadata"), MetadataObject, OutReason))
+			{
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> CanonicalPropertyObject = MakeShared<FJsonObject>();
+			CanonicalPropertyObject->SetStringField(TEXT("id"), PropertyId.ToString(EGuidFormats::DigitsWithHyphensLower));
+			CanonicalPropertyObject->SetStringField(TEXT("name"), PropertyName);
+			CanonicalPropertyObject->SetStringField(TEXT("value_type"), CanonicalValueTypeName);
+			CanonicalPropertyObject->SetStringField(TEXT("value_type_object"), ValueTypeObjectPath);
+			CanonicalPropertyObject->SetNumberField(TEXT("property_flags"), static_cast<int64>(NumericFlags));
+			CanonicalPropertyObject->SetArrayField(TEXT("container_types"), CanonicalContainerTypes);
+			CanonicalPropertyObject->SetObjectField(TEXT("metadata"), UnrealAssistant::Patching::CloneJsonObject(MetadataObject));
+
+			const TSharedPtr<FJsonValue>* ValueField = PropertyObject->Values.Find(TEXT("value"));
+			if (ValueField != nullptr)
+			{
+				CanonicalPropertyObject->SetField(TEXT("value"), UnrealAssistant::Patching::CloneJsonValue(*ValueField));
+			}
+
+			FString SerializedValue;
+			if (PropertyObject->TryGetStringField(TEXT("serialized_value"), SerializedValue))
+			{
+				CanonicalPropertyObject->SetStringField(TEXT("serialized_value"), SerializedValue);
+			}
+
+			CanonicalProperties.Add(MakeShared<FJsonValueObject>(CanonicalPropertyObject));
+		}
+
+		OutObject = MakeShared<FJsonObject>();
+		OutObject->SetBoolField(TEXT("is_valid"), bIsValid);
+		OutObject->SetNumberField(TEXT("property_count"), CanonicalProperties.Num());
+		FString BagStructPath;
+		InputObject->TryGetStringField(TEXT("bag_struct"), BagStructPath);
+		OutObject->SetStringField(TEXT("bag_struct"), BagStructPath);
+		OutObject->SetArrayField(TEXT("properties"), CanonicalProperties);
+		return true;
 	}
 
 	bool TryCanonicalizePropertyValue(
@@ -1707,6 +2518,30 @@ namespace
 	{
 		switch (Binding.TargetKind)
 		{
+		case EStateTreeResolvedTargetKind::EvaluatorStructure:
+		{
+			PreviewSnapshot->SetArrayField(TEXT("evaluators"), NewValue.IsValid() ? NewValue->AsArray() : TArray<TSharedPtr<FJsonValue>>());
+			return true;
+		}
+
+		case EStateTreeResolvedTargetKind::GlobalTaskStructure:
+		{
+			PreviewSnapshot->SetArrayField(TEXT("global_tasks"), NewValue.IsValid() ? NewValue->AsArray() : TArray<TSharedPtr<FJsonValue>>());
+			return true;
+		}
+
+		case EStateTreeResolvedTargetKind::BindingStructure:
+		{
+			PreviewSnapshot->SetArrayField(TEXT("bindings"), NewValue.IsValid() ? NewValue->AsArray() : TArray<TSharedPtr<FJsonValue>>());
+			return true;
+		}
+
+		case EStateTreeResolvedTargetKind::StateStructure:
+		{
+			PreviewSnapshot->SetArrayField(TEXT("states"), NewValue.IsValid() ? NewValue->AsArray() : TArray<TSharedPtr<FJsonValue>>());
+			return true;
+		}
+
 		case EStateTreeResolvedTargetKind::RootParameter:
 		{
 			TSharedPtr<FJsonObject> ParametersObject;
@@ -1892,7 +2727,31 @@ namespace
 
 			TSharedPtr<FJsonValue> CanonicalValue;
 			FString CanonicalReason;
-			if (!TryCanonicalizePropertyValue(Step.Binding.Property, Operation.Value, CanonicalValue, CanonicalReason))
+			const bool bIsStructureRoute =
+				Step.Binding.TargetKind == EStateTreeResolvedTargetKind::EvaluatorStructure ||
+				Step.Binding.TargetKind == EStateTreeResolvedTargetKind::GlobalTaskStructure ||
+				Step.Binding.TargetKind == EStateTreeResolvedTargetKind::BindingStructure ||
+				Step.Binding.TargetKind == EStateTreeResolvedTargetKind::StateStructure;
+
+			if (bIsStructureRoute)
+			{
+				if (!TryCanonicalizeStateTreeStructureValue(Step.Binding, Operation.Value, CanonicalValue, CanonicalReason))
+				{
+					const FString ErrorCode =
+						Step.Binding.TargetKind == EStateTreeResolvedTargetKind::BindingStructure ||
+						Step.Binding.TargetKind == EStateTreeResolvedTargetKind::StateStructure
+							? TEXT("UNSUPPORTED_PATCH_PATH")
+							: TEXT("INVALID_PATCH_VALUE");
+					OutErrors.Add(MakePatchError(
+						ErrorCode,
+						CanonicalReason,
+						AssetData.PackageName.ToString(),
+						Operation.Path,
+						StateTreeStructurePatchHint));
+					return false;
+				}
+			}
+			else if (!TryCanonicalizePropertyValue(Step.Binding.Property, Operation.Value, CanonicalValue, CanonicalReason))
 			{
 				OutErrors.Add(MakePatchError(
 					TEXT("INVALID_PATCH_VALUE"),
@@ -1985,11 +2844,26 @@ namespace
 
 		bool bRootParametersChanged = false;
 		TSet<FGuid> ChangedStateParameterIds;
+		bool bStructureChanged = false;
 
 		for (const FUnrealAssistantStateTreePatchStep& Step : Steps)
 		{
 			switch (Step.Binding.TargetKind)
 			{
+			case EStateTreeResolvedTargetKind::EvaluatorStructure:
+			case EStateTreeResolvedTargetKind::GlobalTaskStructure:
+			case EStateTreeResolvedTargetKind::BindingStructure:
+			case EStateTreeResolvedTargetKind::StateStructure:
+			{
+				if (!TryApplyStateTreeStructureValue(EditorData, Step.Binding, Step.NewValue, OutReason))
+				{
+					return false;
+				}
+
+				bStructureChanged = true;
+				break;
+			}
+
 			case EStateTreeResolvedTargetKind::RootParameter:
 			{
 				FInstancedPropertyBag* RootParameterBag = nullptr;
@@ -2215,8 +3089,712 @@ namespace
 			EditorData->OnStateParametersChanged(*StateTree, StateId);
 		}
 
+		if (bStructureChanged)
+		{
+			TMap<FGuid, const FPropertyBindingDataView> AllStructValues;
+			EditorData->GetAllStructValues(AllStructValues);
+			EditorData->GetPropertyEditorBindings()->RemoveInvalidBindings(AllStructValues);
+		}
+
 		StateTree->MarkPackageDirty();
 		return true;
+	}
+
+	const UScriptStruct* GetStateTreeEditorNodeBaseStruct(const EStateTreeEditorNodeSchemaKind SchemaKind)
+	{
+		switch (SchemaKind)
+		{
+		case EStateTreeEditorNodeSchemaKind::EvaluatorOnly:
+			return FStateTreeEvaluatorBase::StaticStruct();
+		case EStateTreeEditorNodeSchemaKind::TaskOnly:
+			return FStateTreeTaskBase::StaticStruct();
+		case EStateTreeEditorNodeSchemaKind::ConditionOnly:
+			return FStateTreeConditionBase::StaticStruct();
+		case EStateTreeEditorNodeSchemaKind::ConsiderationOnly:
+			return FStateTreeConsiderationBase::StaticStruct();
+		default:
+			return nullptr;
+		}
+	}
+
+	bool TryResolvePropertyBindingPathObject(
+		const TSharedPtr<FJsonObject>& PathObject,
+		FPropertyBindingPath& OutPath,
+		FString& OutReason)
+	{
+		OutPath.Reset();
+
+		FString StructIdString;
+		if (!TryReadStringFieldStrict(PathObject, TEXT("struct_id"), StructIdString, OutReason))
+		{
+			return false;
+		}
+
+		FGuid StructId;
+		if (!TryParseGuidString(StructIdString, StructId, OutReason))
+		{
+			return false;
+		}
+
+		FString PathString;
+		if (!TryReadStringFieldStrict(PathObject, TEXT("path"), PathString, OutReason))
+		{
+			return false;
+		}
+
+		OutPath.SetStructID(StructId);
+		if (!PathString.TrimStartAndEnd().IsEmpty() && !OutPath.FromString(PathString))
+		{
+			OutReason = FString::Printf(TEXT("Property binding path '%s' could not be parsed."), *PathString);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryResolveStateTreeDataHandleObject(
+		const TSharedPtr<FJsonObject>& HandleObject,
+		FStateTreeDataHandle& OutHandle,
+		FString& OutReason)
+	{
+		OutHandle = FStateTreeDataHandle::Invalid;
+
+		FString SourceName;
+		if (!TryReadStringFieldStrict(HandleObject, TEXT("source"), SourceName, OutReason))
+		{
+			return false;
+		}
+
+		EStateTreeDataSourceType SourceType = EStateTreeDataSourceType::None;
+		FString CanonicalSourceName;
+		if (!TryParseEnumString<EStateTreeDataSourceType>(SourceName, SourceType, CanonicalSourceName, OutReason))
+		{
+			return false;
+		}
+
+		double NumericIndex = 0.0;
+		if (!TryReadNumberFieldStrict(HandleObject, TEXT("index"), NumericIndex, OutReason))
+		{
+			return false;
+		}
+
+		int32 Index = FMath::RoundToInt(NumericIndex);
+		if (SourceType == EStateTreeDataSourceType::None)
+		{
+			return true;
+		}
+
+		TSharedPtr<FJsonObject> StateHandleObject;
+		if (!TryReadObjectField(HandleObject, TEXT("state_handle"), StateHandleObject, OutReason))
+		{
+			return false;
+		}
+
+		double StateIndexValue = 0.0;
+		if (!TryReadNumberFieldStrict(StateHandleObject, TEXT("index"), StateIndexValue, OutReason))
+		{
+			return false;
+		}
+
+		const int32 StateIndex = FMath::RoundToInt(StateIndexValue);
+		const FStateTreeStateHandle StateHandle = StateIndex >= 0 ? FStateTreeStateHandle(StateIndex) : FStateTreeStateHandle::Invalid;
+
+		if (SourceType == EStateTreeDataSourceType::GlobalParameterData || SourceType == EStateTreeDataSourceType::ExternalGlobalParameterData)
+		{
+			OutHandle = FStateTreeDataHandle(SourceType);
+			return true;
+		}
+
+		if (!FStateTreeDataHandle::IsValidIndex(Index))
+		{
+			OutReason = FString::Printf(TEXT("StateTree data handle index %d is invalid."), Index);
+			return false;
+		}
+
+		OutHandle = FStateTreeDataHandle(SourceType, Index, StateHandle);
+		return true;
+	}
+
+	bool TryApplyPropertyBagFromCanonical(
+		const TSharedPtr<FJsonObject>& BagObject,
+		FInstancedPropertyBag& OutBag,
+		FString& OutReason)
+	{
+		OutBag.Reset();
+
+		const TArray<TSharedPtr<FJsonValue>>* PropertyArray = nullptr;
+		if (!TryReadArrayField(BagObject, TEXT("properties"), PropertyArray, OutReason))
+		{
+			return false;
+		}
+
+		TArray<FPropertyBagPropertyDesc> PropertyDescs;
+		PropertyDescs.Reserve(PropertyArray->Num());
+
+		for (const TSharedPtr<FJsonValue>& PropertyValue : *PropertyArray)
+		{
+			TSharedPtr<FJsonObject> PropertyObject;
+			if (!TryGetJsonObjectValue(PropertyValue, PropertyObject, OutReason))
+			{
+				return false;
+			}
+
+			FString PropertyName;
+			if (!TryReadStringFieldStrict(PropertyObject, TEXT("name"), PropertyName, OutReason))
+			{
+				return false;
+			}
+
+			FString ValueTypeName;
+			if (!TryReadStringFieldStrict(PropertyObject, TEXT("value_type"), ValueTypeName, OutReason))
+			{
+				return false;
+			}
+
+			EPropertyBagPropertyType ValueType = EPropertyBagPropertyType::None;
+			FString CanonicalValueTypeName;
+			if (!TryResolvePropertyBagValueType(ValueTypeName, ValueType, CanonicalValueTypeName, OutReason))
+			{
+				return false;
+			}
+
+			FString ValueTypeObjectPath;
+			PropertyObject->TryGetStringField(TEXT("value_type_object"), ValueTypeObjectPath);
+			UObject* ValueTypeObject = nullptr;
+			if (!ValueTypeObjectPath.TrimStartAndEnd().IsEmpty())
+			{
+				if (!TryLoadReferencedObject(ValueTypeObjectPath, nullptr, ValueTypeObject, OutReason))
+				{
+					return false;
+				}
+			}
+
+			FPropertyBagContainerTypes ContainerTypes;
+			const TArray<TSharedPtr<FJsonValue>>* ContainerArray = nullptr;
+			if (!TryReadArrayField(PropertyObject, TEXT("container_types"), ContainerArray, OutReason))
+			{
+				return false;
+			}
+
+			for (const TSharedPtr<FJsonValue>& ContainerValue : *ContainerArray)
+			{
+				if (!ContainerValue.IsValid() || ContainerValue->Type != EJson::String)
+				{
+					OutReason = TEXT("Property bag container_types entries must be strings.");
+					return false;
+				}
+
+				EPropertyBagContainerType ContainerType = EPropertyBagContainerType::None;
+				FString CanonicalContainerType;
+				if (!TryResolvePropertyBagContainerType(ContainerValue->AsString(), ContainerType, CanonicalContainerType, OutReason))
+				{
+					return false;
+				}
+
+				ContainerTypes.Add(ContainerType);
+			}
+
+			FPropertyBagPropertyDesc Desc(FName(*PropertyName), ContainerTypes, ValueType, ValueTypeObject);
+
+			FString IdString;
+			if (!TryReadStringFieldStrict(PropertyObject, TEXT("id"), IdString, OutReason))
+			{
+				return false;
+			}
+
+			if (!TryParseGuidString(IdString, Desc.ID, OutReason))
+			{
+				return false;
+			}
+
+			double NumericFlags = 0.0;
+			if (!TryReadNumberFieldStrict(PropertyObject, TEXT("property_flags"), NumericFlags, OutReason))
+			{
+				return false;
+			}
+			Desc.PropertyFlags = static_cast<uint64>(NumericFlags);
+
+#if WITH_EDITORONLY_DATA
+			TSharedPtr<FJsonObject> MetadataObject;
+			if (TryGetObjectField(PropertyObject, TEXT("metadata"), MetadataObject))
+			{
+				for (const TPair<FString, TSharedPtr<FJsonValue>>& MetadataPair : MetadataObject->Values)
+				{
+					if (MetadataPair.Value.IsValid() && MetadataPair.Value->Type == EJson::String)
+					{
+						Desc.MetaData.Emplace(FName(*MetadataPair.Key), MetadataPair.Value->AsString());
+					}
+				}
+			}
+#endif
+
+			PropertyDescs.Add(MoveTemp(Desc));
+		}
+
+		if (OutBag.AddProperties(PropertyDescs) != EPropertyBagAlterationResult::Success)
+		{
+			OutReason = TEXT("Unable to create the requested StateTree property bag layout.");
+			return false;
+		}
+
+		for (const TSharedPtr<FJsonValue>& PropertyValue : *PropertyArray)
+		{
+			TSharedPtr<FJsonObject> PropertyObject = PropertyValue->AsObject();
+			const FString PropertyName = PropertyObject->GetStringField(TEXT("name"));
+			const FPropertyBagPropertyDesc* PropertyDesc = OutBag.FindPropertyDescByName(FName(*PropertyName));
+			if (PropertyDesc == nullptr || PropertyDesc->CachedProperty == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Property bag property '%s' was not created."), *PropertyName);
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue>* ValueField = PropertyObject->Values.Find(TEXT("value"));
+			if (ValueField != nullptr)
+			{
+				TSharedPtr<FJsonValue> CanonicalValue;
+				if (!TryCanonicalizePropertyValue(const_cast<FProperty*>(PropertyDesc->CachedProperty), *ValueField, CanonicalValue, OutReason))
+				{
+					OutReason = FString::Printf(TEXT("Property bag property '%s' value is invalid: %s"), *PropertyName, *OutReason);
+					return false;
+				}
+
+				FStructView MutableBagValue = OutBag.GetMutableValue();
+				void* ValuePtr = MutableBagValue.GetMemory() != nullptr
+					? PropertyDesc->CachedProperty->ContainerPtrToValuePtr<void>(MutableBagValue.GetMemory())
+					: nullptr;
+				if (ValuePtr == nullptr)
+				{
+					OutReason = FString::Printf(TEXT("Property bag property '%s' does not have writable storage."), *PropertyName);
+					return false;
+				}
+
+				if (!TryApplyPropertyValue(const_cast<FProperty*>(PropertyDesc->CachedProperty), ValuePtr, CanonicalValue, OutReason))
+				{
+					return false;
+				}
+			}
+			else
+			{
+				FString SerializedValue;
+				if (PropertyObject->TryGetStringField(TEXT("serialized_value"), SerializedValue))
+				{
+					if (OutBag.SetValueSerializedString(FName(*PropertyName), SerializedValue) != EPropertyBagResult::Success)
+					{
+						OutReason = FString::Printf(TEXT("Property bag property '%s' serialized value could not be applied."), *PropertyName);
+						return false;
+					}
+				}
+			}
+		}
+
+		return true;
+	}
+
+	bool TryValidateStateTreeEditorNodeStruct(const UScriptStruct* NodeStruct, const EStateTreeEditorNodeSchemaKind SchemaKind, FString& OutReason)
+	{
+		const UScriptStruct* BaseStruct = GetStateTreeEditorNodeBaseStruct(SchemaKind);
+		if (NodeStruct == nullptr || BaseStruct == nullptr)
+		{
+			OutReason = TEXT("StateTree node schema metadata is unavailable.");
+			return false;
+		}
+
+		if (!NodeStruct->IsChildOf(BaseStruct))
+		{
+			OutReason = FString::Printf(TEXT("Node struct '%s' is not compatible with expected base '%s'."), *NodeStruct->GetPathName(), *BaseStruct->GetPathName());
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryCanonicalizeStateTreeEditorNodeObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		const EStateTreeEditorNodeSchemaKind SchemaKind,
+		const FString& RoleName,
+		const int32 NodeIndex,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		FString IdString;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("id"), IdString, OutReason))
+		{
+			return false;
+		}
+
+		FGuid NodeId;
+		if (!TryParseGuidString(IdString, NodeId, OutReason))
+		{
+			return false;
+		}
+
+		FString NodeStructPath;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("node_struct"), NodeStructPath, OutReason))
+		{
+			return false;
+		}
+
+		UObject* LoadedStructObject = nullptr;
+		if (!TryLoadReferencedObject(NodeStructPath, UScriptStruct::StaticClass(), LoadedStructObject, OutReason))
+		{
+			return false;
+		}
+
+		const UScriptStruct* NodeStruct = Cast<UScriptStruct>(LoadedStructObject);
+		if (!TryValidateStateTreeEditorNodeStruct(NodeStruct, SchemaKind, OutReason))
+		{
+			return false;
+		}
+
+		FInstancedStruct TempNode;
+		TempNode.InitializeAs(NodeStruct);
+		const FStateTreeNodeBase* NodeBase = TempNode.GetPtr<FStateTreeNodeBase>();
+		const UStruct* DesiredInstanceType = NodeBase != nullptr ? NodeBase->GetInstanceDataType() : nullptr;
+
+		double NumericIndent = 0.0;
+		if (!TryReadNumberFieldStrict(InputObject, TEXT("expression_indent"), NumericIndent, OutReason))
+		{
+			return false;
+		}
+
+		FString OperandName;
+		if (!TryReadStringFieldStrict(InputObject, TEXT("expression_operand"), OperandName, OutReason))
+		{
+			return false;
+		}
+
+		EStateTreeExpressionOperand Operand = EStateTreeExpressionOperand::And;
+		FString CanonicalOperandName;
+		if (!TryParseEnumString<EStateTreeExpressionOperand>(OperandName, Operand, CanonicalOperandName, OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> NodeProperties;
+		if (!TryReadObjectField(InputObject, TEXT("node"), NodeProperties, OutReason))
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* InstanceField = InputObject->Values.Find(TEXT("instance"));
+		if (InstanceField == nullptr)
+		{
+			OutReason = TEXT("StateTree node is missing instance.");
+			return false;
+		}
+
+		TSharedPtr<FJsonValue> CanonicalInstanceValue = UnrealAssistant::Patching::CloneJsonValue(*InstanceField);
+		if ((*InstanceField).IsValid() && (*InstanceField)->Type == EJson::Object)
+		{
+			CanonicalInstanceValue = MakeShared<FJsonValueObject>(UnrealAssistant::Patching::CloneJsonObject((*InstanceField)->AsObject()));
+		}
+		else if ((*InstanceField).IsValid() && (*InstanceField)->Type != EJson::Null)
+		{
+			OutReason = TEXT("StateTree node instance must be an object or null.");
+			return false;
+		}
+
+		FString InstanceObjectPath;
+		InputObject->TryGetStringField(TEXT("instance_object"), InstanceObjectPath);
+		FString NodeName;
+		InputObject->TryGetStringField(TEXT("name"), NodeName);
+		FString Description;
+		InputObject->TryGetStringField(TEXT("description"), Description);
+
+		OutObject = MakeShared<FJsonObject>();
+		OutObject->SetNumberField(TEXT("index"), NodeIndex);
+		OutObject->SetStringField(TEXT("role"), RoleName);
+		OutObject->SetStringField(TEXT("id"), NodeId.ToString(EGuidFormats::DigitsWithHyphensLower));
+		OutObject->SetStringField(TEXT("name"), NodeName);
+		OutObject->SetStringField(TEXT("description"), Description);
+		OutObject->SetStringField(TEXT("node_struct"), NodeStruct->GetPathName());
+		OutObject->SetStringField(TEXT("instance_struct"), Cast<const UScriptStruct>(DesiredInstanceType) != nullptr ? DesiredInstanceType->GetPathName() : FString());
+		OutObject->SetStringField(TEXT("instance_object"), InstanceObjectPath);
+		OutObject->SetNumberField(TEXT("expression_indent"), FMath::RoundToInt(NumericIndent));
+		OutObject->SetStringField(TEXT("expression_operand"), CanonicalOperandName);
+		OutObject->SetObjectField(TEXT("node"), UnrealAssistant::Patching::CloneJsonObject(NodeProperties));
+		OutObject->SetField(TEXT("instance"), CanonicalInstanceValue);
+		return true;
+	}
+
+	bool TryInstantiateStateTreeEditorNodeFromCanonical(
+		const TSharedPtr<FJsonObject>& NodeObject,
+		const EStateTreeEditorNodeSchemaKind SchemaKind,
+		UObject* Outer,
+		FStateTreeEditorNode& OutNode,
+		FString& OutReason)
+	{
+		OutNode.Reset();
+		if (Outer == nullptr)
+		{
+			OutReason = TEXT("StateTree node outer is null.");
+			return false;
+		}
+
+		FString IdString;
+		if (!TryReadStringFieldStrict(NodeObject, TEXT("id"), IdString, OutReason))
+		{
+			return false;
+		}
+
+		if (!TryParseGuidString(IdString, OutNode.ID, OutReason))
+		{
+			return false;
+		}
+
+		FString NodeStructPath;
+		if (!TryReadStringFieldStrict(NodeObject, TEXT("node_struct"), NodeStructPath, OutReason))
+		{
+			return false;
+		}
+
+		UObject* LoadedStructObject = nullptr;
+		if (!TryLoadReferencedObject(NodeStructPath, UScriptStruct::StaticClass(), LoadedStructObject, OutReason))
+		{
+			return false;
+		}
+
+		const UScriptStruct* NodeStruct = Cast<UScriptStruct>(LoadedStructObject);
+		if (!TryValidateStateTreeEditorNodeStruct(NodeStruct, SchemaKind, OutReason))
+		{
+			return false;
+		}
+
+		OutNode.Node.InitializeAs(NodeStruct);
+
+		double NumericIndent = 0.0;
+		if (!TryReadNumberFieldStrict(NodeObject, TEXT("expression_indent"), NumericIndent, OutReason))
+		{
+			return false;
+		}
+		OutNode.ExpressionIndent = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(NumericIndent), 0, 255));
+
+		FString OperandName;
+		if (!TryReadStringFieldStrict(NodeObject, TEXT("expression_operand"), OperandName, OutReason))
+		{
+			return false;
+		}
+
+		FString CanonicalOperandName;
+		if (!TryParseEnumString<EStateTreeExpressionOperand>(OperandName, OutNode.ExpressionOperand, CanonicalOperandName, OutReason))
+		{
+			return false;
+		}
+
+		const FStateTreeNodeBase* NodeBase = OutNode.Node.GetPtr<FStateTreeNodeBase>();
+		const UStruct* DesiredInstanceType = NodeBase != nullptr ? NodeBase->GetInstanceDataType() : nullptr;
+		if (const UScriptStruct* InstanceStruct = Cast<const UScriptStruct>(DesiredInstanceType))
+		{
+			OutNode.Instance.InitializeAs(InstanceStruct);
+		}
+		else if (const UClass* InstanceClass = Cast<const UClass>(DesiredInstanceType))
+		{
+			OutNode.InstanceObject = NewObject<UObject>(Outer, InstanceClass, NAME_None, RF_Transactional);
+		}
+
+		TSharedPtr<FJsonObject> NodeProperties;
+		if (!TryReadObjectField(NodeObject, TEXT("node"), NodeProperties, OutReason))
+		{
+			return false;
+		}
+
+		if (!TryApplyJsonPropertiesToContainer(OutNode.Node.GetScriptStruct(), OutNode.Node.GetMutableMemory(), NodeProperties, OutReason))
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* InstanceField = NodeObject->Values.Find(TEXT("instance"));
+		if (InstanceField == nullptr)
+		{
+			OutReason = TEXT("StateTree node is missing instance.");
+			return false;
+		}
+
+		if (OutNode.InstanceObject != nullptr)
+		{
+			if ((*InstanceField).IsValid() && (*InstanceField)->Type == EJson::Object)
+			{
+				if (!TryApplyJsonPropertiesToContainer(OutNode.InstanceObject->GetClass(), OutNode.InstanceObject, (*InstanceField)->AsObject(), OutReason))
+				{
+					return false;
+				}
+			}
+		}
+		else if (OutNode.Instance.IsValid())
+		{
+			if ((*InstanceField).IsValid() && (*InstanceField)->Type == EJson::Object)
+			{
+				if (!TryApplyJsonPropertiesToContainer(OutNode.Instance.GetScriptStruct(), OutNode.Instance.GetMutableMemory(), (*InstanceField)->AsObject(), OutReason))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	bool TryCanonicalizeStateTreeEditorNodeArray(
+		const TSharedPtr<FJsonValue>& InputValue,
+		const EStateTreeEditorNodeSchemaKind SchemaKind,
+		const FString& RoleName,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason)
+	{
+		OutCanonicalValue.Reset();
+
+		const TArray<TSharedPtr<FJsonValue>>* NodeArray = nullptr;
+		if (!TryGetJsonArrayValue(InputValue, NodeArray, OutReason))
+		{
+			return false;
+		}
+
+		TArray<TSharedPtr<FJsonValue>> CanonicalNodes;
+		CanonicalNodes.Reserve(NodeArray->Num());
+
+		for (int32 NodeIndex = 0; NodeIndex < NodeArray->Num(); ++NodeIndex)
+		{
+			TSharedPtr<FJsonObject> NodeObject;
+			if (!TryGetJsonObjectValue((*NodeArray)[NodeIndex], NodeObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree %s entry %d is invalid: %s"), *RoleName, NodeIndex, *OutReason);
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> CanonicalNodeObject;
+			if (!TryCanonicalizeStateTreeEditorNodeObject(NodeObject, SchemaKind, RoleName, NodeIndex, CanonicalNodeObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree %s entry %d is invalid: %s"), *RoleName, NodeIndex, *OutReason);
+				return false;
+			}
+
+			CanonicalNodes.Add(MakeShared<FJsonValueObject>(CanonicalNodeObject));
+		}
+
+		OutCanonicalValue = MakeShared<FJsonValueArray>(CanonicalNodes);
+		return true;
+	}
+
+	bool TryApplyStateTreeEditorNodeArrayFromCanonical(
+		const TSharedPtr<FJsonValue>& CanonicalValue,
+		const EStateTreeEditorNodeSchemaKind SchemaKind,
+		const FString& RoleName,
+		UObject* Outer,
+		TArray<FStateTreeEditorNode>& OutNodes,
+		FString& OutReason)
+	{
+		if (Outer == nullptr)
+		{
+			OutReason = TEXT("StateTree node outer is null.");
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* NodeArray = nullptr;
+		if (!TryGetJsonArrayValue(CanonicalValue, NodeArray, OutReason))
+		{
+			return false;
+		}
+
+		TArray<FStateTreeEditorNode> NewNodes;
+		NewNodes.Reserve(NodeArray->Num());
+
+		for (int32 NodeIndex = 0; NodeIndex < NodeArray->Num(); ++NodeIndex)
+		{
+			TSharedPtr<FJsonObject> NodeObject;
+			if (!TryGetJsonObjectValue((*NodeArray)[NodeIndex], NodeObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree %s entry %d is invalid: %s"), *RoleName, NodeIndex, *OutReason);
+				return false;
+			}
+
+			FStateTreeEditorNode NewNode;
+			if (!TryInstantiateStateTreeEditorNodeFromCanonical(NodeObject, SchemaKind, Outer, NewNode, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree %s entry %d could not be instantiated: %s"), *RoleName, NodeIndex, *OutReason);
+				return false;
+			}
+
+			NewNodes.Add(MoveTemp(NewNode));
+		}
+
+		OutNodes = MoveTemp(NewNodes);
+		return true;
+	}
+
+	bool TryCanonicalizeStateTreeStructureValue(
+		const FResolvedStateTreeBinding& Binding,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason)
+	{
+		switch (Binding.TargetKind)
+		{
+		case EStateTreeResolvedTargetKind::EvaluatorStructure:
+			return TryCanonicalizeStateTreeEditorNodeArray(InputValue, EStateTreeEditorNodeSchemaKind::EvaluatorOnly, TEXT("Evaluator"), OutCanonicalValue, OutReason);
+
+		case EStateTreeResolvedTargetKind::GlobalTaskStructure:
+			return TryCanonicalizeStateTreeEditorNodeArray(InputValue, EStateTreeEditorNodeSchemaKind::TaskOnly, TEXT("GlobalTask"), OutCanonicalValue, OutReason);
+
+		case EStateTreeResolvedTargetKind::BindingStructure:
+			OutReason = TEXT("Exact /bindings structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");
+			return false;
+
+		case EStateTreeResolvedTargetKind::StateStructure:
+			OutReason = TEXT("Exact /states structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");
+			return false;
+
+		default:
+			OutReason = TEXT("StateTree structure helper received a non-structure route.");
+			return false;
+		}
+	}
+
+	bool TryApplyStateTreeStructureValue(
+		UStateTreeEditorData* EditorData,
+		const FResolvedStateTreeBinding& Binding,
+		const TSharedPtr<FJsonValue>& CanonicalValue,
+		FString& OutReason)
+	{
+		if (EditorData == nullptr)
+		{
+			OutReason = TEXT("StateTree editor data is unavailable.");
+			return false;
+		}
+
+		switch (Binding.TargetKind)
+		{
+		case EStateTreeResolvedTargetKind::EvaluatorStructure:
+			return TryApplyStateTreeEditorNodeArrayFromCanonical(
+				CanonicalValue,
+				EStateTreeEditorNodeSchemaKind::EvaluatorOnly,
+				TEXT("Evaluator"),
+				EditorData,
+				EditorData->Evaluators,
+				OutReason);
+
+		case EStateTreeResolvedTargetKind::GlobalTaskStructure:
+			return TryApplyStateTreeEditorNodeArrayFromCanonical(
+				CanonicalValue,
+				EStateTreeEditorNodeSchemaKind::TaskOnly,
+				TEXT("GlobalTask"),
+				EditorData,
+				EditorData->GlobalTasks,
+				OutReason);
+
+		case EStateTreeResolvedTargetKind::BindingStructure:
+			OutReason = TEXT("Exact /bindings structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");
+			return false;
+
+		case EStateTreeResolvedTargetKind::StateStructure:
+			OutReason = TEXT("Exact /states structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");
+			return false;
+
+		default:
+			OutReason = TEXT("StateTree structure apply helper received a non-structure route.");
+			return false;
+		}
 	}
 
 	bool ExecutePatchInternal(

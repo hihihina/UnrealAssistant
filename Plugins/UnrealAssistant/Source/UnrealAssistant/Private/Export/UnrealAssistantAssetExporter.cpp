@@ -2223,7 +2223,7 @@ namespace
 					TEXT("StateTree now has live layer-1 writers for root/state parameter values, executable state and transition settings, and existing evaluator/task/condition node-instance properties. bindings, state hierarchy edits, and link-structure edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
 						TEXT("state hierarchy"),
 						TEXT("transitions"),
@@ -2240,8 +2240,11 @@ namespace
 						TEXT("/global_tasks"),
 						TEXT("/bindings")
 					},
-					{},
-					TEXT("StateTree structural editing remains declaration-only.")
+					{
+						TEXT("/evaluators"),
+						TEXT("/global_tasks")
+					},
+					TEXT("StateTree Layer 2 now executes exact /evaluators and /global_tasks structure replacements. /bindings, /states, and other structural collections remain declaration-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
