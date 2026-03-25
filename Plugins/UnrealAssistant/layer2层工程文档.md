@@ -110,7 +110,7 @@
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
 - `StateTree`
   `Layer 2` 内容：State 层级、Transition、Task/Evaluator/Condition 集合、Property Binding 集合、子树结构。
-  当前状态：`Layer 1 active`，`Layer 2 partial`；exact `/global_tasks` 已完成结构 writer、按层审计、回滚与真实烟测，exact `/evaluators` 已完成代码接入，exact `/bindings` 已在源码侧补齐 root parameter bag GUID 导出与结构 writer，exact `/states` 也已在源码侧接入递归 structure writer 与结构后校验；但当前运行中的 Unreal Editor 会话仍加载旧 DLL，且标准 `Build.bat` 会在链接阶段被当前被占用的 `UnrealEditor-UnrealAssistant.dll` 阻塞，因此 `/bindings` 与 `/states` 真实烟测统一暂记阻塞；由于当前项目缺少合法 evaluator live 样本，`/evaluators` 烟测继续保留。
+  当前状态：`Layer 1 active`，`Layer 2 partial`；exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成结构 writer、按层审计、回滚与真实烟测，exact `/evaluators` 已完成代码接入并在三层模型中激活；由于当前项目缺少合法非空 evaluator live 样本，`/evaluators` 真实烟测继续保留。另一个本轮已修正的错位点是：`UnrealAssistantPatchLayering.cpp` 中的 `...` 通配符不再把 exact `/states` 误判到 `Layer 1`。
 - `InputAction`
   `Layer 2` 内容：Trigger 集合、Modifier 集合、顺序调整。
   当前状态：读取与分层声明已清楚，当前仍缺正式结构 writer。
@@ -193,9 +193,9 @@
 `StaticMesh -> SkeletalMesh -> PhysicsAsset -> World`
 
 当前执行位置：
-`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已进入 Layer 2 第二阶段收口，exact `/global_tasks` 已完成真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，exact `/evaluators` 已在三层模型中激活但因缺少合法样本暂记 live 烟测保留，exact `/bindings` 与 exact `/states` 已完成源码接线；其中 `/states` 已补齐递归 canonicalize/apply、`ValidateStateTree` 收尾与绑定清理。当前 `Build.bat` 能把 `UnrealAssistantStateTreeWriter.cpp` 成功编到目标对象文件，但链接阶段会被运行中的 `UnrealEditor-UnrealAssistant.dll` 文件锁阻塞，live `inspect_asset/export_asset_json` 因此仍停留在旧模块视图，所以 `/bindings` 与 `/states` 统一暂缓 smoke。当前仍在 `StateTree` 资产内继续收口，先等待安全的 runtime reload / 会话切换，再决定是否进入 `ControlRigBlueprint`。
+`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已完成 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 三条 Layer 2 结构根的真实烟测闭环，并在 exact `/states` 烟测过程中修正了共享 `patch-layer matcher` 对 `/states` 的 `Layer 1` 误判；exact `/evaluators` 已在三层模型中激活，但因缺少合法样本继续保留 live 补测。`StateTree` 在当前项目里的可验证闭环已经收口到上限，因此当前执行位置从 `StateTree` 推进到 `ControlRigBlueprint`。
 
-补充阻塞说明：当前仓库里存在未提交的项目内容资产改动，本轮为了避免误伤这些脏资产，没有强制关闭或重启编辑器；当前运行中的编辑器又锁住了 `UnrealEditor-UnrealAssistant.dll`，导致标准构建无法安全链接新的插件模块。待拿到安全的重载窗口后，再回到 `StateTree /bindings` 与 `StateTree /states` 完成 live 烟测。
+补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 
 ## 这条路线的关键原则
 

@@ -52,21 +52,40 @@ namespace
 		TokenizePath(Path, PathTokens);
 		TokenizePath(Pattern, PatternTokens);
 
-		int32 PathIndex = 0;
-		int32 PatternIndex = 0;
-		while (PatternIndex < PatternTokens.Num() && PathIndex < PathTokens.Num())
+		TFunctionRef<bool(int32, int32)> MatchTokens = [&PathTokens, &PatternTokens, &MatchTokens](const int32 PathIndex, const int32 PatternIndex) -> bool
 		{
+			if (PatternIndex >= PatternTokens.Num())
+			{
+				return PathIndex == PathTokens.Num();
+			}
+
 			const FString& PatternToken = PatternTokens[PatternIndex];
 			if (PatternToken.Equals(TEXT("..."), ESearchCase::CaseSensitive))
 			{
-				return true;
+				if (PatternIndex + 1 >= PatternTokens.Num())
+				{
+					return true;
+				}
+
+				for (int32 CandidatePathIndex = PathIndex; CandidatePathIndex <= PathTokens.Num(); ++CandidatePathIndex)
+				{
+					if (MatchTokens(CandidatePathIndex, PatternIndex + 1))
+					{
+						return true;
+					}
+				}
+
+				return false;
+			}
+
+			if (!PathTokens.IsValidIndex(PathIndex))
+			{
+				return false;
 			}
 
 			if (IsPlaceholderToken(PatternToken))
 			{
-				++PatternIndex;
-				++PathIndex;
-				continue;
+				return MatchTokens(PathIndex + 1, PatternIndex + 1);
 			}
 
 			if (!PatternToken.Equals(PathTokens[PathIndex], ESearchCase::CaseSensitive))
@@ -74,16 +93,10 @@ namespace
 				return false;
 			}
 
-			++PatternIndex;
-			++PathIndex;
-		}
+			return MatchTokens(PathIndex + 1, PatternIndex + 1);
+		};
 
-		if (PatternIndex < PatternTokens.Num() && PatternTokens[PatternIndex].Equals(TEXT("..."), ESearchCase::CaseSensitive))
-		{
-			return true;
-		}
-
-		return PatternIndex == PatternTokens.Num() && PathIndex == PathTokens.Num();
+		return MatchTokens(0, 0);
 	}
 
 	const FUnrealAssistantWriteLayerDescriptor* FindLayerDescriptorByIndex(

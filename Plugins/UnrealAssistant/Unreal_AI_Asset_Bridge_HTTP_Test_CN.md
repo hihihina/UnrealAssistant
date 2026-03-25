@@ -28,6 +28,7 @@
 - 最新增补测试：`2026-03-25 13:25:35 +08:00`
 - 最新增补测试：`2026-03-25 19:02:41 +08:00`
 - 最新增补测试：`2026-03-25 20:00:46 +08:00`
+- 最新增补测试：`2026-03-26 00:37:11 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -71,7 +72,8 @@
 - `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
 - `AnimBlueprint` 已完成 Layer 2 `animation.groups` 写能力烟测，并确认 `animation.asset_overrides` 新路由已被 `dry_run` 正确识别为 `layer_2`
 - `BehaviorTree` 已完成 Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力烟测，并确认结构路由、审计 diff 与回滚链路都稳定落在 `layer_2`
-- `StateTree` 已完成 Layer 2 exact `/global_tasks` 写能力烟测，并确认结构路由、审计 diff 与回滚链路稳定落在 `layer_2`；exact `/evaluators` 已接线但因缺少合法项目样本，live 烟测暂记保留；exact `/bindings` 与 exact `/states` 已在源码侧接通，其中 `/states` 已完成对象级编译校验；但当前编辑器仍锁住旧 `UnrealEditor-UnrealAssistant.dll`，两条 live 烟测统一延期
+- `StateTree` 已完成 Layer 2 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 写能力烟测，并确认结构路由、审计 diff 与回滚链路稳定落在 `layer_2`；exact `/evaluators` 已接线但因缺少合法项目样本，live 烟测暂记保留
+- `StateTree` exact `/states` 的 live 烟测同时暴露并修正了一个通用三层归层问题：`UnrealAssistantPatchLayering.cpp` 里 `...` 通配符此前会过早返回，导致 exact `/states` 被 `/states/...` 这类 Layer 1 模式误判；修复后，`/states` 的 `dry_run`、审计 diff 与回滚摘要都稳定落回 `layer_2`
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -131,6 +133,8 @@
 | TC-039 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StateTree Layer 2 exact `/global_tasks` 写能力闭环，并记录 `/evaluators` live 补测保留与 `/bindings` declared-only 拒绝 | 通过 |
 | TC-040 | build + inspect_asset + export_asset_json | 记录 StateTree exact `/bindings` 源码接入后的 live 验证阻塞：hot-reload DLL 已生成，但当前编辑器仍加载旧模块 | 延期 |
 | TC-041 | build | 记录 StateTree exact `/states` 源码接入后的编译校验与 live 验证阻塞：cpp 已编过，链接被运行中编辑器锁定 | 延期 |
+| TC-042 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StateTree Layer 2 exact `/bindings` 写能力闭环 | 通过 |
+| TC-043 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 修正 exact `/states` 归层误判并验证 StateTree Layer 2 exact `/states` 写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -2292,3 +2296,110 @@ Invoke-RestMethod -Method Post `
 - `StateTree` exact `/states` 已完成源码侧结构 writer 接入，并通过对象级编译校验
 - 当前缺口不在 C++ 语法或 writer 路由接线，而在运行中的 editor 会话无法安全替换插件 DLL
 - 在获得安全的编辑器重载/重启窗口前，`StateTree /bindings` 与 `StateTree /states` 的 live 烟测一并延期
+
+### 5.35C `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`StateTree` Layer 2 exact `/bindings` 写能力验证
+
+测试时间：
+
+- `2026-03-25 21:37:36 +08:00`
+
+测试资产：
+
+- `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy`
+
+测试写入路径：
+
+- `/bindings`
+
+测试方式：
+
+- 先执行 `inspect_asset`，确认新的 editor_http 会话已经加载到最新插件代码，且 `supported_patch_roots = [/parameters, /evaluators, /global_tasks, /bindings, /states]`
+- 再执行 `export_asset_json`，确认基线 `binding_count = 22`
+- 选取最后一条只服务于调试文本任务 `ReferenceActor` 的 binding（`index = 21`，`target_struct = 0e0c6dc6-445b-2318-8734-6c9bb6e74689`，`target_path = ReferenceActor`），用顶层 `dry_run=true` 对 exact `/bindings` 执行一次整数组 `replace`
+- 正式执行 `apply_patch`，再次导出确认 `binding_count` 从 `22` 变成 `21`
+- 用 `get_audit(include_snapshots=true)` 读取审计快照、diff 与 `layer_summary`
+- 最后执行 `revert_audit`，再次导出确认 `binding_count` 回到 `22`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/parameters, /evaluators, /global_tasks, /bindings, /states]`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/evaluators, /global_tasks, /bindings, /states]`
+- 基线导出结果：`binding_count = 22`
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
+- `dry_run.result.preview_diff.changes[0].path = /bindings`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 9ebd0e6c-48c3-1797-10ba-b78fcf4a5540`
+- 正式写回后的再次导出结果：`binding_count = 21`
+- `get_audit.success = true`
+- `get_audit.result.items[0].status = success`
+- `get_audit.result.items[0].diff.changes[0].path = /bindings`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit.success = true`
+- 回滚后的再次导出结果：`binding_count = 22`
+
+结论：
+
+- exact `/bindings` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- `StateTree` Layer 2 当前剩余的 live 缺口只剩 exact `/evaluators`，原因仍是项目内缺少合法非空 evaluator 样本
+
+### 5.35D `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：修正 exact `/states` 归层误判并验证 `StateTree` Layer 2 exact `/states` 写能力
+
+测试时间：
+
+- `2026-03-26 00:36:03 +08:00`
+
+测试资产：
+
+- `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy`
+
+测试写入路径：
+
+- `/states`
+
+测试目的：
+
+- 修正 exact `/states` 在三层审计里被误记为 `layer_1` 的归层问题
+- 在修复后完成 exact `/states` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 烟测闭环
+
+执行步骤：
+
+- 在 `UnrealAssistantPatchLayering.cpp` 中修正 `...` 通配符匹配逻辑，不再让 exact `/states` 这类短根路径误命中 `/states/...` 的 Layer 1 模式
+- 关闭后台 `UnrealEditor.exe`，重新运行 `Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -FromMsBuild`
+- 再以后台模式重启 Unreal Editor，确认 HTTP 服务重新加载到新 DLL
+- 先尝试用 exact `/states` 交换 `Root/Launched` 下两个子状态顺序，确认 `dry_run` 与审计 diff 已经稳定归到 `layer_2`；随后编译器真实报出 `State 'Wait For Landing': Failed to resolve transition, there's no selectable next state.`，说明 exact `/states` 已进入真实结构语义校验
+- 为了完成 compile-safe 的正式烟测，最终对 exact `/states` 执行一次整棵状态树 `replace`，只把 `Root/Default.description` 改成 `UA_StateTreeStatesSmoke_20260326`
+- 注意：在 Windows PowerShell 5.1 下，这类包含中文节点名/描述的整树 `/states` 请求体需要按 UTF-8 bytes 发送；直接把大字符串 body 交给 `Invoke-RestMethod` 会触发插件端 `Request body is not valid JSON`
+- 正式执行 `apply_patch`，再导出一次确认 `Root/Default.description` 已变更
+- 用 `get_audit(include_snapshots=true)` 读取审计快照、diff 与 `layer_summary`
+- 最后执行 `revert_audit`，再次导出确认 `Root/Default.description` 已恢复为空字符串
+
+关键结果：
+
+- 重编后的 `dry_run.success = true`
+- `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
+- `dry_run.result.preview_diff.changes[0].path = /states`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `dry_run.result.preview_diff.changes[0].matching_pattern = /states`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = b61f9132-4c8a-4059-2874-e8948ffaca92`
+- `apply_patch.result.compile_result.success = true`
+- `apply_patch.result.compile_result.reason = StateTree compiled successfully.`
+- 正式写回后的再次导出结果：`Root/Default.description = UA_StateTreeStatesSmoke_20260326`
+- `get_audit.success = true`
+- `get_audit.result.items[0].status = success`
+- `get_audit.result.items[0].diff.changes[0].path = /states`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `get_audit.result.items[0].diff.changes[0].matching_pattern = /states`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit.success = true`
+- 回滚后的再次导出结果：`Root/Default.description = ""`
+
+结论：
+
+- exact `/states` 已具备 `dry_run -> 正式写入 -> 编译 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- `UnrealAssistantPatchLayering.cpp` 中的 `...` 通配符已修正，不会再把 exact `/states` 错记到 `layer_1`
+- `StateTree` 当前唯一保留项仍是 exact `/evaluators` 的 live 补测，阻塞原因保持不变：项目内没有合法非空 evaluator 样本
