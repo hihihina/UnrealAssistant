@@ -141,10 +141,10 @@
 
 - 真实输出块：`metadata`、`defaults`、`variables`、`components`、`graphs`、`editor_state`。`graphs` 里已经包含图、子图、节点、Pin、links、subgraphs 等真实拓扑信息。
 - 第 1 层真实内容：`/defaults/<field>`、`/variables/<variable>/default_value`、`/components/<component>/properties/<field>`、`/graphs/.../nodes/<node>/properties/<field>`；本质上是已有类默认值、已有蓝图变量默认值、已有组件模板属性值，以及已有图节点的安全 reflected property。
-- 第 2 层真实内容：变量声明集合、组件树/挂接关系、函数图/事件图/宏图/委托图的节点与连线；当前真正活跃的结构 writer 路由是 `/graphs/<graph_family>/<graph_name_or_guid>/...`。
+- 第 2 层真实内容：变量声明集合、组件树/挂接关系、函数图/事件图/宏图/委托图的节点与连线；当前真正活跃的结构 writer 路由是 `/variables/<variable>` 与 `/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - 第 3 层真实内容：`GeneratedClass`、编译后字节码、节点重建缓存、成员引用修复缓存、包和对象身份链。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前活跃 patch roots 为 `/defaults`、`/variables`、`/components`、`/graphs`；其中第 1 层已真正覆盖 defaults、variables、components 与 existing graph-node reflected properties，第 2 层仍然只对 `/graphs/...` 结构 writer 可执行。
-- 未初始化项与原因：Blueprint 当前未完成的部分已经不在 Layer 1，而在 Layer 2；变量声明结构、组件结构虽然归第 2 层，但还没有统一纳入共享结构 writer，因此整体模型仍保持 `partial`。
+- 截至 `2026-03-25` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；当前活跃 patch roots 为 `/defaults`、`/variables`、`/components`、`/graphs`；其中第 1 层已真正覆盖 defaults、variables、components 与 existing graph-node reflected properties，第 2 层已经接通 `/variables/<variable>` 的变量声明 add/remove/recreate 路由，以及 `/graphs/...` 的图结构 writer。
+- 未初始化项与原因：Blueprint 当前未完成的部分已经不在 Layer 1，而在 Layer 2；组件树/挂接关系仍未统一纳入共享结构 writer，变量声明层当前也还只覆盖 add/remove/recreate 这一段，重命名、接口声明集合和组件结构仍待补齐，因此整体模型继续保持 `partial`。
 
 ### `AnimBlueprint`
 
@@ -458,7 +458,7 @@
 当前真正已经初始化到代码执行层的内容：
 
 - `Blueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/components/<component>/properties/<field>`、`/graphs/.../nodes/<node>/properties/<field>`。
-- `Blueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
+- `Blueprint` Layer 2：`/variables/<variable>`、`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `AnimBlueprint` Layer 1：`/defaults/preview_mesh`、`/defaults/preview_animation_blueprint`、`/defaults/preview_animation_blueprint_application_method`、`/defaults/preview_animation_blueprint_tag`、`/defaults/use_multi_threaded_animation_update`、`/defaults/warn_about_blueprint_usage`、`/defaults/enable_linked_anim_layer_instance_sharing`、`/variables/<var>/default_value`、`/graphs/.../nodes/<node>/properties/<field>`。
 - `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `WidgetBlueprint` Layer 1：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。

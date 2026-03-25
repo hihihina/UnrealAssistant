@@ -8,6 +8,7 @@
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Dom/JsonValue.h"
+#include "EdGraphSchema_K2.h"
 #include "Editor.h"
 #include "Engine/Blueprint.h"
 #include "Export/UnrealAssistantAssetExporter.h"
@@ -82,6 +83,18 @@ namespace
 		TSharedPtr<FJsonValue> NewValue;
 	};
 
+	struct FUnrealAssistantBlueprintVariableStructureStep
+	{
+		FString Op;
+		FString Path;
+		FString VariableName;
+		FString TypeName;
+		FEdGraphPinType PinType;
+		FString DefaultValueString;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+	};
+
 	bool TryDeserializeJsonObject(const FString& JsonText, TSharedPtr<FJsonObject>& OutJsonObject)
 	{
 		OutJsonObject.Reset();
@@ -95,6 +108,17 @@ namespace
 		NormalizedPath.TrimStartAndEndInline();
 		return NormalizedPath.StartsWith(TEXT("/graphs/"), ESearchCase::CaseSensitive) ||
 			NormalizedPath.StartsWith(TEXT("graphs/"), ESearchCase::CaseSensitive);
+	}
+
+	bool IsVariableStructurePatchPath(const FString& Path)
+	{
+		FString TrimmedPath = Path;
+		TrimmedPath.TrimStartAndEndInline();
+		TrimmedPath.RemoveFromStart(TEXT("/"));
+
+		TArray<FString> Tokens;
+		TrimmedPath.ParseIntoArray(Tokens, TEXT("/"), true);
+		return Tokens.Num() >= 2 && Tokens[0] == TEXT("variables") && !(Tokens.Num() == 3 && Tokens[2] == TEXT("default_value"));
 	}
 
 	TSharedPtr<FJsonValue> CloneJsonValue(const TSharedPtr<FJsonValue>& Value);
@@ -640,6 +664,242 @@ namespace
 		}
 
 		return false;
+	}
+
+	bool TryFindVariableSnapshotObject(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& VariableName,
+		TSharedPtr<FJsonObject>& OutVariableObject)
+	{
+		OutVariableObject.Reset();
+
+		TSharedPtr<FJsonObject> VariablesObject;
+		if (!TryGetObjectFieldChecked(Snapshot, TEXT("variables"), VariablesObject))
+		{
+			return false;
+		}
+
+		return TryGetObjectFieldChecked(VariablesObject, VariableName, OutVariableObject);
+	}
+
+	bool TryBuildBlueprintVariablePinType(
+		const FString& InputTypeName,
+		FEdGraphPinType& OutPinType,
+		FString& OutCanonicalTypeName,
+		FString& OutReason)
+	{
+		const FString NormalizedType = InputTypeName.TrimStartAndEnd().ToLower();
+		if (NormalizedType.IsEmpty())
+		{
+			OutReason = TEXT("Variable definition is missing the type field.");
+			return false;
+		}
+
+		OutPinType = FEdGraphPinType();
+		OutPinType.PinSubCategory = NAME_None;
+		OutPinType.ContainerType = EPinContainerType::None;
+		OutPinType.PinValueType = FEdGraphTerminalType();
+		OutCanonicalTypeName = NormalizedType;
+
+		if (NormalizedType == TEXT("bool") || NormalizedType == TEXT("boolean"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_Boolean;
+			OutCanonicalTypeName = TEXT("bool");
+			return true;
+		}
+
+		if (NormalizedType == TEXT("int") || NormalizedType == TEXT("int32"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_Int;
+			OutCanonicalTypeName = TEXT("int");
+			return true;
+		}
+
+		if (NormalizedType == TEXT("int64"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_Int64;
+			return true;
+		}
+
+		if (NormalizedType == TEXT("float"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_Float;
+			return true;
+		}
+
+		if (NormalizedType == TEXT("double"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_Double;
+			return true;
+		}
+
+		if (NormalizedType == TEXT("name"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_Name;
+			return true;
+		}
+
+		if (NormalizedType == TEXT("string"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_String;
+			return true;
+		}
+
+		if (NormalizedType == TEXT("text"))
+		{
+			OutPinType.PinCategory = UEdGraphSchema_K2::PC_Text;
+			return true;
+		}
+
+		OutReason = FString::Printf(
+			TEXT("Variable type '%s' is not supported by the Blueprint variable structure writer yet. Supported primitive declaration types are bool, int, int64, float, double, name, string, and text."),
+			*InputTypeName);
+		return false;
+	}
+
+	bool TryCanonicalizeBlueprintVariableDefaultValue(
+		const FString& CanonicalTypeName,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutDefaultValueString,
+		FString& OutReason)
+	{
+		OutCanonicalValue.Reset();
+		OutDefaultValueString.Reset();
+
+		auto RequireJsonType = [&OutReason](const TSharedPtr<FJsonValue>& Value, EJson RequiredType, const TCHAR* ExpectedDescription)
+		{
+			if (!Value.IsValid() || Value->Type != RequiredType)
+			{
+				OutReason = FString::Printf(TEXT("Variable default_value must be %s."), ExpectedDescription);
+				return false;
+			}
+
+			return true;
+		};
+
+		if (CanonicalTypeName == TEXT("bool"))
+		{
+			const bool bValue = InputValue.IsValid() ? InputValue->AsBool() : false;
+			if (InputValue.IsValid() && InputValue->Type != EJson::Boolean)
+			{
+				OutReason = TEXT("Variable default_value for bool must be true or false.");
+				return false;
+			}
+
+			OutCanonicalValue = MakeShared<FJsonValueBoolean>(bValue);
+			OutDefaultValueString = bValue ? TEXT("true") : TEXT("false");
+			return true;
+		}
+
+		if (CanonicalTypeName == TEXT("int"))
+		{
+			if (InputValue.IsValid() && InputValue->Type != EJson::Number)
+			{
+				OutReason = TEXT("Variable default_value for int must be a JSON number.");
+				return false;
+			}
+
+			const int32 Value = InputValue.IsValid() ? static_cast<int32>(InputValue->AsNumber()) : 0;
+			OutCanonicalValue = MakeShared<FJsonValueNumber>(Value);
+			OutDefaultValueString = FString::FromInt(Value);
+			return true;
+		}
+
+		if (CanonicalTypeName == TEXT("int64"))
+		{
+			if (InputValue.IsValid() && InputValue->Type != EJson::Number)
+			{
+				OutReason = TEXT("Variable default_value for int64 must be a JSON number.");
+				return false;
+			}
+
+			const int64 Value = InputValue.IsValid() ? static_cast<int64>(InputValue->AsNumber()) : 0;
+			OutCanonicalValue = MakeShared<FJsonValueNumber>(static_cast<double>(Value));
+			OutDefaultValueString = LexToString(Value);
+			return true;
+		}
+
+		if (CanonicalTypeName == TEXT("float") || CanonicalTypeName == TEXT("double"))
+		{
+			if (InputValue.IsValid() && InputValue->Type != EJson::Number)
+			{
+				OutReason = TEXT("Variable default_value for float/double must be a JSON number.");
+				return false;
+			}
+
+			const double Value = InputValue.IsValid() ? InputValue->AsNumber() : 0.0;
+			OutCanonicalValue = MakeShared<FJsonValueNumber>(Value);
+			OutDefaultValueString = FString::SanitizeFloat(Value);
+			return true;
+		}
+
+		if (CanonicalTypeName == TEXT("name") || CanonicalTypeName == TEXT("string") || CanonicalTypeName == TEXT("text"))
+		{
+			if (InputValue.IsValid() && InputValue->Type != EJson::String)
+			{
+				OutReason = TEXT("Variable default_value for name/string/text must be a JSON string.");
+				return false;
+			}
+
+			const FString Value = InputValue.IsValid() ? InputValue->AsString() : FString();
+			OutCanonicalValue = MakeShared<FJsonValueString>(Value);
+			OutDefaultValueString = Value;
+			return true;
+		}
+
+		OutReason = FString::Printf(TEXT("Variable default_value type '%s' is not supported yet."), *CanonicalTypeName);
+		return false;
+	}
+
+	bool TryParseBlueprintVariableDefinition(
+		const TSharedPtr<FJsonValue>& DefinitionValue,
+		FEdGraphPinType& OutPinType,
+		FString& OutTypeName,
+		FString& OutDefaultValueString,
+		TSharedPtr<FJsonValue>& OutCanonicalDefinition,
+		FString& OutReason)
+	{
+		OutCanonicalDefinition.Reset();
+		OutDefaultValueString.Reset();
+		OutTypeName.Reset();
+
+		if (!DefinitionValue.IsValid() || DefinitionValue->Type != EJson::Object)
+		{
+			OutReason = TEXT("Variable add/replace requires an object value with at least { type, default_value }.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> DefinitionObject = DefinitionValue->AsObject();
+		FString TypeName;
+		if (!DefinitionObject.IsValid() || !DefinitionObject->TryGetStringField(TEXT("type"), TypeName))
+		{
+			OutReason = TEXT("Variable definition is missing the string field 'type'.");
+			return false;
+		}
+
+		if (!TryBuildBlueprintVariablePinType(TypeName, OutPinType, OutTypeName, OutReason))
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* DefaultValuePtr = DefinitionObject->Values.Find(TEXT("default_value"));
+		TSharedPtr<FJsonValue> CanonicalDefaultValue;
+		if (!TryCanonicalizeBlueprintVariableDefaultValue(
+			OutTypeName,
+			DefaultValuePtr != nullptr ? *DefaultValuePtr : nullptr,
+			CanonicalDefaultValue,
+			OutDefaultValueString,
+			OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> CanonicalDefinitionObject = MakeShared<FJsonObject>();
+		CanonicalDefinitionObject->SetStringField(TEXT("type"), OutTypeName);
+		CanonicalDefinitionObject->SetField(TEXT("default_value"), CloneJsonValue(CanonicalDefaultValue));
+		OutCanonicalDefinition = MakeShared<FJsonValueObject>(CanonicalDefinitionObject);
+		return true;
 	}
 
 	bool TryGetSnapshotValue(
@@ -1997,6 +2257,379 @@ namespace
 		return true;
 	}
 
+	bool TryBuildVariableStructureStep(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& WorkingSnapshot,
+		const FUnrealAssistantPatchOperation& Operation,
+		FUnrealAssistantBlueprintVariableStructureStep& OutStep,
+		FUnrealAssistantCommandError& OutError,
+		FString& OutWarning)
+	{
+		OutStep = {};
+		OutWarning.Reset();
+
+		const FString AssetPath = AssetData.PackageName.ToString();
+		const FString NormalizedOp = Operation.Op.TrimStartAndEnd().ToLower();
+		if (NormalizedOp != TEXT("add") && NormalizedOp != TEXT("remove") && NormalizedOp != TEXT("replace"))
+		{
+			OutError = MakePatchError(
+				TEXT("UNSUPPORTED_OPERATION"),
+				FString::Printf(TEXT("Blueprint variable structure patch operation '%s' is not supported."), *Operation.Op),
+				AssetPath,
+				Operation.Path,
+				TEXT("Use add/remove/replace on /variables/<variable>. replace currently recreates a missing variable declaration."));
+			return false;
+		}
+
+		const TArray<FString> Tokens = TokenizePatchPath(Operation.Path);
+		if (Tokens.Num() != 2 || Tokens[0] != TEXT("variables"))
+		{
+			OutError = MakePatchError(
+				TEXT("INVALID_PATCH_PATH"),
+				TEXT("Blueprint variable structure patch paths must use /variables/<variable>."),
+				AssetPath,
+				Operation.Path);
+			return false;
+		}
+
+		OutStep.Op = NormalizedOp;
+		OutStep.Path = Operation.Path;
+		OutStep.VariableName = Tokens[1];
+
+		TSharedPtr<FJsonObject> ExistingVariableObject;
+		const bool bVariableExists = TryFindVariableSnapshotObject(WorkingSnapshot, OutStep.VariableName, ExistingVariableObject);
+
+		if (NormalizedOp == TEXT("remove"))
+		{
+			if (!bVariableExists)
+			{
+				OutError = MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					FString::Printf(TEXT("Blueprint variable '%s' was not found."), *OutStep.VariableName),
+					AssetPath,
+					Operation.Path);
+				return false;
+			}
+
+			OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingVariableObject));
+			OutStep.NewValue = MakeShared<FJsonValueNull>();
+			return true;
+		}
+
+		if (!Operation.Value.IsValid())
+		{
+			OutError = MakePatchError(
+				TEXT("INVALID_REQUEST"),
+				TEXT("Blueprint variable add/replace requires an object value with { type, default_value }."),
+				AssetPath,
+				Operation.Path);
+			return false;
+		}
+
+		if (NormalizedOp == TEXT("add") && bVariableExists)
+		{
+			OutError = MakePatchError(
+				TEXT("INVALID_PATCH_PATH"),
+				FString::Printf(TEXT("Blueprint variable '%s' already exists."), *OutStep.VariableName),
+				AssetPath,
+				Operation.Path,
+				TEXT("Use /variables/<variable>/default_value for existing variable defaults, or remove the declaration before adding it again."));
+			return false;
+		}
+
+		if (NormalizedOp == TEXT("replace") && bVariableExists)
+		{
+			const TSharedPtr<FJsonValue> ExistingValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingVariableObject));
+			if (AreJsonValuesEqual(ExistingValue, Operation.Value))
+			{
+				OutWarning = FString::Printf(TEXT("Blueprint variable '%s' already matches the requested declaration."), *OutStep.VariableName);
+				return true;
+			}
+
+			OutError = MakePatchError(
+				TEXT("UNSUPPORTED_OPERATION"),
+				FString::Printf(TEXT("Blueprint variable replace for existing declaration '%s' is not supported yet."), *OutStep.VariableName),
+				AssetPath,
+				Operation.Path,
+				TEXT("Use /variables/<variable>/default_value for default-only changes, or remove and then recreate the variable declaration."));
+			return false;
+		}
+
+		FString ParseReason;
+		if (!TryParseBlueprintVariableDefinition(
+			Operation.Value,
+			OutStep.PinType,
+			OutStep.TypeName,
+			OutStep.DefaultValueString,
+			OutStep.NewValue,
+			ParseReason))
+		{
+			OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ParseReason, AssetPath, Operation.Path);
+			return false;
+		}
+
+		if (bVariableExists)
+		{
+			OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingVariableObject));
+		}
+		else
+		{
+			OutStep.OldValue = MakeShared<FJsonValueNull>();
+		}
+		return true;
+	}
+
+	bool ApplyVariableStructureStepToSnapshot(
+		const FUnrealAssistantBlueprintVariableStructureStep& Step,
+		const TSharedPtr<FJsonObject>& Snapshot,
+		FString& OutReason)
+	{
+		TSharedPtr<FJsonObject> VariablesObject;
+		if (!TryGetObjectFieldChecked(Snapshot, TEXT("variables"), VariablesObject))
+		{
+			OutReason = TEXT("Blueprint snapshot is missing the variables object.");
+			return false;
+		}
+
+		if (Step.Op == TEXT("remove"))
+		{
+			VariablesObject->RemoveField(Step.VariableName);
+			return true;
+		}
+
+		VariablesObject->SetField(Step.VariableName, CloneJsonValue(Step.NewValue));
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> BuildVariableStructureDiffObject(const TArray<FUnrealAssistantBlueprintVariableStructureStep>& PatchSteps)
+	{
+		TSharedPtr<FJsonObject> DiffObject = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Changes;
+		Changes.Reserve(PatchSteps.Num());
+
+		for (const FUnrealAssistantBlueprintVariableStructureStep& Step : PatchSteps)
+		{
+			TSharedPtr<FJsonObject> ChangeObject = MakeShared<FJsonObject>();
+			ChangeObject->SetStringField(TEXT("op"), Step.Op);
+			ChangeObject->SetStringField(TEXT("path"), Step.Path);
+			ChangeObject->SetField(TEXT("before"), CloneJsonValue(Step.OldValue));
+			ChangeObject->SetField(TEXT("after"), CloneJsonValue(Step.NewValue));
+			Changes.Add(MakeShared<FJsonValueObject>(ChangeObject));
+		}
+
+		DiffObject->SetNumberField(TEXT("count"), PatchSteps.Num());
+		DiffObject->SetArrayField(TEXT("changes"), Changes);
+		return DiffObject;
+	}
+
+	bool BuildVariableStructurePatchPlan(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantBlueprintVariableStructureStep>& OutPatchSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutPatchSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TSharedPtr<FJsonObject> WorkingSnapshot = CloneJsonObject(BeforeSnapshot);
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			FUnrealAssistantBlueprintVariableStructureStep Step;
+			FUnrealAssistantCommandError Error;
+			FString Warning;
+			if (!TryBuildVariableStructureStep(AssetData, WorkingSnapshot, Operation, Step, Error, Warning))
+			{
+				OutErrors.Add(MoveTemp(Error));
+				continue;
+			}
+
+			if (!Warning.IsEmpty())
+			{
+				OutWarnings.Add(MoveTemp(Warning));
+				continue;
+			}
+
+			FString ApplyReason;
+			if (!ApplyVariableStructureStepToSnapshot(Step, WorkingSnapshot, ApplyReason))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), Step.Path));
+				continue;
+			}
+
+			OutPatchSteps.Add(MoveTemp(Step));
+		}
+
+		return OutErrors.IsEmpty();
+	}
+
+	bool TryGenerateVariableStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantBlueprintVariableStructureStep>& PatchSteps,
+		TSharedPtr<FJsonObject>& OutPreviewSnapshot,
+		FUnrealAssistantCommandError& OutError)
+	{
+		OutPreviewSnapshot = CloneJsonObject(BeforeSnapshot);
+		for (const FUnrealAssistantBlueprintVariableStructureStep& Step : PatchSteps)
+		{
+			FString ApplyReason;
+			if (!ApplyVariableStructureStepToSnapshot(Step, OutPreviewSnapshot, ApplyReason))
+			{
+				OutError = {
+					TEXT("INTERNAL_ERROR"),
+					ApplyReason,
+					FString(),
+					Step.Path,
+					TEXT("Check the exported Blueprint variable snapshot shape for unsupported differences.")
+				};
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryApplyVariableStructureStepToLiveBlueprint(
+		UBlueprint* Blueprint,
+		const FUnrealAssistantBlueprintVariableStructureStep& Step,
+		FString& OutReason)
+	{
+		if (Blueprint == nullptr)
+		{
+			OutReason = TEXT("Blueprint is null.");
+			return false;
+		}
+
+		Blueprint->Modify();
+		if (Step.Op == TEXT("remove"))
+		{
+			FBlueprintEditorUtils::RemoveMemberVariable(Blueprint, FName(*Step.VariableName));
+			return true;
+		}
+
+		if (!FBlueprintEditorUtils::AddMemberVariable(Blueprint, FName(*Step.VariableName), Step.PinType, Step.DefaultValueString))
+		{
+			OutReason = FString::Printf(TEXT("Failed to create Blueprint variable '%s'."), *Step.VariableName);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool ExecuteVariableStructurePatchInternal(
+		const FAssetData& AssetData,
+		UBlueprint* Blueprint,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoCompile,
+		bool bAutoSave,
+		FUnrealAssistantBlueprintPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, Blueprint, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantBlueprintVariableStructureStep> PatchSteps;
+		if (!BuildVariableStructurePatchPlan(AssetData, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.PlannedChangeCount = PatchSteps.Num();
+		if (!TryGenerateVariableStructurePreviewSnapshot(OutResult.BeforeSnapshot, PatchSteps, OutResult.AfterPreviewSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		OutResult.PreviewDiff = BuildVariableStructureDiffObject(PatchSteps);
+
+		if (bDryRun)
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("Dry-run does not compile Blueprint assets."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("Dry-run does not save Blueprint assets."));
+			return true;
+		}
+
+		if (PatchSteps.IsEmpty())
+		{
+			OutResult.AfterSnapshot = CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.CompileResult = MakeSkippedResult(TEXT("No effective Blueprint variable-structure changes were planned."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("No effective Blueprint variable-structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		for (const FUnrealAssistantBlueprintVariableStructureStep& Step : PatchSteps)
+		{
+			FString ApplyReason;
+			if (!TryApplyVariableStructureStepToLiveBlueprint(Blueprint, Step, ApplyReason))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), Step.Path));
+				return false;
+			}
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+
+		if (bAutoCompile)
+		{
+			FUnrealAssistantCommandError CompileError;
+			if (!TryCompileBlueprint(Blueprint, OutResult.CompileResult, CompileError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(CompileError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("Blueprint auto-compile is disabled in settings."));
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!TrySaveBlueprint(Blueprint, OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = MakeSkippedResult(TEXT("Blueprint auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, Blueprint, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!AreJsonValuesEqual(MakeShared<FJsonValueObject>(OutResult.AfterPreviewSnapshot), MakeShared<FJsonValueObject>(OutResult.AfterSnapshot)))
+		{
+			OutResult.Warnings.Add(TEXT("Live Blueprint variable-structure result differs from the dry-run preview snapshot after compile/save."));
+		}
+
+		return true;
+	}
+
 	bool BuildRestoreOperationsFromSnapshots(
 		const TSharedPtr<FJsonObject>& CurrentSnapshot,
 		const TSharedPtr<FJsonObject>& TargetSnapshot,
@@ -2049,14 +2682,67 @@ namespace
 		if (TryGetObjectFieldChecked(CurrentSnapshot, TEXT("variables"), CurrentVariables) &&
 			TryGetObjectFieldChecked(TargetSnapshot, TEXT("variables"), TargetVariables))
 		{
-			TArray<FString> VariableNames;
-			TargetVariables->Values.GetKeys(VariableNames);
-			VariableNames.Sort();
-			for (const FString& VariableName : VariableNames)
+			TArray<FString> CurrentVariableNames;
+			TArray<FString> TargetVariableNames;
+			CurrentVariables->Values.GetKeys(CurrentVariableNames);
+			TargetVariables->Values.GetKeys(TargetVariableNames);
+			CurrentVariableNames.Sort();
+			TargetVariableNames.Sort();
+
+			TSet<FString> CurrentVariableSet(CurrentVariableNames);
+			TSet<FString> TargetVariableSet(TargetVariableNames);
+
+			for (const FString& VariableName : CurrentVariableNames)
+			{
+				if (!TargetVariableSet.Contains(VariableName))
+				{
+					FUnrealAssistantPatchOperation Operation;
+					Operation.Op = TEXT("remove");
+					Operation.Path = FString::Printf(TEXT("/variables/%s"), *VariableName);
+					OutOperations.Add(MoveTemp(Operation));
+				}
+			}
+
+			for (const FString& VariableName : TargetVariableNames)
 			{
 				TSharedPtr<FJsonObject> TargetVariableObject;
 				if (!TryGetObjectFieldChecked(TargetVariables, VariableName, TargetVariableObject))
 				{
+					continue;
+				}
+
+				if (!CurrentVariableSet.Contains(VariableName))
+				{
+					FUnrealAssistantPatchOperation Operation;
+					Operation.Op = TEXT("replace");
+					Operation.Path = FString::Printf(TEXT("/variables/%s"), *VariableName);
+					Operation.Value = MakeShared<FJsonValueObject>(CloneJsonObject(TargetVariableObject));
+					OutOperations.Add(MoveTemp(Operation));
+					continue;
+				}
+
+				TSharedPtr<FJsonObject> CurrentVariableObject;
+				if (!TryGetObjectFieldChecked(CurrentVariables, VariableName, CurrentVariableObject))
+				{
+					continue;
+				}
+
+				FString CurrentTypeName;
+				FString TargetTypeName;
+				const bool bHasCurrentType = CurrentVariableObject->TryGetStringField(TEXT("type"), CurrentTypeName);
+				const bool bHasTargetType = TargetVariableObject->TryGetStringField(TEXT("type"), TargetTypeName);
+				if (bHasCurrentType && bHasTargetType && !CurrentTypeName.Equals(TargetTypeName, ESearchCase::CaseSensitive))
+				{
+					FUnrealAssistantPatchOperation RemoveOperation;
+					RemoveOperation.Op = TEXT("remove");
+					RemoveOperation.Path = FString::Printf(TEXT("/variables/%s"), *VariableName);
+					OutOperations.Add(MoveTemp(RemoveOperation));
+
+					FUnrealAssistantPatchOperation ReplaceOperation;
+					ReplaceOperation.Op = TEXT("replace");
+					ReplaceOperation.Path = FString::Printf(TEXT("/variables/%s"), *VariableName);
+					ReplaceOperation.Value = MakeShared<FJsonValueObject>(CloneJsonObject(TargetVariableObject));
+					OutOperations.Add(MoveTemp(ReplaceOperation));
 					continue;
 				}
 
@@ -2067,8 +2753,7 @@ namespace
 				}
 
 				TSharedPtr<FJsonValue> CurrentDefault = MakeShared<FJsonValueNull>();
-				TSharedPtr<FJsonObject> CurrentVariableObject;
-				if (TryGetObjectFieldChecked(CurrentVariables, VariableName, CurrentVariableObject))
+				if (CurrentVariableObject.IsValid())
 				{
 					if (const TSharedPtr<FJsonValue>* CurrentDefaultPtr = CurrentVariableObject->Values.Find(TEXT("default_value")))
 					{
@@ -2156,6 +2841,7 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 	FUnrealAssistantBlueprintPatchResult& OutResult)
 {
 	bool bHasGraphOperations = false;
+	bool bHasVariableStructureOperations = false;
 	bool bHasNonGraphOperations = false;
 	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
 	{
@@ -2163,21 +2849,38 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 		{
 			bHasGraphOperations = true;
 		}
+		else if (IsVariableStructurePatchPath(Operation.Path))
+		{
+			bHasVariableStructureOperations = true;
+		}
 		else
 		{
 			bHasNonGraphOperations = true;
 		}
 	}
 
-	if (bHasGraphOperations && bHasNonGraphOperations)
+	if (bHasGraphOperations && (bHasNonGraphOperations || bHasVariableStructureOperations))
 	{
 		OutResult = {};
 		OutResult.Errors.Add({
 			TEXT("INVALID_REQUEST"),
-			TEXT("Blueprint property patches and Blueprint graph patches cannot be mixed in the same request yet."),
+			TEXT("Blueprint graph patches cannot be mixed with Blueprint property or Blueprint variable-structure patches in the same request yet."),
 			AssetData.PackageName.ToString(),
 			TEXT("patch"),
 			TEXT("Send graph routes under /graphs/... in a separate apply_patch request.")
+		});
+		return false;
+	}
+
+	if (bHasVariableStructureOperations && bHasNonGraphOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("Blueprint variable-structure patches and Blueprint property patches cannot be mixed in the same request yet."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			TEXT("Send /variables/<variable> declaration edits in a separate apply_patch request from Layer 1 property edits.")
 		});
 		return false;
 	}
@@ -2193,6 +2896,11 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 			bAutoCompile,
 			bAutoSave,
 			OutResult);
+	}
+
+	if (bHasVariableStructureOperations)
+	{
+		return ExecuteVariableStructurePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
 	}
 
 	return ExecutePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);

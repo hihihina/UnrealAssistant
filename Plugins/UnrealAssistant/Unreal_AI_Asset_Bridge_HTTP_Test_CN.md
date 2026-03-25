@@ -24,6 +24,7 @@
 - 最新增补测试：`2026-03-25 02:52:10 +08:00`
 - 最新增补测试：`2026-03-25 03:25:09 +08:00`
 - 最新增补测试：`2026-03-25 12:01:47 +08:00`
+- 最新增补测试：`2026-03-25 12:25:28 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -63,6 +64,7 @@
 - `AnimBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
 - `WidgetBlueprint` 已补齐 UMG 控件树、slot 布局、控件/slot 属性与图表逻辑的后台模式真实联调
 - `WidgetBlueprint` 已完成 Layer 2 图结构写能力烟测，并确认 `/graphs/...` 路由具备审计与回滚链路
+- `Blueprint` 已完成 Layer 2 变量声明写能力烟测，并确认变量声明的 add/remove/recreate 路由具备审计与回滚链路
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -115,6 +117,7 @@
 | TC-032 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Material Layer 1 写能力闭环 | 通过 |
 | TC-033 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 1 写能力闭环 | 通过 |
 | TC-034 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 WidgetBlueprint Layer 2 图结构写能力闭环 | 通过 |
+| TC-035 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 变量声明写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -1507,6 +1510,64 @@ Invoke-RestMethod -Method Post `
 - 普通 Blueprint 已完成最小写能力闭环
 - `apply_patch`、`get_audit`、`revert_audit` 已通过真实 HTTP 联调
 - 当前写入方案已具备 `dry_run -> 正式写入 -> 审计 -> 回滚` 的完整链路
+
+### 5.28A `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：Blueprint Layer 2 变量声明写能力烟测
+
+测试时间：
+
+- `2026-03-25 12:25:28 +08:00`
+
+测试资产：
+
+- `/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame`
+
+测试方式：
+
+- 先执行 `inspect_asset`，确认 `supported_patch_roots` 仍为 `/defaults`、`/variables`、`/components`、`/graphs`
+- 再确认 `three_layer_model.layers[layer_2].active_route_patterns` 已包含 `/variables/<variable>` 与 `/graphs/<graph_family>/<graph_name_or_guid>/...`
+- 对路径 `/variables/UA_Layer2SmokeBool_20260325` 执行根级 `dry_run=true` 的 `apply_patch`
+- 正式执行 `apply_patch(add)`，新增一个 `bool` 变量声明
+- 再次导出确认新变量真实出现
+- 读取新增变量的 `audit_id`，确认 `layer_summary.active_changed_layers = [layer_2]`
+- 接着执行一次 `apply_patch(remove)` 删除该变量，再读取对应审计记录
+- 对“删除变量”的审计执行 `revert_audit`，确认回滚会通过 `replace /variables/<variable>` 路由把变量声明重建回来
+- 最后对“新增变量”的审计再次执行 `revert_audit`，把资产恢复到原始基线
+
+测试写入路径：
+
+- `/variables/UA_Layer2SmokeBool_20260325`
+
+测试写入值：
+
+```json
+{
+  "type": "bool",
+  "default_value": true
+}
+```
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /components, /graphs]`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/variables/<variable>, /graphs/<graph_family>/<graph_name_or_guid>/...]`
+- 根级 `dry_run=true` 时，`Blueprint patch dry-run planned 1 change(s).`
+- `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
+- dry-run 命中的变更路径为 `/variables/UA_Layer2SmokeBool_20260325`
+- 正式新增变量成功生成 `audit_id = 3c2a0ecc-489d-c5bf-be76-78a183b4d301`
+- add 后再次导出结果：变量数量从 `8` 变为 `9`，`UA_Layer2SmokeBool_20260325.type = bool`，`default_value = true`
+- `get_audit(include_snapshots=true)` 对新增变量返回 `before_exists = false`、`after_exists = true`，并将该变更标记为 `layer_2`
+- 正式删除变量成功生成 `audit_id = be785dbb-43c6-b978-08c6-b5b18667a0c0`
+- remove 后再次导出结果：变量数量恢复为 `8`，新增变量已消失
+- `get_audit(include_snapshots=true)` 对删除变量返回 `before_exists = true`、`after_exists = false`，并将该变更标记为 `layer_2`
+- `revert_audit(audit_id = be785dbb-43c6-b978-08c6-b5b18667a0c0)` 成功生成 `205cc08a-4798-8bb8-cfe8-e28e505ee8bb`
+- 回滚删除后再次导出结果：变量重新出现，`type = bool`，`default_value = true`
+- `revert_audit(audit_id = 3c2a0ecc-489d-c5bf-be76-78a183b4d301)` 成功生成 `9e38520d-4fc1-f3f0-617e-afbdee5ab77e`
+- 最终再次导出结果：变量数量回到 `8`，`UA_Layer2SmokeBool_20260325` 已完全清理
+
+结论：
+
+- `Blueprint` 现已不只是图结构可写，变量声明集合也已经进入 Layer 2 partial，并具备 `dry_run -> add -> 审计 -> remove -> 回滚重建 -> 回滚清理` 的完整链路
+- 当前 `Blueprint` Layer 2 剩余的主要缺口已经收缩到组件结构、变量重命名/更丰富类型声明，以及接口/集合类结构 writer
 
 ### 5.29 `export_asset_json + apply_patch + get_audit + revert_audit`：角色蓝图 `use_controller_rotation_yaw` 写回验证
 

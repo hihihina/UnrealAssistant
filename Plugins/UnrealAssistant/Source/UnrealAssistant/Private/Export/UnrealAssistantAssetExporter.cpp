@@ -941,9 +941,10 @@ namespace
 						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
 					},
 					{
+						TEXT("/variables/<variable>"),
 						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
 					},
-					TEXT("Graph topology patches are live. Variable and component structural writers are still pending unification under the shared three-layer framework.")
+					TEXT("Graph topology patches and Blueprint variable-declaration add/remove routes are live. Component structural writers are still pending unification under the shared three-layer framework.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -954,7 +955,7 @@ namespace
 						TEXT("package and object identity internals")
 					})
 			},
-			TEXT("Blueprint now has executable Layer 1 routes for defaults, variables, components, and existing graph-node reflected properties. Structural graph edits remain partially unified under Layer 2.")
+			TEXT("Blueprint now has executable Layer 1 routes for defaults, variables, components, and existing graph-node reflected properties. Layer 2 currently has live graph topology patches plus Blueprint variable-declaration add/remove routes, while component structure remains pending.")
 		);
 	}
 
