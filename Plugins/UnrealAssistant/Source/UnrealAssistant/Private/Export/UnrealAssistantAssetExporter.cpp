@@ -2220,7 +2220,7 @@ namespace
 						TEXT("/states/.../transitions/<transition>/conditions/<entry>/node/<field>"),
 						TEXT("/states/.../transitions/<transition>/conditions/<entry>/instance/<field>")
 					},
-					TEXT("StateTree now has live layer-1 writers for root/state parameter values, executable state and transition settings, and existing evaluator/task/condition node-instance properties. exact /bindings is now active at layer 2, while state hierarchy edits and deeper link-structure edits remain declaration-only.")
+					TEXT("StateTree now has live layer-1 writers for root/state parameter values, executable state and transition settings, and existing evaluator/task/condition node-instance properties. exact /bindings and exact /states now execute at layer 2, while context/external declarations and deeper structural collections remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("partial"),
@@ -2243,9 +2243,10 @@ namespace
 					{
 						TEXT("/evaluators"),
 						TEXT("/global_tasks"),
-						TEXT("/bindings")
+						TEXT("/bindings"),
+						TEXT("/states")
 					},
-					TEXT("StateTree Layer 2 now executes exact /evaluators, /global_tasks, and /bindings structure replacements. /states and other structural collections remain declaration-only.")
+					TEXT("StateTree Layer 2 now executes exact /evaluators, /global_tasks, /bindings, and /states structure replacements. context_data, external_data, and other structural collections remain declaration-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2255,7 +2256,7 @@ namespace
 						TEXT("runtime layout")
 					})
 			},
-			TEXT("StateTree now has executable layer-1 writers for parameters, state/transition settings, and existing node-instance properties, while exact /bindings joins layer 2 and broader state-structure edits remain declaration-only.")
+			TEXT("StateTree now has executable layer-1 writers for parameters, state/transition settings, and existing node-instance properties, while exact /evaluators, /global_tasks, /bindings, and /states now execute at layer 2.")
 		);
 	}
 

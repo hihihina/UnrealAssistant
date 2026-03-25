@@ -71,7 +71,7 @@
 - `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
 - `AnimBlueprint` 已完成 Layer 2 `animation.groups` 写能力烟测，并确认 `animation.asset_overrides` 新路由已被 `dry_run` 正确识别为 `layer_2`
 - `BehaviorTree` 已完成 Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力烟测，并确认结构路由、审计 diff 与回滚链路都稳定落在 `layer_2`
-- `StateTree` 已完成 Layer 2 exact `/global_tasks` 写能力烟测，并确认结构路由、审计 diff 与回滚链路稳定落在 `layer_2`；exact `/evaluators` 已接线但因缺少合法项目样本，live 烟测暂记保留；exact `/bindings` 已在源码侧补齐 root parameter bag GUID 导出与结构 writer，并成功生成 hot-reload DLL，但当前编辑器仍加载旧 `UnrealEditor-UnrealAssistant.dll`，live 烟测延期
+- `StateTree` 已完成 Layer 2 exact `/global_tasks` 写能力烟测，并确认结构路由、审计 diff 与回滚链路稳定落在 `layer_2`；exact `/evaluators` 已接线但因缺少合法项目样本，live 烟测暂记保留；exact `/bindings` 与 exact `/states` 已在源码侧接通，其中 `/states` 已完成对象级编译校验；但当前编辑器仍锁住旧 `UnrealEditor-UnrealAssistant.dll`，两条 live 烟测统一延期
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -130,6 +130,7 @@
 | TC-038 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BehaviorTree Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力闭环 | 通过 |
 | TC-039 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StateTree Layer 2 exact `/global_tasks` 写能力闭环，并记录 `/evaluators` live 补测保留与 `/bindings` declared-only 拒绝 | 通过 |
 | TC-040 | build + inspect_asset + export_asset_json | 记录 StateTree exact `/bindings` 源码接入后的 live 验证阻塞：hot-reload DLL 已生成，但当前编辑器仍加载旧模块 | 延期 |
+| TC-041 | build | 记录 StateTree exact `/states` 源码接入后的编译校验与 live 验证阻塞：cpp 已编过，链接被运行中编辑器锁定 | 延期 |
 
 ## 5. 详细测试记录
 
@@ -2250,3 +2251,44 @@ Invoke-RestMethod -Method Post `
 - `StateTree` exact `/bindings` 已在源码侧接线，StateTree 根 `parameters.id` 导出缺口也已补齐
 - 当前阻塞不在 writer 逻辑，而在运行中的 editor_http 会话仍使用旧 DLL
 - 在获得安全的编辑器重载/重启窗口前，`StateTree` 资产仍保持“继续收口，不跳到 `ControlRigBlueprint`”的状态
+
+### 5.35B `build`：`StateTree` exact `/states` 源码接入后的编译校验与 live 烟测保留
+
+测试时间：
+
+- `2026-03-25 20:56:44 +08:00`
+
+测试资产：
+
+- `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy`
+
+测试目的：
+
+- 确认 exact `/states` 递归 structure writer、transition/state link 还原和结构后校验已经进入可编译状态
+- 如果当前会话无法安全加载新模块，就把阻塞点明确记录下来，不伪造 live smoke 结果
+
+执行步骤：
+
+- 在源码侧接入 exact `/states` 的 recursive canonicalize/apply，并补上 `ValidateStateTree` 与 binding cleanup 收尾
+- 运行 `Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -FromMsBuild`
+- 读取 `Plugins/UnrealAssistant/Intermediate/Build/Win64/x64/UnrealEditor/Development/UnrealAssistant/UnrealAssistantStateTreeWriter.cpp.obj` 时间戳，确认 `StateTreeWriter` 已重新编译
+- 记录链接阶段对 `UnrealEditor-UnrealAssistant.dll` 的文件锁错误
+
+关键结果：
+
+- 构建日志已执行 `Compile [x64] UnrealAssistantStateTreeWriter.cpp`
+- `UnrealAssistantStateTreeWriter.cpp.obj.LastWriteTime = 2026/03/25 20:56:44`
+- 链接阶段失败：`LNK1104`，无法打开 `Plugins/UnrealAssistant/Binaries/Win64/UnrealEditor-UnrealAssistant.dll`
+- 锁定该 DLL 的进程仍是运行中的 `F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
+
+阻塞说明：
+
+- 当前编辑器会话仍持有旧插件模块，没有安全的远程 reload 入口
+- 当前仓库存在未提交的项目内容资产改动，本轮没有强制关闭或重启编辑器
+- 因此 exact `/states` 的 live `dry_run -> apply_patch -> get_audit -> revert_audit` 烟测继续保留，不在文档里记为通过
+
+结论：
+
+- `StateTree` exact `/states` 已完成源码侧结构 writer 接入，并通过对象级编译校验
+- 当前缺口不在 C++ 语法或 writer 路由接线，而在运行中的 editor 会话无法安全替换插件 DLL
+- 在获得安全的编辑器重载/重启窗口前，`StateTree /bindings` 与 `StateTree /states` 的 live 烟测一并延期
