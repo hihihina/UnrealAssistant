@@ -40,6 +40,7 @@
 #include "Components/PanelSlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SceneComponent.h"
 #include "Components/ScaleBoxSlot.h"
 #include "Components/ScrollBoxSlot.h"
 #include "Components/SizeBoxSlot.h"
@@ -284,6 +285,13 @@ namespace
 		FString DisplayName;
 		FString ClassPath;
 		FString Origin;
+		FString ParentId;
+		FString AttachSocket;
+		TArray<FString> ChildIds;
+		bool bIsSceneComponent = false;
+		bool bIsRoot = false;
+		bool bCanDelete = false;
+		bool bCanReparent = false;
 		TArray<FUnrealAssistantBlueprintComponentPropertyExport> Properties;
 	};
 
@@ -942,9 +950,11 @@ namespace
 					},
 					{
 						TEXT("/variables/<variable>"),
+						TEXT("/components/<component>"),
+						TEXT("/components/<component>/attachment"),
 						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
 					},
-					TEXT("Graph topology patches and Blueprint variable-declaration add/remove routes are live. Component structural writers are still pending unification under the shared three-layer framework.")
+					TEXT("Graph topology patches, Blueprint variable-declaration routes, and Blueprint component add/remove/attachment routes are live. Interface declaration structure remains declared-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -955,7 +965,7 @@ namespace
 						TEXT("package and object identity internals")
 					})
 			},
-			TEXT("Blueprint now has executable Layer 1 routes for defaults, variables, components, and existing graph-node reflected properties. Layer 2 currently has live graph topology patches plus Blueprint variable-declaration add/remove routes, while component structure remains pending.")
+			TEXT("Blueprint now has executable Layer 1 routes for defaults, variables, components, and existing graph-node reflected properties. Layer 2 currently has live graph topology patches, Blueprint variable-declaration add/remove routes, and Blueprint component add/remove/attachment routes.")
 		);
 	}
 
@@ -6121,6 +6131,20 @@ namespace
 		});
 	}
 
+	FString BuildBlueprintComponentId(const FSubobjectData& Data, const UActorComponent* ComponentTemplate)
+	{
+		FString ComponentId = Data.GetVariableName().ToString();
+		if (ComponentId.IsEmpty() && ComponentTemplate != nullptr)
+		{
+			ComponentId = ComponentTemplate->GetName();
+		}
+		if (ComponentId.IsEmpty() && ComponentTemplate != nullptr)
+		{
+			ComponentId = FString::Printf(TEXT("%s_%08X"), *ComponentTemplate->GetClass()->GetName(), GetTypeHash(ComponentTemplate->GetPathName()));
+		}
+		return ComponentId;
+	}
+
 	void CollectBlueprintComponents(UBlueprint* Blueprint, TArray<FUnrealAssistantBlueprintComponentExport>& OutComponents)
 	{
 		USubobjectDataSubsystem* SubobjectDataSubsystem = USubobjectDataSubsystem::Get();
@@ -6154,15 +6178,7 @@ namespace
 			}
 			SeenComponents.Add(ComponentKey);
 
-			FString ComponentId = Data.GetVariableName().ToString();
-			if (ComponentId.IsEmpty())
-			{
-				ComponentId = ComponentTemplate->GetName();
-			}
-			if (ComponentId.IsEmpty())
-			{
-				ComponentId = FString::Printf(TEXT("%s_%08X"), *ComponentTemplate->GetClass()->GetName(), GetTypeHash(ComponentKey));
-			}
+			const FString ComponentId = BuildBlueprintComponentId(Data, ComponentTemplate);
 
 			FString Origin = TEXT("blueprint_defined");
 			if (Data.IsNativeComponent())
@@ -6175,10 +6191,45 @@ namespace
 			}
 
 			FUnrealAssistantBlueprintComponentExport ComponentExport;
-			ComponentExport.Id = MoveTemp(ComponentId);
+			ComponentExport.Id = ComponentId;
 			ComponentExport.DisplayName = Data.GetDisplayString();
 			ComponentExport.ClassPath = ComponentTemplate->GetClass()->GetPathName();
 			ComponentExport.Origin = MoveTemp(Origin);
+			ComponentExport.bIsSceneComponent = ComponentTemplate->IsA<USceneComponent>();
+			ComponentExport.bCanDelete = Data.CanDelete();
+			ComponentExport.bCanReparent = Data.CanReparent();
+			ComponentExport.bIsRoot = !Data.HasParent() || !Data.GetParentData() || !Data.GetParentData()->IsComponent();
+
+			if (const FSubobjectData* ParentData = Data.GetParentData())
+			{
+				const UActorComponent* ParentTemplate = Cast<UActorComponent>(ParentData->GetObjectForBlueprint(Blueprint));
+				if (ParentTemplate != nullptr && ParentData->IsComponent())
+				{
+					ComponentExport.ParentId = BuildBlueprintComponentId(*ParentData, ParentTemplate);
+				}
+			}
+
+			if (const USceneComponent* SceneComponentTemplate = Cast<USceneComponent>(ComponentTemplate))
+			{
+				ComponentExport.AttachSocket = SceneComponentTemplate->GetAttachSocketName().ToString();
+			}
+
+			for (const FSubobjectDataHandle& ChildHandle : Data.GetChildrenHandles())
+			{
+				FSubobjectData ChildData;
+				if (!SubobjectDataSubsystem->K2_FindSubobjectDataFromHandle(ChildHandle, ChildData) || !ChildData.IsValid() || !ChildData.IsComponent())
+				{
+					continue;
+				}
+
+				const UActorComponent* ChildTemplate = Cast<UActorComponent>(ChildData.GetObjectForBlueprint(Blueprint));
+				if (ChildTemplate == nullptr)
+				{
+					continue;
+				}
+
+				ComponentExport.ChildIds.Add(BuildBlueprintComponentId(ChildData, ChildTemplate));
+			}
 
 			TArray<FString> ComponentTags;
 			ComponentTags.Reserve(ComponentTemplate->ComponentTags.Num());
@@ -6227,6 +6278,11 @@ namespace
 					FUnrealAssistantExportValue::MakeNumber(CharacterMovementComponent->MaxWalkSpeed)
 				});
 			}
+
+			Algo::Sort(ComponentExport.Properties, [](const FUnrealAssistantBlueprintComponentPropertyExport& Left, const FUnrealAssistantBlueprintComponentPropertyExport& Right)
+			{
+				return Left.Name < Right.Name;
+			});
 
 			OutComponents.Add(MoveTemp(ComponentExport));
 		}
@@ -9923,6 +9979,13 @@ namespace
 				Writer->WriteValue(TEXT("display_name"), Component.DisplayName);
 				Writer->WriteValue(TEXT("class"), Component.ClassPath);
 				Writer->WriteValue(TEXT("origin"), Component.Origin);
+				Writer->WriteValue(TEXT("parent_id"), Component.ParentId);
+				Writer->WriteValue(TEXT("attach_socket"), Component.AttachSocket);
+				Writer->WriteValue(TEXT("is_scene_component"), Component.bIsSceneComponent);
+				Writer->WriteValue(TEXT("is_root"), Component.bIsRoot);
+				Writer->WriteValue(TEXT("can_delete"), Component.bCanDelete);
+				Writer->WriteValue(TEXT("can_reparent"), Component.bCanReparent);
+				WriteStringArrayField(TEXT("child_ids"), Component.ChildIds, Writer);
 				Writer->WriteObjectStart(TEXT("properties"));
 				for (const FUnrealAssistantBlueprintComponentPropertyExport& Property : Component.Properties)
 				{

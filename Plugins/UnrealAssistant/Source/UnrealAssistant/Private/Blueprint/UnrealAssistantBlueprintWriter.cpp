@@ -7,6 +7,7 @@
 #include "Blueprint/UnrealAssistantBlueprintGraphWriter.h"
 #include "Components/ActorComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SceneComponent.h"
 #include "Dom/JsonValue.h"
 #include "EdGraphSchema_K2.h"
 #include "Editor.h"
@@ -19,6 +20,7 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
+#include "Kismet2/Kismet2NameValidators.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/PackageName.h"
 #include "ScopedTransaction.h"
@@ -95,6 +97,34 @@ namespace
 		TSharedPtr<FJsonValue> NewValue;
 	};
 
+	enum class EUnrealAssistantBlueprintComponentStructureTargetKind : uint8
+	{
+		Component,
+		Attachment
+	};
+
+	struct FUnrealAssistantBlueprintComponentPropertyAssignment
+	{
+		FString FieldName;
+		TSharedPtr<FJsonValue> Value;
+	};
+
+	struct FUnrealAssistantBlueprintComponentStructureStep
+	{
+		FString Op;
+		FString Path;
+		EUnrealAssistantBlueprintComponentStructureTargetKind TargetKind = EUnrealAssistantBlueprintComponentStructureTargetKind::Component;
+		FString ComponentId;
+		FString ClassPath;
+		UClass* ComponentClass = nullptr;
+		bool bIsSceneComponent = false;
+		FString ParentId;
+		FString AttachSocket;
+		TArray<FUnrealAssistantBlueprintComponentPropertyAssignment> PropertyAssignments;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+	};
+
 	bool TryDeserializeJsonObject(const FString& JsonText, TSharedPtr<FJsonObject>& OutJsonObject)
 	{
 		OutJsonObject.Reset();
@@ -119,6 +149,22 @@ namespace
 		TArray<FString> Tokens;
 		TrimmedPath.ParseIntoArray(Tokens, TEXT("/"), true);
 		return Tokens.Num() >= 2 && Tokens[0] == TEXT("variables") && !(Tokens.Num() == 3 && Tokens[2] == TEXT("default_value"));
+	}
+
+	bool IsComponentStructurePatchPath(const FString& Path)
+	{
+		FString TrimmedPath = Path;
+		TrimmedPath.TrimStartAndEndInline();
+		TrimmedPath.RemoveFromStart(TEXT("/"));
+
+		TArray<FString> Tokens;
+		TrimmedPath.ParseIntoArray(Tokens, TEXT("/"), true);
+		if (Tokens.Num() == 2 && Tokens[0] == TEXT("components"))
+		{
+			return true;
+		}
+
+		return Tokens.Num() == 3 && Tokens[0] == TEXT("components") && Tokens[2] == TEXT("attachment");
 	}
 
 	TSharedPtr<FJsonValue> CloneJsonValue(const TSharedPtr<FJsonValue>& Value);
@@ -394,13 +440,117 @@ namespace
 		return ComponentId;
 	}
 
-	bool TryFindBlueprintComponent(UBlueprint* Blueprint, const FString& ComponentId, UObject*& OutObject)
+	template <typename TEnum>
+	FString GetBlueprintEnumValueName(TEnum Value)
 	{
-		OutObject = nullptr;
+		if (const UEnum* Enum = StaticEnum<TEnum>())
+		{
+			return Enum->GetNameStringByValue(static_cast<int64>(Value));
+		}
+
+		return LexToString(static_cast<int64>(Value));
+	}
+
+	FString CanonicalizeBlueprintAttachSocket(const FString& InputSocket)
+	{
+		const FString TrimmedSocket = InputSocket.TrimStartAndEnd();
+		return TrimmedSocket.IsEmpty() || TrimmedSocket.Equals(TEXT("None"), ESearchCase::IgnoreCase)
+			? TEXT("None")
+			: TrimmedSocket;
+	}
+
+	bool TryGetOrderedStringArray(const TSharedPtr<FJsonValue>& Value, TArray<FString>& OutValues)
+	{
+		OutValues.Reset();
+		if (!Value.IsValid() || Value->Type != EJson::Array)
+		{
+			return false;
+		}
+
+		for (const TSharedPtr<FJsonValue>& Entry : Value->AsArray())
+		{
+			FString StringValue;
+			if (!TryGetNonEmptyString(Entry, StringValue))
+			{
+				return false;
+			}
+
+			OutValues.Add(MoveTemp(StringValue));
+		}
+
+		return true;
+	}
+
+	bool TryGetOrderedStringArrayField(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, TArray<FString>& OutValues)
+	{
+		OutValues.Reset();
+
+		const TSharedPtr<FJsonValue>* FieldValue = Object.IsValid() ? Object->Values.Find(FieldName) : nullptr;
+		if (FieldValue == nullptr)
+		{
+			return false;
+		}
+
+		return TryGetOrderedStringArray(*FieldValue, OutValues);
+	}
+
+	void SetOrderedStringArrayField(const TSharedPtr<FJsonObject>& Object, const FString& FieldName, const TArray<FString>& Values)
+	{
+		if (Object.IsValid())
+		{
+			Object->SetField(FieldName, MakeJsonStringArrayValue(Values));
+		}
+	}
+
+	bool TryResolveBlueprintRootHandle(UBlueprint* Blueprint, FSubobjectDataHandle& OutRootHandle, FString& OutReason)
+	{
+		OutRootHandle = FSubobjectDataHandle::InvalidHandle;
 
 		USubobjectDataSubsystem* SubobjectDataSubsystem = USubobjectDataSubsystem::Get();
 		if (Blueprint == nullptr || SubobjectDataSubsystem == nullptr)
 		{
+			OutReason = TEXT("Blueprint subobject data subsystem is unavailable.");
+			return false;
+		}
+
+		TArray<FSubobjectDataHandle> Handles;
+		SubobjectDataSubsystem->K2_GatherSubobjectDataForBlueprint(Blueprint, Handles);
+		for (const FSubobjectDataHandle& Handle : Handles)
+		{
+			FSubobjectData Data;
+			if (!SubobjectDataSubsystem->K2_FindSubobjectDataFromHandle(Handle, Data) || !Data.IsValid())
+			{
+				continue;
+			}
+
+			if (Data.IsActor() || !Data.HasParent())
+			{
+				OutRootHandle = Handle;
+				return true;
+			}
+		}
+
+		OutReason = TEXT("Failed to resolve the Blueprint root subobject handle.");
+		return false;
+	}
+
+	bool TryFindBlueprintComponentHandle(
+		UBlueprint* Blueprint,
+		const FString& ComponentId,
+		FSubobjectDataHandle& OutRootHandle,
+		FSubobjectDataHandle& OutComponentHandle,
+		FString& OutReason)
+	{
+		OutComponentHandle = FSubobjectDataHandle::InvalidHandle;
+		if (!TryResolveBlueprintRootHandle(Blueprint, OutRootHandle, OutReason))
+		{
+			return false;
+		}
+
+		USubobjectDataSubsystem* SubobjectDataSubsystem = USubobjectDataSubsystem::Get();
+		if (Blueprint == nullptr || SubobjectDataSubsystem == nullptr)
+		{
+			OutReason = TEXT("Blueprint subobject data subsystem is unavailable.");
 			return false;
 		}
 
@@ -422,20 +572,111 @@ namespace
 				continue;
 			}
 
-			if (SeenComponents.Contains(ComponentTemplate->GetPathName()))
+			const FString ComponentKey = ComponentTemplate->GetPathName();
+			if (SeenComponents.Contains(ComponentKey))
 			{
 				continue;
 			}
-			SeenComponents.Add(ComponentTemplate->GetPathName());
+			SeenComponents.Add(ComponentKey);
 
 			if (BuildComponentId(Data, ComponentTemplate) == ComponentId)
 			{
-				OutObject = ComponentTemplate;
+				OutComponentHandle = Handle;
 				return true;
 			}
 		}
 
+		OutReason = FString::Printf(TEXT("Component '%s' was not found on the Blueprint."), *ComponentId);
 		return false;
+	}
+
+	bool TryFindBlueprintComponent(UBlueprint* Blueprint, const FString& ComponentId, UObject*& OutObject)
+	{
+		OutObject = nullptr;
+
+		FSubobjectDataHandle RootHandle;
+		FSubobjectDataHandle ComponentHandle;
+		FString Reason;
+		if (!TryFindBlueprintComponentHandle(Blueprint, ComponentId, RootHandle, ComponentHandle, Reason))
+		{
+			return false;
+		}
+
+		if (const FSubobjectData* Data = ComponentHandle.GetData())
+		{
+			OutObject = const_cast<UActorComponent*>(Cast<UActorComponent>(Data->GetObjectForBlueprint(Blueprint)));
+		}
+
+		return OutObject != nullptr;
+	}
+
+	bool TryResolveBlueprintComponentClass(
+		const FString& InputClassPath,
+		UClass*& OutClass,
+		FString& OutCanonicalClassPath,
+		FString& OutReason)
+	{
+		OutClass = nullptr;
+		OutCanonicalClassPath.Reset();
+
+		FString Candidate = InputClassPath.TrimStartAndEnd();
+		if (Candidate.IsEmpty())
+		{
+			OutReason = TEXT("Blueprint component definition is missing the class field.");
+			return false;
+		}
+
+		OutClass = FindObject<UClass>(nullptr, *Candidate);
+		if (OutClass == nullptr)
+		{
+			OutClass = LoadObject<UClass>(nullptr, *Candidate);
+		}
+		if (OutClass == nullptr && !Candidate.EndsWith(TEXT("_C"), ESearchCase::CaseSensitive))
+		{
+			const FString AlternateCandidate = FString::Printf(TEXT("%s_C"), *Candidate);
+			OutClass = FindObject<UClass>(nullptr, *AlternateCandidate);
+			if (OutClass == nullptr)
+			{
+				OutClass = LoadObject<UClass>(nullptr, *AlternateCandidate);
+			}
+		}
+		if (OutClass == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Component class '%s' could not be resolved."), *InputClassPath);
+			return false;
+		}
+		if (!OutClass->IsChildOf(UActorComponent::StaticClass()))
+		{
+			OutReason = FString::Printf(TEXT("Class '%s' is not an ActorComponent class."), *OutClass->GetPathName());
+			return false;
+		}
+
+		OutCanonicalClassPath = OutClass->GetPathName();
+		return true;
+	}
+
+	bool TryValidateBlueprintComponentName(UBlueprint* Blueprint, const FString& ComponentId, FString& OutReason)
+	{
+		if (Blueprint == nullptr)
+		{
+			OutReason = TEXT("Blueprint is null.");
+			return false;
+		}
+
+		if (ComponentId.TrimStartAndEnd().IsEmpty())
+		{
+			OutReason = TEXT("Component id cannot be empty.");
+			return false;
+		}
+
+		const EValidatorResult Result = FKismetNameValidator(Blueprint, NAME_None).IsValid(ComponentId);
+		if (Result != EValidatorResult::Ok)
+		{
+			OutReason = FString::Printf(TEXT("Component id '%s' is not a valid Blueprint member name."), *ComponentId);
+			return false;
+		}
+
+		return true;
 	}
 
 	bool TryResolvePropertyBinding(
@@ -1616,6 +1857,112 @@ namespace
 		return TryResolvePropertyBinding(BlueprintCDO, { FName(*VariableName) }, OutStep.Binding, OutReason);
 	}
 
+	bool TryResolveBlueprintComponentFieldBinding(
+		UObject* ComponentObject,
+		const FString& FieldName,
+		FUnrealAssistantResolvedBinding& OutBinding,
+		FString& OutReason)
+	{
+		if (ComponentObject == nullptr)
+		{
+			OutReason = TEXT("Blueprint component object is null.");
+			return false;
+		}
+
+		if (FieldName == TEXT("component_tags"))
+		{
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("ComponentTags") }, OutBinding, OutReason);
+		}
+
+		if (FieldName == TEXT("generate_overlap_events"))
+		{
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("bGenerateOverlapEvents") }, OutBinding, OutReason);
+		}
+
+		if (FieldName == TEXT("collision_enabled"))
+		{
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("BodyInstance"), TEXT("CollisionEnabled") }, OutBinding, OutReason);
+		}
+
+		if (FieldName == TEXT("collision_profile_name"))
+		{
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("BodyInstance"), TEXT("CollisionProfileName") }, OutBinding, OutReason);
+		}
+
+		if (FieldName == TEXT("can_character_step_up_on"))
+		{
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("CanCharacterStepUpOn") }, OutBinding, OutReason);
+		}
+
+		if (FieldName == TEXT("target_arm_length"))
+		{
+			if (!ComponentObject->IsA<USpringArmComponent>())
+			{
+				OutReason = TEXT("Field 'target_arm_length' is only writable on SpringArmComponent.");
+				return false;
+			}
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("TargetArmLength") }, OutBinding, OutReason);
+		}
+
+		if (FieldName == TEXT("max_walk_speed"))
+		{
+			if (!ComponentObject->IsA<UCharacterMovementComponent>())
+			{
+				OutReason = TEXT("Field 'max_walk_speed' is only writable on CharacterMovementComponent.");
+				return false;
+			}
+			return TryResolvePropertyBinding(ComponentObject, { TEXT("MaxWalkSpeed") }, OutBinding, OutReason);
+		}
+
+		OutReason = FString::Printf(TEXT("Component field '%s' is not writable."), *FieldName);
+		return false;
+	}
+
+	bool TryBuildBlueprintComponentPropertiesObject(
+		UActorComponent* ComponentObject,
+		TSharedPtr<FJsonObject>& OutPropertiesObject,
+		FString& OutReason)
+	{
+		OutPropertiesObject = MakeShared<FJsonObject>();
+		if (ComponentObject == nullptr)
+		{
+			OutReason = TEXT("Blueprint component object is null.");
+			return false;
+		}
+
+		TArray<FString> ComponentTags;
+		ComponentTags.Reserve(ComponentObject->ComponentTags.Num());
+		for (const FName& ComponentTag : ComponentObject->ComponentTags)
+		{
+			ComponentTags.Add(ComponentTag.ToString());
+		}
+		ComponentTags.Sort();
+		ComponentTags.SetNum(Algo::Unique(ComponentTags));
+		OutPropertiesObject->SetField(TEXT("component_tags"), MakeJsonStringArrayValue(ComponentTags));
+
+		if (const UPrimitiveComponent* PrimitiveComponent = Cast<UPrimitiveComponent>(ComponentObject))
+		{
+			OutPropertiesObject->SetBoolField(TEXT("generate_overlap_events"), PrimitiveComponent->GetGenerateOverlapEvents());
+			OutPropertiesObject->SetStringField(TEXT("collision_enabled"), GetBlueprintEnumValueName(PrimitiveComponent->GetCollisionEnabled()));
+			OutPropertiesObject->SetStringField(TEXT("collision_profile_name"), PrimitiveComponent->GetCollisionProfileName().ToString());
+			OutPropertiesObject->SetStringField(
+				TEXT("can_character_step_up_on"),
+				GetBlueprintEnumValueName(static_cast<ECanBeCharacterBase>(PrimitiveComponent->CanCharacterStepUpOn.GetValue())));
+		}
+
+		if (const USpringArmComponent* SpringArmComponent = Cast<USpringArmComponent>(ComponentObject))
+		{
+			OutPropertiesObject->SetNumberField(TEXT("target_arm_length"), SpringArmComponent->TargetArmLength);
+		}
+
+		if (const UCharacterMovementComponent* CharacterMovementComponent = Cast<UCharacterMovementComponent>(ComponentObject))
+		{
+			OutPropertiesObject->SetNumberField(TEXT("max_walk_speed"), CharacterMovementComponent->MaxWalkSpeed);
+		}
+
+		return true;
+	}
+
 	bool TryResolveComponentTarget(
 		UBlueprint* Blueprint,
 		const FString& ComponentId,
@@ -1633,54 +1980,7 @@ namespace
 		OutStep.TargetKind = EUnrealAssistantBlueprintTargetKind::ComponentProperty;
 		OutStep.ComponentId = ComponentId;
 		OutStep.FieldName = FieldName;
-
-		if (FieldName == TEXT("component_tags"))
-		{
-			return TryResolvePropertyBinding(ComponentObject, { TEXT("ComponentTags") }, OutStep.Binding, OutReason);
-		}
-
-		if (FieldName == TEXT("generate_overlap_events"))
-		{
-			return TryResolvePropertyBinding(ComponentObject, { TEXT("bGenerateOverlapEvents") }, OutStep.Binding, OutReason);
-		}
-
-		if (FieldName == TEXT("collision_enabled"))
-		{
-			return TryResolvePropertyBinding(ComponentObject, { TEXT("BodyInstance"), TEXT("CollisionEnabled") }, OutStep.Binding, OutReason);
-		}
-
-		if (FieldName == TEXT("collision_profile_name"))
-		{
-			return TryResolvePropertyBinding(ComponentObject, { TEXT("BodyInstance"), TEXT("CollisionProfileName") }, OutStep.Binding, OutReason);
-		}
-
-		if (FieldName == TEXT("can_character_step_up_on"))
-		{
-			return TryResolvePropertyBinding(ComponentObject, { TEXT("CanCharacterStepUpOn") }, OutStep.Binding, OutReason);
-		}
-
-		if (FieldName == TEXT("target_arm_length"))
-		{
-			if (!ComponentObject->IsA<USpringArmComponent>())
-			{
-				OutReason = TEXT("Field 'target_arm_length' is only writable on SpringArmComponent.");
-				return false;
-			}
-			return TryResolvePropertyBinding(ComponentObject, { TEXT("TargetArmLength") }, OutStep.Binding, OutReason);
-		}
-
-		if (FieldName == TEXT("max_walk_speed"))
-		{
-			if (!ComponentObject->IsA<UCharacterMovementComponent>())
-			{
-				OutReason = TEXT("Field 'max_walk_speed' is only writable on CharacterMovementComponent.");
-				return false;
-			}
-			return TryResolvePropertyBinding(ComponentObject, { TEXT("MaxWalkSpeed") }, OutStep.Binding, OutReason);
-		}
-
-		OutReason = FString::Printf(TEXT("Component field '%s' is not writable."), *FieldName);
-		return false;
+		return TryResolveBlueprintComponentFieldBinding(ComponentObject, FieldName, OutStep.Binding, OutReason);
 	}
 
 	bool TryBuildPatchStep(
@@ -2257,6 +2557,1293 @@ namespace
 		return true;
 	}
 
+	bool TryFindComponentSnapshotEntry(
+		const TArray<TSharedPtr<FJsonValue>>& Components,
+		const FString& ComponentId,
+		int32& OutIndex,
+		TSharedPtr<FJsonObject>& OutComponentObject)
+	{
+		OutIndex = INDEX_NONE;
+		OutComponentObject.Reset();
+
+		for (int32 Index = 0; Index < Components.Num(); ++Index)
+		{
+			const TSharedPtr<FJsonValue>& Entry = Components[Index];
+			if (!Entry.IsValid() || Entry->Type != EJson::Object)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject> ComponentObject = Entry->AsObject();
+			FString EntryId;
+			if (ComponentObject.IsValid() && ComponentObject->TryGetStringField(TEXT("id"), EntryId) && EntryId == ComponentId)
+			{
+				OutIndex = Index;
+				OutComponentObject = ComponentObject;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool TryCloneBlueprintComponentArray(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		TArray<TSharedPtr<FJsonValue>>& OutComponents,
+		FString& OutReason)
+	{
+		OutComponents.Reset();
+
+		const TArray<TSharedPtr<FJsonValue>>* Components = nullptr;
+		if (!Snapshot.IsValid() || !Snapshot->TryGetArrayField(TEXT("components"), Components) || Components == nullptr)
+		{
+			OutReason = TEXT("Blueprint snapshot is missing the components array.");
+			return false;
+		}
+
+		OutComponents.Reserve(Components->Num());
+		for (const TSharedPtr<FJsonValue>& Entry : *Components)
+		{
+			OutComponents.Add(CloneJsonValue(Entry));
+		}
+
+		return true;
+	}
+
+	void SortBlueprintComponentSnapshotArray(TArray<TSharedPtr<FJsonValue>>& Components)
+	{
+		Algo::Sort(Components, [](const TSharedPtr<FJsonValue>& Left, const TSharedPtr<FJsonValue>& Right)
+		{
+			const TSharedPtr<FJsonObject> LeftObject = Left.IsValid() && Left->Type == EJson::Object ? Left->AsObject() : nullptr;
+			const TSharedPtr<FJsonObject> RightObject = Right.IsValid() && Right->Type == EJson::Object ? Right->AsObject() : nullptr;
+
+			FString LeftId;
+			FString RightId;
+			if (LeftObject.IsValid())
+			{
+				LeftObject->TryGetStringField(TEXT("id"), LeftId);
+			}
+			if (RightObject.IsValid())
+			{
+				RightObject->TryGetStringField(TEXT("id"), RightId);
+			}
+			return LeftId < RightId;
+		});
+	}
+
+	FString GetComponentSnapshotStringFieldOrDefault(const TSharedPtr<FJsonObject>& ComponentObject, const FString& FieldName, const FString& DefaultValue = FString())
+	{
+		FString Value;
+		return ComponentObject.IsValid() && ComponentObject->TryGetStringField(FieldName, Value) ? Value : DefaultValue;
+	}
+
+	bool GetComponentSnapshotBoolFieldOrDefault(const TSharedPtr<FJsonObject>& ComponentObject, const FString& FieldName, bool bDefaultValue = false)
+	{
+		bool bValue = bDefaultValue;
+		if (ComponentObject.IsValid())
+		{
+			ComponentObject->TryGetBoolField(FieldName, bValue);
+		}
+		return bValue;
+	}
+
+	void GetComponentSnapshotChildIds(const TSharedPtr<FJsonObject>& ComponentObject, TArray<FString>& OutChildIds)
+	{
+		if (!TryGetOrderedStringArrayField(ComponentObject, TEXT("child_ids"), OutChildIds))
+		{
+			OutChildIds.Reset();
+		}
+	}
+
+	void ApplyAttachmentFieldsToComponentSnapshotObject(
+		const TSharedPtr<FJsonObject>& ComponentObject,
+		const FString& ParentId,
+		const FString& AttachSocket,
+		const bool bIsRoot)
+	{
+		if (!ComponentObject.IsValid())
+		{
+			return;
+		}
+
+		ComponentObject->SetStringField(TEXT("parent_id"), ParentId);
+		ComponentObject->SetStringField(TEXT("attach_socket"), AttachSocket);
+		ComponentObject->SetBoolField(TEXT("is_root"), bIsRoot);
+	}
+
+	TSharedPtr<FJsonValue> BuildBlueprintComponentAttachmentValue(const FString& ParentId, const FString& AttachSocket, const bool bIsRoot)
+	{
+		TSharedPtr<FJsonObject> AttachmentObject = MakeShared<FJsonObject>();
+		AttachmentObject->SetStringField(TEXT("parent_id"), ParentId);
+		AttachmentObject->SetStringField(TEXT("attach_socket"), AttachSocket);
+		AttachmentObject->SetBoolField(TEXT("is_root"), bIsRoot);
+		return MakeShared<FJsonValueObject>(AttachmentObject);
+	}
+
+	bool TryFindBlueprintRootSceneComponentIdInSnapshot(const TSharedPtr<FJsonObject>& Snapshot, FString& OutRootComponentId)
+	{
+		OutRootComponentId.Reset();
+
+		const TArray<TSharedPtr<FJsonValue>>* Components = nullptr;
+		if (!Snapshot.IsValid() || !Snapshot->TryGetArrayField(TEXT("components"), Components) || Components == nullptr)
+		{
+			return false;
+		}
+
+		for (const TSharedPtr<FJsonValue>& Entry : *Components)
+		{
+			if (!Entry.IsValid() || Entry->Type != EJson::Object)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject> ComponentObject = Entry->AsObject();
+			if (!GetComponentSnapshotBoolFieldOrDefault(ComponentObject, TEXT("is_scene_component"), false))
+			{
+				continue;
+			}
+
+			FString ComponentId;
+			if (!ComponentObject.IsValid() || !ComponentObject->TryGetStringField(TEXT("id"), ComponentId) || ComponentId.IsEmpty())
+			{
+				continue;
+			}
+
+			if (GetComponentSnapshotBoolFieldOrDefault(ComponentObject, TEXT("is_root"), false) ||
+				GetComponentSnapshotStringFieldOrDefault(ComponentObject, TEXT("parent_id")).IsEmpty())
+			{
+				OutRootComponentId = ComponentId;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool WouldCreateBlueprintComponentCycleInSnapshot(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& ComponentId,
+		const FString& NewParentId)
+	{
+		if (NewParentId.IsEmpty())
+		{
+			return false;
+		}
+
+		FString Cursor = NewParentId;
+		for (int32 GuardIndex = 0; GuardIndex < 256 && !Cursor.IsEmpty(); ++GuardIndex)
+		{
+			if (Cursor == ComponentId)
+			{
+				return true;
+			}
+
+			TSharedPtr<FJsonObject> CursorObject;
+			if (!TryFindComponentSnapshotObject(Snapshot, Cursor, CursorObject))
+			{
+				return false;
+			}
+
+			Cursor = GetComponentSnapshotStringFieldOrDefault(CursorObject, TEXT("parent_id"));
+		}
+
+		return false;
+	}
+
+	bool TryBuildSyntheticDefaultSceneRootSnapshotObject(TSharedPtr<FJsonObject>& OutComponentObject, FString& OutReason)
+	{
+		OutComponentObject = MakeShared<FJsonObject>();
+
+		TSharedPtr<FJsonObject> PropertiesObject;
+		if (!TryBuildBlueprintComponentPropertiesObject(Cast<UActorComponent>(USceneComponent::StaticClass()->GetDefaultObject()), PropertiesObject, OutReason))
+		{
+			return false;
+		}
+
+		OutComponentObject->SetStringField(TEXT("id"), TEXT("DefaultSceneRoot"));
+		OutComponentObject->SetStringField(TEXT("display_name"), TEXT("DefaultSceneRoot"));
+		OutComponentObject->SetStringField(TEXT("class"), USceneComponent::StaticClass()->GetPathName());
+		OutComponentObject->SetStringField(TEXT("origin"), TEXT("blueprint_defined"));
+		OutComponentObject->SetStringField(TEXT("parent_id"), FString());
+		OutComponentObject->SetStringField(TEXT("attach_socket"), TEXT("None"));
+		OutComponentObject->SetBoolField(TEXT("is_scene_component"), true);
+		OutComponentObject->SetBoolField(TEXT("is_root"), true);
+		OutComponentObject->SetBoolField(TEXT("can_delete"), false);
+		OutComponentObject->SetBoolField(TEXT("can_reparent"), true);
+		SetOrderedStringArrayField(OutComponentObject, TEXT("child_ids"), TArray<FString>());
+		OutComponentObject->SetObjectField(TEXT("properties"), PropertiesObject);
+		return true;
+	}
+
+	bool TryParseBlueprintComponentPropertyAssignments(
+		const TSharedPtr<FJsonObject>& DefinitionObject,
+		UClass* ComponentClass,
+		TArray<FUnrealAssistantBlueprintComponentPropertyAssignment>& OutAssignments,
+		FString& OutReason)
+	{
+		OutAssignments.Reset();
+
+		const TSharedPtr<FJsonObject>* PropertiesObject = nullptr;
+		if (!DefinitionObject.IsValid() || !DefinitionObject->TryGetObjectField(TEXT("properties"), PropertiesObject) || PropertiesObject == nullptr || !PropertiesObject->IsValid())
+		{
+			return true;
+		}
+
+		UObject* ComponentCDO = ComponentClass != nullptr ? ComponentClass->GetDefaultObject() : nullptr;
+		if (ComponentCDO == nullptr)
+		{
+			OutReason = TEXT("Component class default object is unavailable.");
+			return false;
+		}
+
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*PropertiesObject)->Values)
+		{
+			FUnrealAssistantResolvedBinding Binding;
+			if (!TryResolveBlueprintComponentFieldBinding(ComponentCDO, Pair.Key, Binding, OutReason))
+			{
+				return false;
+			}
+
+			TSharedPtr<FJsonValue> CanonicalValue;
+			if (!TryCanonicalizeValue(Binding, Pair.Value, CanonicalValue, OutReason))
+			{
+				return false;
+			}
+
+			OutAssignments.Add({ Pair.Key, CanonicalValue });
+		}
+
+		Algo::Sort(OutAssignments, [](const FUnrealAssistantBlueprintComponentPropertyAssignment& Left, const FUnrealAssistantBlueprintComponentPropertyAssignment& Right)
+		{
+			return Left.FieldName < Right.FieldName;
+		});
+		return true;
+	}
+
+	bool TryBuildBlueprintComponentStructureValue(
+		const FUnrealAssistantBlueprintComponentStructureStep& Step,
+		TSharedPtr<FJsonValue>& OutValue,
+		FString& OutReason)
+	{
+		OutValue.Reset();
+
+		UObject* ComponentCDOObject = Step.ComponentClass != nullptr ? Step.ComponentClass->GetDefaultObject() : nullptr;
+		UActorComponent* ComponentCDO = Cast<UActorComponent>(ComponentCDOObject);
+		if (ComponentCDO == nullptr)
+		{
+			OutReason = TEXT("Component class default object is unavailable.");
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> PropertiesObject;
+		if (!TryBuildBlueprintComponentPropertiesObject(ComponentCDO, PropertiesObject, OutReason))
+		{
+			return false;
+		}
+
+		for (const FUnrealAssistantBlueprintComponentPropertyAssignment& Assignment : Step.PropertyAssignments)
+		{
+			PropertiesObject->SetField(Assignment.FieldName, CloneJsonValue(Assignment.Value));
+		}
+
+		TSharedPtr<FJsonObject> ComponentObject = MakeShared<FJsonObject>();
+		ComponentObject->SetStringField(TEXT("id"), Step.ComponentId);
+		ComponentObject->SetStringField(TEXT("display_name"), Step.ComponentId);
+		ComponentObject->SetStringField(TEXT("class"), Step.ClassPath);
+		ComponentObject->SetStringField(TEXT("origin"), TEXT("blueprint_defined"));
+		ComponentObject->SetStringField(TEXT("parent_id"), Step.ParentId);
+		ComponentObject->SetStringField(TEXT("attach_socket"), Step.AttachSocket);
+		ComponentObject->SetBoolField(TEXT("is_scene_component"), Step.bIsSceneComponent);
+		ComponentObject->SetBoolField(TEXT("is_root"), Step.bIsSceneComponent && Step.ParentId.IsEmpty());
+		ComponentObject->SetBoolField(TEXT("can_delete"), true);
+		ComponentObject->SetBoolField(TEXT("can_reparent"), Step.bIsSceneComponent);
+		SetOrderedStringArrayField(ComponentObject, TEXT("child_ids"), TArray<FString>());
+		ComponentObject->SetObjectField(TEXT("properties"), PropertiesObject);
+
+		OutValue = MakeShared<FJsonValueObject>(ComponentObject);
+		return true;
+	}
+
+	bool TryParseBlueprintComponentDefinition(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& WorkingSnapshot,
+		const TSharedPtr<FJsonValue>& DefinitionValue,
+		FUnrealAssistantBlueprintComponentStructureStep& OutStep,
+		FUnrealAssistantCommandError& OutError)
+	{
+		if (!DefinitionValue.IsValid() || DefinitionValue->Type != EJson::Object)
+		{
+			OutError = MakePatchError(
+				TEXT("INVALID_REQUEST"),
+				TEXT("Blueprint component add/replace requires an object value with at least a class field."),
+				AssetData.PackageName.ToString(),
+				OutStep.Path);
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> DefinitionObject = DefinitionValue->AsObject();
+		FString InputClassPath;
+		if (!DefinitionObject.IsValid() || !DefinitionObject->TryGetStringField(TEXT("class"), InputClassPath))
+		{
+			OutError = MakePatchError(
+				TEXT("INVALID_REQUEST"),
+				TEXT("Blueprint component definition is missing the class field."),
+				AssetData.PackageName.ToString(),
+				OutStep.Path);
+			return false;
+		}
+
+		FString ResolveReason;
+		if (!TryResolveBlueprintComponentClass(InputClassPath, OutStep.ComponentClass, OutStep.ClassPath, ResolveReason))
+		{
+			OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ResolveReason, AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		OutStep.bIsSceneComponent = OutStep.ComponentClass->IsChildOf(USceneComponent::StaticClass());
+
+		auto ParseOptionalStringField = [&DefinitionObject](const FString& FieldName, FString& OutString, bool& bWasSpecified) -> bool
+		{
+			OutString.Reset();
+			bWasSpecified = false;
+
+			const TSharedPtr<FJsonValue>* FieldValue = DefinitionObject.IsValid() ? DefinitionObject->Values.Find(FieldName) : nullptr;
+			if (FieldValue == nullptr)
+			{
+				return true;
+			}
+
+			bWasSpecified = true;
+			if (!FieldValue->IsValid() || (*FieldValue)->Type == EJson::Null)
+			{
+				return true;
+			}
+
+			return (*FieldValue)->TryGetString(OutString);
+		};
+
+		bool bHasParentField = false;
+		if (!ParseOptionalStringField(TEXT("parent_id"), OutStep.ParentId, bHasParentField))
+		{
+			OutError = MakePatchError(TEXT("TYPE_MISMATCH"), TEXT("Blueprint component parent_id must be a string or null."), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		bool bHasAttachSocketField = false;
+		if (!ParseOptionalStringField(TEXT("attach_socket"), OutStep.AttachSocket, bHasAttachSocketField))
+		{
+			OutError = MakePatchError(TEXT("TYPE_MISMATCH"), TEXT("Blueprint component attach_socket must be a string or null."), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+		OutStep.AttachSocket = CanonicalizeBlueprintAttachSocket(OutStep.AttachSocket);
+
+		if (!OutStep.bIsSceneComponent)
+		{
+			if (!OutStep.ParentId.IsEmpty() || !OutStep.AttachSocket.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("Only SceneComponent-derived Blueprint components can declare parent_id or attach_socket."), AssetData.PackageName.ToString(), OutStep.Path);
+				return false;
+			}
+		}
+		else if (!bHasParentField)
+		{
+			FString RootComponentId;
+			if (TryFindBlueprintRootSceneComponentIdInSnapshot(WorkingSnapshot, RootComponentId) && RootComponentId != OutStep.ComponentId)
+			{
+				OutStep.ParentId = RootComponentId;
+			}
+		}
+
+		if (OutStep.ComponentId == OutStep.ParentId && !OutStep.ParentId.IsEmpty())
+		{
+			OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("Blueprint components cannot be parented to themselves."), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		if (!OutStep.ParentId.IsEmpty())
+		{
+			TSharedPtr<FJsonObject> ParentObject;
+			if (!TryFindComponentSnapshotObject(WorkingSnapshot, OutStep.ParentId, ParentObject))
+			{
+				OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("Parent component '%s' was not found in the Blueprint snapshot."), *OutStep.ParentId), AssetData.PackageName.ToString(), OutStep.Path);
+				return false;
+			}
+
+			if (!GetComponentSnapshotBoolFieldOrDefault(ParentObject, TEXT("is_scene_component"), false))
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), FString::Printf(TEXT("Parent component '%s' is not a SceneComponent and cannot accept attached children."), *OutStep.ParentId), AssetData.PackageName.ToString(), OutStep.Path);
+				return false;
+			}
+		}
+
+		if (!OutStep.AttachSocket.Equals(TEXT("None"), ESearchCase::IgnoreCase) && OutStep.ParentId.IsEmpty())
+		{
+			OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("attach_socket can only be provided when parent_id resolves to a SceneComponent."), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		if (!TryParseBlueprintComponentPropertyAssignments(DefinitionObject, OutStep.ComponentClass, OutStep.PropertyAssignments, ResolveReason))
+		{
+			OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ResolveReason, AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		if (!TryBuildBlueprintComponentStructureValue(OutStep, OutStep.NewValue, ResolveReason))
+		{
+			OutError = MakePatchError(TEXT("INTERNAL_ERROR"), ResolveReason, AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryParseBlueprintComponentAttachmentValue(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& WorkingSnapshot,
+		const FString& ComponentId,
+		const TSharedPtr<FJsonObject>& ExistingComponentObject,
+		const TSharedPtr<FJsonValue>& AttachmentValue,
+		FUnrealAssistantBlueprintComponentStructureStep& OutStep,
+		FUnrealAssistantCommandError& OutError,
+		FString& OutWarning)
+	{
+		OutWarning.Reset();
+		if (!AttachmentValue.IsValid() || AttachmentValue->Type != EJson::Object)
+		{
+			OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("Blueprint component attachment replace requires an object value."), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		if (!GetComponentSnapshotBoolFieldOrDefault(ExistingComponentObject, TEXT("is_scene_component"), false))
+		{
+			OutError = MakePatchError(TEXT("INVALID_REQUEST"), FString::Printf(TEXT("Component '%s' is not a SceneComponent and does not support attachment edits."), *ComponentId), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		if (!GetComponentSnapshotBoolFieldOrDefault(ExistingComponentObject, TEXT("can_reparent"), true))
+		{
+			OutError = MakePatchError(TEXT("INVALID_REQUEST"), FString::Printf(TEXT("Component '%s' cannot be reparented."), *ComponentId), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> AttachmentObject = AttachmentValue->AsObject();
+		OutStep.ParentId = GetComponentSnapshotStringFieldOrDefault(ExistingComponentObject, TEXT("parent_id"));
+		OutStep.AttachSocket = CanonicalizeBlueprintAttachSocket(GetComponentSnapshotStringFieldOrDefault(ExistingComponentObject, TEXT("attach_socket")));
+
+		auto TryReadOptionalStringField = [&AttachmentObject](const FString& FieldName, FString& InOutValue, FString& OutFailureReason) -> bool
+		{
+			const TSharedPtr<FJsonValue>* FieldValue = AttachmentObject.IsValid() ? AttachmentObject->Values.Find(FieldName) : nullptr;
+			if (FieldValue == nullptr)
+			{
+				return true;
+			}
+			if (!FieldValue->IsValid() || (*FieldValue)->Type == EJson::Null)
+			{
+				InOutValue.Reset();
+				return true;
+			}
+			if (!(*FieldValue)->TryGetString(InOutValue))
+			{
+				OutFailureReason = FString::Printf(TEXT("Blueprint component attachment field '%s' must be a string or null."), *FieldName);
+				return false;
+			}
+			return true;
+		};
+
+		FString ReadReason;
+		if (!TryReadOptionalStringField(TEXT("parent_id"), OutStep.ParentId, ReadReason) ||
+			!TryReadOptionalStringField(TEXT("attach_socket"), OutStep.AttachSocket, ReadReason))
+		{
+			OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ReadReason, AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+		OutStep.AttachSocket = CanonicalizeBlueprintAttachSocket(OutStep.AttachSocket);
+
+		if (!OutStep.ParentId.IsEmpty())
+		{
+			if (OutStep.ParentId == ComponentId)
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("Blueprint components cannot be parented to themselves."), AssetData.PackageName.ToString(), OutStep.Path);
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> ParentObject;
+			if (!TryFindComponentSnapshotObject(WorkingSnapshot, OutStep.ParentId, ParentObject))
+			{
+				OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("Parent component '%s' was not found in the Blueprint snapshot."), *OutStep.ParentId), AssetData.PackageName.ToString(), OutStep.Path);
+				return false;
+			}
+
+			if (!GetComponentSnapshotBoolFieldOrDefault(ParentObject, TEXT("is_scene_component"), false))
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), FString::Printf(TEXT("Parent component '%s' is not a SceneComponent and cannot accept attached children."), *OutStep.ParentId), AssetData.PackageName.ToString(), OutStep.Path);
+				return false;
+			}
+		}
+		else if (!OutStep.AttachSocket.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+		{
+			OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("attach_socket can only be set when parent_id resolves to a SceneComponent."), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		if (WouldCreateBlueprintComponentCycleInSnapshot(WorkingSnapshot, ComponentId, OutStep.ParentId))
+		{
+			OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("Blueprint component attachment would create a cycle in the component tree."), AssetData.PackageName.ToString(), OutStep.Path);
+			return false;
+		}
+
+		OutStep.NewValue = BuildBlueprintComponentAttachmentValue(OutStep.ParentId, OutStep.AttachSocket, OutStep.ParentId.IsEmpty());
+		if (AreJsonValuesEqual(OutStep.OldValue, OutStep.NewValue))
+		{
+			OutWarning = FString::Printf(TEXT("Blueprint component '%s' already matches the requested attachment."), *ComponentId);
+		}
+
+		return true;
+	}
+
+	bool TryBuildComponentStructureStep(
+		const FAssetData& AssetData,
+		UBlueprint* Blueprint,
+		const TSharedPtr<FJsonObject>& WorkingSnapshot,
+		const FUnrealAssistantPatchOperation& Operation,
+		FUnrealAssistantBlueprintComponentStructureStep& OutStep,
+		FUnrealAssistantCommandError& OutError,
+		FString& OutWarning)
+	{
+		OutStep = {};
+		OutWarning.Reset();
+
+		const FString AssetPath = AssetData.PackageName.ToString();
+		const FString NormalizedOp = Operation.Op.TrimStartAndEnd().ToLower();
+		const TArray<FString> Tokens = TokenizePatchPath(Operation.Path);
+		if (Tokens.IsEmpty())
+		{
+			OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), TEXT("Blueprint component structure patch path is empty."), AssetPath, Operation.Path);
+			return false;
+		}
+
+		if (Tokens.Num() == 2 && Tokens[0] == TEXT("components"))
+		{
+			if (NormalizedOp != TEXT("add") && NormalizedOp != TEXT("remove") && NormalizedOp != TEXT("replace"))
+			{
+				OutError = MakePatchError(TEXT("UNSUPPORTED_OPERATION"), FString::Printf(TEXT("Blueprint component structure patch operation '%s' is not supported."), *Operation.Op), AssetPath, Operation.Path, TEXT("Use add/remove/replace on /components/<component>."));
+				return false;
+			}
+
+			OutStep.TargetKind = EUnrealAssistantBlueprintComponentStructureTargetKind::Component;
+			OutStep.Op = NormalizedOp;
+			OutStep.Path = Operation.Path;
+			OutStep.ComponentId = Tokens[1];
+
+			TSharedPtr<FJsonObject> ExistingComponentObject;
+			const bool bComponentExists = TryFindComponentSnapshotObject(WorkingSnapshot, OutStep.ComponentId, ExistingComponentObject);
+
+			if (NormalizedOp == TEXT("remove"))
+			{
+				if (!bComponentExists)
+				{
+					OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("Blueprint component '%s' was not found."), *OutStep.ComponentId), AssetPath, Operation.Path);
+					return false;
+				}
+
+				if (!GetComponentSnapshotBoolFieldOrDefault(ExistingComponentObject, TEXT("can_delete"), true))
+				{
+					OutError = MakePatchError(TEXT("INVALID_REQUEST"), FString::Printf(TEXT("Blueprint component '%s' cannot be deleted."), *OutStep.ComponentId), AssetPath, Operation.Path);
+					return false;
+				}
+
+				OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingComponentObject));
+				OutStep.NewValue = MakeShared<FJsonValueNull>();
+				return true;
+			}
+
+			if (!Operation.Value.IsValid())
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("Blueprint component add/replace requires an object value."), AssetPath, Operation.Path);
+				return false;
+			}
+
+			if (NormalizedOp == TEXT("add") && bComponentExists)
+			{
+				OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("Blueprint component '%s' already exists."), *OutStep.ComponentId), AssetPath, Operation.Path, TEXT("Use /components/<component>/attachment for parent changes, or /components/<component>/properties/<field> for property edits."));
+				return false;
+			}
+
+			if (NormalizedOp == TEXT("replace") && bComponentExists)
+			{
+				OutError = MakePatchError(TEXT("UNSUPPORTED_OPERATION"), FString::Printf(TEXT("Blueprint component replace for existing component '%s' is not supported yet."), *OutStep.ComponentId), AssetPath, Operation.Path, TEXT("Use /components/<component>/attachment for topology changes, /components/<component>/properties/<field> for property changes, or remove then recreate the component."));
+				return false;
+			}
+
+			FString NameReason;
+			if (!TryValidateBlueprintComponentName(Blueprint, OutStep.ComponentId, NameReason))
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), NameReason, AssetPath, Operation.Path);
+				return false;
+			}
+
+			if (!TryParseBlueprintComponentDefinition(AssetData, WorkingSnapshot, Operation.Value, OutStep, OutError))
+			{
+				return false;
+			}
+
+			if (bComponentExists)
+			{
+				OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingComponentObject));
+			}
+			else
+			{
+				OutStep.OldValue = MakeShared<FJsonValueNull>();
+			}
+			return true;
+		}
+
+		if (Tokens.Num() == 3 && Tokens[0] == TEXT("components") && Tokens[2] == TEXT("attachment"))
+		{
+			if (NormalizedOp != TEXT("replace"))
+			{
+				OutError = MakePatchError(TEXT("UNSUPPORTED_OPERATION"), TEXT("Blueprint component attachment routes currently support replace only."), AssetPath, Operation.Path, TEXT("Use replace on /components/<component>/attachment."));
+				return false;
+			}
+
+			OutStep.TargetKind = EUnrealAssistantBlueprintComponentStructureTargetKind::Attachment;
+			OutStep.Op = NormalizedOp;
+			OutStep.Path = Operation.Path;
+			OutStep.ComponentId = Tokens[1];
+
+			TSharedPtr<FJsonObject> ExistingComponentObject;
+			if (!TryFindComponentSnapshotObject(WorkingSnapshot, OutStep.ComponentId, ExistingComponentObject))
+			{
+				OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("Blueprint component '%s' was not found."), *OutStep.ComponentId), AssetPath, Operation.Path);
+				return false;
+			}
+
+			OutStep.OldValue = BuildBlueprintComponentAttachmentValue(
+				GetComponentSnapshotStringFieldOrDefault(ExistingComponentObject, TEXT("parent_id")),
+				GetComponentSnapshotStringFieldOrDefault(ExistingComponentObject, TEXT("attach_socket")),
+				GetComponentSnapshotBoolFieldOrDefault(ExistingComponentObject, TEXT("is_root"), false));
+
+			return TryParseBlueprintComponentAttachmentValue(AssetData, WorkingSnapshot, OutStep.ComponentId, ExistingComponentObject, Operation.Value, OutStep, OutError, OutWarning);
+		}
+
+		OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), TEXT("Blueprint component structure patch paths must use /components/<component> or /components/<component>/attachment."), AssetPath, Operation.Path);
+		return false;
+	}
+
+	bool ApplyComponentStructureStepToSnapshot(
+		const FUnrealAssistantBlueprintComponentStructureStep& Step,
+		const TSharedPtr<FJsonObject>& Snapshot,
+		FString& OutReason)
+	{
+		TArray<TSharedPtr<FJsonValue>> Components;
+		if (!TryCloneBlueprintComponentArray(Snapshot, Components, OutReason))
+		{
+			return false;
+		}
+
+		int32 ComponentIndex = INDEX_NONE;
+		TSharedPtr<FJsonObject> ComponentObject;
+		const bool bFoundComponent = TryFindComponentSnapshotEntry(Components, Step.ComponentId, ComponentIndex, ComponentObject);
+
+		if (Step.TargetKind == EUnrealAssistantBlueprintComponentStructureTargetKind::Attachment)
+		{
+			if (!bFoundComponent || !ComponentObject.IsValid())
+			{
+				OutReason = FString::Printf(TEXT("Snapshot component '%s' was not found."), *Step.ComponentId);
+				return false;
+			}
+
+			const FString OldParentId = GetComponentSnapshotStringFieldOrDefault(ComponentObject, TEXT("parent_id"));
+			if (!OldParentId.IsEmpty())
+			{
+				int32 OldParentIndex = INDEX_NONE;
+				TSharedPtr<FJsonObject> OldParentObject;
+				if (TryFindComponentSnapshotEntry(Components, OldParentId, OldParentIndex, OldParentObject) && OldParentObject.IsValid())
+				{
+					TArray<FString> ChildIds;
+					GetComponentSnapshotChildIds(OldParentObject, ChildIds);
+					ChildIds.RemoveSingle(Step.ComponentId);
+					SetOrderedStringArrayField(OldParentObject, TEXT("child_ids"), ChildIds);
+				}
+			}
+
+			if (!Step.ParentId.IsEmpty())
+			{
+				int32 NewParentIndex = INDEX_NONE;
+				TSharedPtr<FJsonObject> NewParentObject;
+				if (!TryFindComponentSnapshotEntry(Components, Step.ParentId, NewParentIndex, NewParentObject) || !NewParentObject.IsValid())
+				{
+					OutReason = FString::Printf(TEXT("Snapshot parent component '%s' was not found."), *Step.ParentId);
+					return false;
+				}
+
+				TArray<FString> ChildIds;
+				GetComponentSnapshotChildIds(NewParentObject, ChildIds);
+				if (!ChildIds.Contains(Step.ComponentId))
+				{
+					ChildIds.Add(Step.ComponentId);
+				}
+				SetOrderedStringArrayField(NewParentObject, TEXT("child_ids"), ChildIds);
+			}
+
+			ApplyAttachmentFieldsToComponentSnapshotObject(ComponentObject, Step.ParentId, Step.AttachSocket, GetComponentSnapshotBoolFieldOrDefault(ComponentObject, TEXT("is_scene_component"), false) && Step.ParentId.IsEmpty());
+			SortBlueprintComponentSnapshotArray(Components);
+			Snapshot->SetArrayField(TEXT("components"), Components);
+			return true;
+		}
+
+		if (Step.Op == TEXT("remove"))
+		{
+			if (!bFoundComponent || !ComponentObject.IsValid())
+			{
+				OutReason = FString::Printf(TEXT("Snapshot component '%s' was not found."), *Step.ComponentId);
+				return false;
+			}
+
+			const FString ParentId = GetComponentSnapshotStringFieldOrDefault(ComponentObject, TEXT("parent_id"));
+			const bool bIsRoot = GetComponentSnapshotBoolFieldOrDefault(ComponentObject, TEXT("is_root"), false);
+			TArray<FString> ChildIds;
+			GetComponentSnapshotChildIds(ComponentObject, ChildIds);
+
+			if (!ParentId.IsEmpty())
+			{
+				int32 ParentIndex = INDEX_NONE;
+				TSharedPtr<FJsonObject> ParentObject;
+				if (TryFindComponentSnapshotEntry(Components, ParentId, ParentIndex, ParentObject) && ParentObject.IsValid())
+				{
+					TArray<FString> ParentChildIds;
+					GetComponentSnapshotChildIds(ParentObject, ParentChildIds);
+					const int32 InsertIndex = ParentChildIds.Find(Step.ComponentId);
+					ParentChildIds.RemoveSingle(Step.ComponentId);
+					if (ChildIds.Num() > 0)
+					{
+						const int32 TargetIndex = InsertIndex == INDEX_NONE ? ParentChildIds.Num() : InsertIndex;
+						ParentChildIds.Insert(ChildIds, TargetIndex);
+					}
+					SetOrderedStringArrayField(ParentObject, TEXT("child_ids"), ParentChildIds);
+				}
+
+				for (const FString& ChildId : ChildIds)
+				{
+					int32 ChildIndex = INDEX_NONE;
+					TSharedPtr<FJsonObject> ChildObject;
+					if (TryFindComponentSnapshotEntry(Components, ChildId, ChildIndex, ChildObject) && ChildObject.IsValid())
+					{
+						ApplyAttachmentFieldsToComponentSnapshotObject(ChildObject, ParentId, GetComponentSnapshotStringFieldOrDefault(ChildObject, TEXT("attach_socket")), false);
+					}
+				}
+			}
+			else if (bIsRoot)
+			{
+				if (ChildIds.Num() > 0)
+				{
+					const FString PromotedChildId = ChildIds[0];
+					int32 PromotedChildIndex = INDEX_NONE;
+					TSharedPtr<FJsonObject> PromotedChildObject;
+					if (!TryFindComponentSnapshotEntry(Components, PromotedChildId, PromotedChildIndex, PromotedChildObject) || !PromotedChildObject.IsValid())
+					{
+						OutReason = FString::Printf(TEXT("Promoted child '%s' was not found in the snapshot."), *PromotedChildId);
+						return false;
+					}
+
+					TArray<FString> PromotedChildIds;
+					GetComponentSnapshotChildIds(PromotedChildObject, PromotedChildIds);
+					for (int32 Index = 1; Index < ChildIds.Num(); ++Index)
+					{
+						PromotedChildIds.Add(ChildIds[Index]);
+					}
+					SetOrderedStringArrayField(PromotedChildObject, TEXT("child_ids"), PromotedChildIds);
+					ApplyAttachmentFieldsToComponentSnapshotObject(PromotedChildObject, FString(), GetComponentSnapshotStringFieldOrDefault(PromotedChildObject, TEXT("attach_socket")), true);
+
+					for (int32 Index = 1; Index < ChildIds.Num(); ++Index)
+					{
+						int32 ChildIndex = INDEX_NONE;
+						TSharedPtr<FJsonObject> ChildObject;
+						if (TryFindComponentSnapshotEntry(Components, ChildIds[Index], ChildIndex, ChildObject) && ChildObject.IsValid())
+						{
+							ApplyAttachmentFieldsToComponentSnapshotObject(ChildObject, PromotedChildId, GetComponentSnapshotStringFieldOrDefault(ChildObject, TEXT("attach_socket")), false);
+						}
+					}
+				}
+				else
+				{
+					int32 DefaultRootIndex = INDEX_NONE;
+					TSharedPtr<FJsonObject> DefaultRootObject;
+					if (TryFindComponentSnapshotEntry(Components, TEXT("DefaultSceneRoot"), DefaultRootIndex, DefaultRootObject) && DefaultRootObject.IsValid())
+					{
+						ApplyAttachmentFieldsToComponentSnapshotObject(DefaultRootObject, FString(), FString(), true);
+					}
+					else
+					{
+						TSharedPtr<FJsonObject> SyntheticDefaultRoot;
+						if (!TryBuildSyntheticDefaultSceneRootSnapshotObject(SyntheticDefaultRoot, OutReason))
+						{
+							return false;
+						}
+						Components.Add(MakeShared<FJsonValueObject>(SyntheticDefaultRoot));
+					}
+				}
+			}
+
+			Components.RemoveAt(ComponentIndex);
+			SortBlueprintComponentSnapshotArray(Components);
+			Snapshot->SetArrayField(TEXT("components"), Components);
+			return true;
+		}
+
+		if (!Step.NewValue.IsValid() || Step.NewValue->Type != EJson::Object)
+		{
+			OutReason = TEXT("Blueprint component structure step is missing the replacement object.");
+			return false;
+		}
+
+		if (bFoundComponent)
+		{
+			Components[ComponentIndex] = CloneJsonValue(Step.NewValue);
+		}
+		else
+		{
+			Components.Add(CloneJsonValue(Step.NewValue));
+		}
+
+		if (!Step.ParentId.IsEmpty())
+		{
+			int32 ParentIndex = INDEX_NONE;
+			TSharedPtr<FJsonObject> ParentObject;
+			if (!TryFindComponentSnapshotEntry(Components, Step.ParentId, ParentIndex, ParentObject) || !ParentObject.IsValid())
+			{
+				OutReason = FString::Printf(TEXT("Snapshot parent component '%s' was not found."), *Step.ParentId);
+				return false;
+			}
+
+			TArray<FString> ChildIds;
+			GetComponentSnapshotChildIds(ParentObject, ChildIds);
+			if (!ChildIds.Contains(Step.ComponentId))
+			{
+				ChildIds.Add(Step.ComponentId);
+			}
+			SetOrderedStringArrayField(ParentObject, TEXT("child_ids"), ChildIds);
+		}
+
+		SortBlueprintComponentSnapshotArray(Components);
+		Snapshot->SetArrayField(TEXT("components"), Components);
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> BuildComponentStructureDiffObject(const TArray<FUnrealAssistantBlueprintComponentStructureStep>& PatchSteps)
+	{
+		TSharedPtr<FJsonObject> DiffObject = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Changes;
+		Changes.Reserve(PatchSteps.Num());
+
+		for (const FUnrealAssistantBlueprintComponentStructureStep& Step : PatchSteps)
+		{
+			TSharedPtr<FJsonObject> ChangeObject = MakeShared<FJsonObject>();
+			ChangeObject->SetStringField(TEXT("op"), Step.Op);
+			ChangeObject->SetStringField(TEXT("path"), Step.Path);
+			ChangeObject->SetField(TEXT("before"), CloneJsonValue(Step.OldValue));
+			ChangeObject->SetField(TEXT("after"), CloneJsonValue(Step.NewValue));
+			Changes.Add(MakeShared<FJsonValueObject>(ChangeObject));
+		}
+
+		DiffObject->SetNumberField(TEXT("count"), PatchSteps.Num());
+		DiffObject->SetArrayField(TEXT("changes"), Changes);
+		return DiffObject;
+	}
+
+	bool BuildComponentStructurePatchPlan(
+		const FAssetData& AssetData,
+		UBlueprint* Blueprint,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantBlueprintComponentStructureStep>& OutPatchSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutPatchSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TSharedPtr<FJsonObject> WorkingSnapshot = CloneJsonObject(BeforeSnapshot);
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			FUnrealAssistantBlueprintComponentStructureStep Step;
+			FUnrealAssistantCommandError Error;
+			FString Warning;
+			if (!TryBuildComponentStructureStep(AssetData, Blueprint, WorkingSnapshot, Operation, Step, Error, Warning))
+			{
+				OutErrors.Add(MoveTemp(Error));
+				continue;
+			}
+
+			if (!Warning.IsEmpty())
+			{
+				OutWarnings.Add(MoveTemp(Warning));
+				continue;
+			}
+
+			FString ApplyReason;
+			if (!ApplyComponentStructureStepToSnapshot(Step, WorkingSnapshot, ApplyReason))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), Step.Path));
+				continue;
+			}
+
+			OutPatchSteps.Add(MoveTemp(Step));
+		}
+
+		return OutErrors.IsEmpty();
+	}
+
+	bool TryGenerateComponentStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantBlueprintComponentStructureStep>& PatchSteps,
+		TSharedPtr<FJsonObject>& OutPreviewSnapshot,
+		FUnrealAssistantCommandError& OutError)
+	{
+		OutPreviewSnapshot = CloneJsonObject(BeforeSnapshot);
+		for (const FUnrealAssistantBlueprintComponentStructureStep& Step : PatchSteps)
+		{
+			FString ApplyReason;
+			if (!ApplyComponentStructureStepToSnapshot(Step, OutPreviewSnapshot, ApplyReason))
+			{
+				OutError = {
+					TEXT("INTERNAL_ERROR"),
+					ApplyReason,
+					FString(),
+					Step.Path,
+					TEXT("Check the exported Blueprint component snapshot shape for unsupported differences.")
+				};
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryApplyBlueprintComponentPropertyAssignments(
+		UBlueprint* Blueprint,
+		const FString& ComponentId,
+		const TArray<FUnrealAssistantBlueprintComponentPropertyAssignment>& Assignments,
+		FString& OutReason)
+	{
+		if (Assignments.IsEmpty())
+		{
+			return true;
+		}
+
+		UObject* ComponentObject = nullptr;
+		if (!TryFindBlueprintComponent(Blueprint, ComponentId, ComponentObject) || ComponentObject == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Component '%s' was not found on the Blueprint."), *ComponentId);
+			return false;
+		}
+
+		for (const FUnrealAssistantBlueprintComponentPropertyAssignment& Assignment : Assignments)
+		{
+			FUnrealAssistantResolvedBinding Binding;
+			if (!TryResolveBlueprintComponentFieldBinding(ComponentObject, Assignment.FieldName, Binding, OutReason))
+			{
+				return false;
+			}
+
+			if (!TryApplyCanonicalValue(Binding, Assignment.Value, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryApplyBlueprintComponentAttachment(
+		UBlueprint* Blueprint,
+		const FString& ComponentId,
+		const FString& ParentId,
+		const FString& AttachSocket,
+		FString& OutReason)
+	{
+		USubobjectDataSubsystem* SubobjectDataSubsystem = USubobjectDataSubsystem::Get();
+		if (Blueprint == nullptr || SubobjectDataSubsystem == nullptr)
+		{
+			OutReason = TEXT("Blueprint subobject data subsystem is unavailable.");
+			return false;
+		}
+
+		FSubobjectDataHandle RootHandle;
+		FSubobjectDataHandle ComponentHandle;
+		if (!TryFindBlueprintComponentHandle(Blueprint, ComponentId, RootHandle, ComponentHandle, OutReason))
+		{
+			return false;
+		}
+
+		FSubobjectDataHandle DesiredParentHandle = RootHandle;
+		if (!ParentId.IsEmpty())
+		{
+			FSubobjectDataHandle ParentRootHandle;
+			if (!TryFindBlueprintComponentHandle(Blueprint, ParentId, ParentRootHandle, DesiredParentHandle, OutReason))
+			{
+				return false;
+			}
+		}
+
+		if (!SubobjectDataSubsystem->AttachSubobject(DesiredParentHandle, ComponentHandle))
+		{
+			OutReason = FString::Printf(TEXT("Failed to attach Blueprint component '%s'."), *ComponentId);
+			return false;
+		}
+
+		UObject* ComponentObject = nullptr;
+		if (!TryFindBlueprintComponent(Blueprint, ComponentId, ComponentObject))
+		{
+			OutReason = FString::Printf(TEXT("Component '%s' could not be resolved after attachment."), *ComponentId);
+			return false;
+		}
+
+		USceneComponent* SceneComponent = Cast<USceneComponent>(ComponentObject);
+		if (SceneComponent == nullptr)
+		{
+			if (!AttachSocket.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+			{
+				OutReason = TEXT("attach_socket can only be applied to SceneComponents.");
+				return false;
+			}
+			return true;
+		}
+
+		if (!ParentId.IsEmpty())
+		{
+			UObject* ParentObject = nullptr;
+			if (!TryFindBlueprintComponent(Blueprint, ParentId, ParentObject))
+			{
+				OutReason = FString::Printf(TEXT("Parent component '%s' could not be resolved after attachment."), *ParentId);
+				return false;
+			}
+
+			USceneComponent* ParentSceneComponent = Cast<USceneComponent>(ParentObject);
+			if (ParentSceneComponent == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Parent component '%s' is not a SceneComponent."), *ParentId);
+				return false;
+			}
+
+			SceneComponent->Modify();
+			SceneComponent->SetupAttachment(ParentSceneComponent, FName(*AttachSocket));
+		}
+		else if (!AttachSocket.Equals(TEXT("None"), ESearchCase::IgnoreCase))
+		{
+			OutReason = TEXT("attach_socket can only be set when parent_id resolves to a SceneComponent.");
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryApplyComponentStructureStepToLiveBlueprint(
+		UBlueprint* Blueprint,
+		const FUnrealAssistantBlueprintComponentStructureStep& Step,
+		FString& OutReason)
+	{
+		USubobjectDataSubsystem* SubobjectDataSubsystem = USubobjectDataSubsystem::Get();
+		if (Blueprint == nullptr || SubobjectDataSubsystem == nullptr)
+		{
+			OutReason = TEXT("Blueprint subobject data subsystem is unavailable.");
+			return false;
+		}
+
+		Blueprint->Modify();
+
+		if (Step.TargetKind == EUnrealAssistantBlueprintComponentStructureTargetKind::Attachment)
+		{
+			if (!TryApplyBlueprintComponentAttachment(Blueprint, Step.ComponentId, Step.ParentId, Step.AttachSocket, OutReason))
+			{
+				return false;
+			}
+
+			FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+			return true;
+		}
+
+		if (Step.Op == TEXT("remove"))
+		{
+			FSubobjectDataHandle RootHandle;
+			FSubobjectDataHandle ComponentHandle;
+			if (!TryFindBlueprintComponentHandle(Blueprint, Step.ComponentId, RootHandle, ComponentHandle, OutReason))
+			{
+				return false;
+			}
+
+			if (SubobjectDataSubsystem->DeleteSubobject(RootHandle, ComponentHandle, Blueprint) < 1)
+			{
+				OutReason = FString::Printf(TEXT("Failed to remove Blueprint component '%s'."), *Step.ComponentId);
+				return false;
+			}
+
+			return true;
+		}
+
+		FSubobjectDataHandle RootHandle;
+		if (!TryResolveBlueprintRootHandle(Blueprint, RootHandle, OutReason))
+		{
+			return false;
+		}
+
+		FSubobjectDataHandle ParentHandle = RootHandle;
+		if (!Step.ParentId.IsEmpty())
+		{
+			FSubobjectDataHandle ParentRootHandle;
+			if (!TryFindBlueprintComponentHandle(Blueprint, Step.ParentId, ParentRootHandle, ParentHandle, OutReason))
+			{
+				return false;
+			}
+		}
+
+		FAddNewSubobjectParams AddParams;
+		AddParams.BlueprintContext = Blueprint;
+		AddParams.ParentHandle = ParentHandle;
+		AddParams.NewClass = Step.ComponentClass;
+		AddParams.bConformTransformToParent = true;
+
+		FText FailReason;
+		FSubobjectDataHandle NewComponentHandle = SubobjectDataSubsystem->AddNewSubobject(AddParams, FailReason);
+		if (!NewComponentHandle.IsValid())
+		{
+			OutReason = FailReason.ToString().IsEmpty() ? FString::Printf(TEXT("Failed to create Blueprint component '%s'."), *Step.ComponentId) : FailReason.ToString();
+			return false;
+		}
+
+		if (!SubobjectDataSubsystem->RenameSubobject(NewComponentHandle, FText::FromString(Step.ComponentId)))
+		{
+			OutReason = FString::Printf(TEXT("Failed to rename the new Blueprint component to '%s'."), *Step.ComponentId);
+			return false;
+		}
+
+		if (!TryApplyBlueprintComponentAttachment(Blueprint, Step.ComponentId, Step.ParentId, Step.AttachSocket, OutReason))
+		{
+			return false;
+		}
+
+		if (!TryApplyBlueprintComponentPropertyAssignments(Blueprint, Step.ComponentId, Step.PropertyAssignments, OutReason))
+		{
+			return false;
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+		return true;
+	}
+
+	bool ExecuteComponentStructurePatchInternal(
+		const FAssetData& AssetData,
+		UBlueprint* Blueprint,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoCompile,
+		bool bAutoSave,
+		FUnrealAssistantBlueprintPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, Blueprint, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantBlueprintComponentStructureStep> PatchSteps;
+		if (!BuildComponentStructurePatchPlan(AssetData, Blueprint, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.PlannedChangeCount = PatchSteps.Num();
+		if (!TryGenerateComponentStructurePreviewSnapshot(OutResult.BeforeSnapshot, PatchSteps, OutResult.AfterPreviewSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		OutResult.PreviewDiff = BuildComponentStructureDiffObject(PatchSteps);
+
+		if (bDryRun)
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("Dry-run does not compile Blueprint assets."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("Dry-run does not save Blueprint assets."));
+			return true;
+		}
+
+		if (PatchSteps.IsEmpty())
+		{
+			OutResult.AfterSnapshot = CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.CompileResult = MakeSkippedResult(TEXT("No effective Blueprint component-structure changes were planned."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("No effective Blueprint component-structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		for (const FUnrealAssistantBlueprintComponentStructureStep& Step : PatchSteps)
+		{
+			FString ApplyReason;
+			if (!TryApplyComponentStructureStepToLiveBlueprint(Blueprint, Step, ApplyReason))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), Step.Path));
+				return false;
+			}
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+
+		if (bAutoCompile)
+		{
+			FUnrealAssistantCommandError CompileError;
+			if (!TryCompileBlueprint(Blueprint, OutResult.CompileResult, CompileError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(CompileError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("Blueprint auto-compile is disabled in settings."));
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!TrySaveBlueprint(Blueprint, OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = MakeSkippedResult(TEXT("Blueprint auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, Blueprint, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!AreJsonValuesEqual(MakeShared<FJsonValueObject>(OutResult.AfterPreviewSnapshot), MakeShared<FJsonValueObject>(OutResult.AfterSnapshot)))
+		{
+			OutResult.Warnings.Add(TEXT("Live Blueprint component-structure result differs from the dry-run preview snapshot after compile/save."));
+		}
+
+		return true;
+	}
+
 	bool TryBuildVariableStructureStep(
 		const FAssetData& AssetData,
 		const TSharedPtr<FJsonObject>& WorkingSnapshot,
@@ -2768,6 +4355,59 @@ namespace
 		const TArray<TSharedPtr<FJsonValue>>* TargetComponents = nullptr;
 		if (TargetSnapshot->TryGetArrayField(TEXT("components"), TargetComponents) && TargetComponents != nullptr)
 		{
+			TSet<FString> CurrentComponentIds;
+			const TArray<TSharedPtr<FJsonValue>>* CurrentComponents = nullptr;
+			if (CurrentSnapshot->TryGetArrayField(TEXT("components"), CurrentComponents) && CurrentComponents != nullptr)
+			{
+				for (const TSharedPtr<FJsonValue>& CurrentComponentValue : *CurrentComponents)
+				{
+					if (!CurrentComponentValue.IsValid() || CurrentComponentValue->Type != EJson::Object)
+					{
+						continue;
+					}
+
+					const TSharedPtr<FJsonObject> CurrentComponentObject = CurrentComponentValue->AsObject();
+					FString CurrentComponentId;
+					if (CurrentComponentObject.IsValid() && CurrentComponentObject->TryGetStringField(TEXT("id"), CurrentComponentId) && !CurrentComponentId.IsEmpty())
+					{
+						CurrentComponentIds.Add(CurrentComponentId);
+					}
+				}
+			}
+
+			TSet<FString> TargetComponentIds;
+			for (const TSharedPtr<FJsonValue>& TargetComponentValue : *TargetComponents)
+			{
+				if (!TargetComponentValue.IsValid() || TargetComponentValue->Type != EJson::Object)
+				{
+					continue;
+				}
+
+				const TSharedPtr<FJsonObject> TargetComponentObject = TargetComponentValue->AsObject();
+				FString TargetComponentId;
+				if (TargetComponentObject.IsValid() && TargetComponentObject->TryGetStringField(TEXT("id"), TargetComponentId) && !TargetComponentId.IsEmpty())
+				{
+					TargetComponentIds.Add(TargetComponentId);
+				}
+			}
+
+			TArray<FString> CurrentOnlyComponentIds;
+			for (const FString& CurrentComponentId : CurrentComponentIds)
+			{
+				if (!TargetComponentIds.Contains(CurrentComponentId))
+				{
+					CurrentOnlyComponentIds.Add(CurrentComponentId);
+				}
+			}
+			CurrentOnlyComponentIds.Sort();
+			for (const FString& ComponentId : CurrentOnlyComponentIds)
+			{
+				FUnrealAssistantPatchOperation Operation;
+				Operation.Op = TEXT("remove");
+				Operation.Path = FString::Printf(TEXT("/components/%s"), *ComponentId);
+				OutOperations.Add(MoveTemp(Operation));
+			}
+
 			for (const TSharedPtr<FJsonValue>& TargetComponentValue : *TargetComponents)
 			{
 				if (!TargetComponentValue.IsValid() || TargetComponentValue->Type != EJson::Object)
@@ -2782,6 +4422,16 @@ namespace
 					continue;
 				}
 
+				const bool bComponentExistsInCurrent = CurrentComponentIds.Contains(ComponentId);
+				if (!bComponentExistsInCurrent)
+				{
+					FUnrealAssistantPatchOperation Operation;
+					Operation.Op = TEXT("replace");
+					Operation.Path = FString::Printf(TEXT("/components/%s"), *ComponentId);
+					Operation.Value = MakeShared<FJsonValueObject>(CloneJsonObject(TargetComponentObject));
+					OutOperations.Add(MoveTemp(Operation));
+				}
+
 				TSharedPtr<FJsonObject> TargetPropertiesObject;
 				if (!TryGetObjectFieldChecked(TargetComponentObject, TEXT("properties"), TargetPropertiesObject))
 				{
@@ -2793,6 +4443,30 @@ namespace
 				if (TryFindComponentSnapshotObject(CurrentSnapshot, ComponentId, CurrentComponentObject))
 				{
 					TryGetObjectFieldChecked(CurrentComponentObject, TEXT("properties"), CurrentPropertiesObject);
+				}
+
+				if (bComponentExistsInCurrent)
+				{
+					const FString CurrentParentId = GetComponentSnapshotStringFieldOrDefault(CurrentComponentObject, TEXT("parent_id"));
+					const FString TargetParentId = GetComponentSnapshotStringFieldOrDefault(TargetComponentObject, TEXT("parent_id"));
+					const FString CurrentAttachSocket = GetComponentSnapshotStringFieldOrDefault(CurrentComponentObject, TEXT("attach_socket"));
+					const FString TargetAttachSocket = GetComponentSnapshotStringFieldOrDefault(TargetComponentObject, TEXT("attach_socket"));
+					if (CurrentParentId != TargetParentId || CurrentAttachSocket != TargetAttachSocket)
+					{
+						FUnrealAssistantPatchOperation Operation;
+						Operation.Op = TEXT("replace");
+						Operation.Path = FString::Printf(TEXT("/components/%s/attachment"), *ComponentId);
+						Operation.Value = BuildBlueprintComponentAttachmentValue(
+							TargetParentId,
+							TargetAttachSocket,
+							GetComponentSnapshotBoolFieldOrDefault(TargetComponentObject, TEXT("is_root"), false));
+						OutOperations.Add(MoveTemp(Operation));
+					}
+				}
+
+				if (!bComponentExistsInCurrent)
+				{
+					continue;
 				}
 
 				for (const FString& FieldName : GetWritableComponentFieldNames())
@@ -2842,6 +4516,7 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 {
 	bool bHasGraphOperations = false;
 	bool bHasVariableStructureOperations = false;
+	bool bHasComponentStructureOperations = false;
 	bool bHasNonGraphOperations = false;
 	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
 	{
@@ -2853,18 +4528,22 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 		{
 			bHasVariableStructureOperations = true;
 		}
+		else if (IsComponentStructurePatchPath(Operation.Path))
+		{
+			bHasComponentStructureOperations = true;
+		}
 		else
 		{
 			bHasNonGraphOperations = true;
 		}
 	}
 
-	if (bHasGraphOperations && (bHasNonGraphOperations || bHasVariableStructureOperations))
+	if (bHasGraphOperations && (bHasNonGraphOperations || bHasVariableStructureOperations || bHasComponentStructureOperations))
 	{
 		OutResult = {};
 		OutResult.Errors.Add({
 			TEXT("INVALID_REQUEST"),
-			TEXT("Blueprint graph patches cannot be mixed with Blueprint property or Blueprint variable-structure patches in the same request yet."),
+			TEXT("Blueprint graph patches cannot be mixed with Blueprint property, Blueprint variable-structure, or Blueprint component-structure patches in the same request yet."),
 			AssetData.PackageName.ToString(),
 			TEXT("patch"),
 			TEXT("Send graph routes under /graphs/... in a separate apply_patch request.")
@@ -2872,15 +4551,17 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 		return false;
 	}
 
-	if (bHasVariableStructureOperations && bHasNonGraphOperations)
+	if ((bHasVariableStructureOperations && bHasNonGraphOperations) ||
+		(bHasComponentStructureOperations && bHasNonGraphOperations) ||
+		(bHasVariableStructureOperations && bHasComponentStructureOperations))
 	{
 		OutResult = {};
 		OutResult.Errors.Add({
 			TEXT("INVALID_REQUEST"),
-			TEXT("Blueprint variable-structure patches and Blueprint property patches cannot be mixed in the same request yet."),
+			TEXT("Blueprint variable-structure, Blueprint component-structure, and Blueprint property patches must currently be sent in separate requests."),
 			AssetData.PackageName.ToString(),
 			TEXT("patch"),
-			TEXT("Send /variables/<variable> declaration edits in a separate apply_patch request from Layer 1 property edits.")
+			TEXT("Send /variables/<variable>, /components/<component>, and Layer 1 property edits in separate apply_patch requests.")
 		});
 		return false;
 	}
@@ -2901,6 +4582,11 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 	if (bHasVariableStructureOperations)
 	{
 		return ExecuteVariableStructurePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
+	}
+
+	if (bHasComponentStructureOperations)
+	{
+		return ExecuteComponentStructurePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
 	}
 
 	return ExecutePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
@@ -2933,5 +4619,5 @@ bool FUnrealAssistantBlueprintWriter::RestoreSnapshot(
 		return false;
 	}
 
-	return ExecutePatchInternal(AssetData, Blueprint, RestoreOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
+	return ExecutePatch(AssetData, Blueprint, RestoreOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
 }

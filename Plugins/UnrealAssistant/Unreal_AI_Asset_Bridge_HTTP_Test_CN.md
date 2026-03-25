@@ -25,11 +25,12 @@
 - 最新增补测试：`2026-03-25 03:25:09 +08:00`
 - 最新增补测试：`2026-03-25 12:01:47 +08:00`
 - 最新增补测试：`2026-03-25 12:25:28 +08:00`
+- 最新增补测试：`2026-03-25 13:25:35 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`2536`
+- 编辑器 PID：`28192`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -65,6 +66,7 @@
 - `WidgetBlueprint` 已补齐 UMG 控件树、slot 布局、控件/slot 属性与图表逻辑的后台模式真实联调
 - `WidgetBlueprint` 已完成 Layer 2 图结构写能力烟测，并确认 `/graphs/...` 路由具备审计与回滚链路
 - `Blueprint` 已完成 Layer 2 变量声明写能力烟测，并确认变量声明的 add/remove/recreate 路由具备审计与回滚链路
+- `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -118,6 +120,7 @@
 | TC-033 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 1 写能力闭环 | 通过 |
 | TC-034 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 WidgetBlueprint Layer 2 图结构写能力闭环 | 通过 |
 | TC-035 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 变量声明写能力闭环 | 通过 |
+| TC-036 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 组件结构写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -250,7 +253,7 @@ Invoke-RestMethod -Method Post `
 - `is_supported = true`
 - `asset_type = Blueprint`
 - `supported_export_modes = [metadata_only, editable_view, bridge_full]`
-- `supported_patch_roots = [/defaults, /variables, /components]`
+- `supported_patch_roots = [/defaults, /variables, /components, /graphs]`
 
 结论：
 
@@ -1567,7 +1570,78 @@ Invoke-RestMethod -Method Post `
 结论：
 
 - `Blueprint` 现已不只是图结构可写，变量声明集合也已经进入 Layer 2 partial，并具备 `dry_run -> add -> 审计 -> remove -> 回滚重建 -> 回滚清理` 的完整链路
-- 当前 `Blueprint` Layer 2 剩余的主要缺口已经收缩到组件结构、变量重命名/更丰富类型声明，以及接口/集合类结构 writer
+- 当前 `Blueprint` Layer 2 剩余的主要缺口已经收缩到变量重命名/更丰富类型声明、组件重命名/原位替换，以及接口/集合类结构 writer
+
+### 5.28B `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：Blueprint Layer 2 组件结构写能力烟测
+
+测试时间：
+
+- `2026-03-25 13:25:35 +08:00`
+
+测试资产：
+
+- `/Game/LevelPrototyping/Interactable/Door/BP_DoorFrame`
+
+测试方式：
+
+- 先执行 `inspect_asset`，确认 `supported_patch_roots` 为 `/defaults`、`/variables`、`/components`、`/graphs`
+- 先导出当前 Blueprint，确认基线组件仅有 `Box` 与 `DefaultSceneRoot`
+- 对 `/components/UA_Layer2SmokeScene_20260325_C` 正式执行 `apply_patch(add)`，新增一个 `SceneComponent`
+- 再对 `/components/UA_Layer2SmokeScene_20260325_C/attachment` 正式执行 `apply_patch(replace)`，把父节点从 `DefaultSceneRoot` 改到 `Box`
+- 再对 `/components/UA_Layer2SmokeScene_20260325_C` 正式执行 `apply_patch(remove)`，确认组件能被删除
+- 读取 add、attachment、remove 三条审计记录，确认都被标记为 `layer_2`
+- 对 remove 审计执行 `revert_audit`，确认组件会按快照重新创建并恢复到 `Box` 下
+- 对 attachment 审计执行 `revert_audit`，确认组件父节点回到 `DefaultSceneRoot`
+- 最后对 add 审计执行 `revert_audit`，把资产恢复到原始基线
+
+测试写入路径：
+
+- `/components/UA_Layer2SmokeScene_20260325_C`
+- `/components/UA_Layer2SmokeScene_20260325_C/attachment`
+
+测试写入值：
+
+```json
+{
+  "class": "/Script/Engine.SceneComponent",
+  "parent_id": "DefaultSceneRoot",
+  "properties": {
+    "component_tags": [
+      "UA_Layer2Smoke_C"
+    ]
+  }
+}
+```
+
+```json
+{
+  "parent_id": "Box",
+  "attach_socket": null
+}
+```
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /components, /graphs]`
+- 基线组件列表为 `Box, DefaultSceneRoot`
+- 新增组件成功生成 `audit_id = 31c3534c-4b10-732d-3e6b-f6a051c365cc`
+- add 后再次导出结果：组件列表变为 `Box, DefaultSceneRoot, UA_Layer2SmokeScene_20260325_C`，新组件 `parent_id = DefaultSceneRoot`，并带有 `component_tags = [UA_Layer2Smoke_C]`
+- 改挂接成功生成 `audit_id = 3c73a6b8-4886-f129-b51b-1bb39ad1c738`
+- attachment 后再次导出结果：`UA_Layer2SmokeScene_20260325_C.parent_id = Box`，`Box.child_ids` 已包含该组件，`attach_socket = None`
+- 删除组件成功生成 `audit_id = 92bd3c14-4d27-92a1-d47b-60a4f75292f0`
+- remove 后再次导出结果：组件列表恢复为 `Box, DefaultSceneRoot`
+- `get_audit(include_snapshots=true)` 对 add、attachment、remove 三条审计都返回 `count = 1`，且 `layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit(audit_id = 92bd3c14-4d27-92a1-d47b-60a4f75292f0)` 成功生成 `a5542202-4ff8-4b40-1fea-6a844fc86955`
+- 回滚删除后再次导出结果：组件被重建回来，`parent_id = Box`，`component_tags = [UA_Layer2Smoke_C]`
+- `revert_audit(audit_id = 3c73a6b8-4886-f129-b51b-1bb39ad1c738)` 成功生成 `c7aff9ca-4dc7-ea9d-1e3b-159f4611c922`
+- 回滚挂接后再次导出结果：组件父节点恢复为 `DefaultSceneRoot`
+- `revert_audit(audit_id = 31c3534c-4b10-732d-3e6b-f6a051c365cc)` 成功生成 `1dc3f556-4c6e-dbc7-bcbd-d4bd53c6df7a`
+- 最终再次导出结果：组件列表回到 `Box, DefaultSceneRoot`，烟测组件已完全清理
+
+结论：
+
+- `Blueprint` 现在已经不只是图结构和变量声明可写，组件结构也已进入 Layer 2 partial
+- `/components/<component>` 与 `/components/<component>/attachment` 现已具备 `新增 -> 改挂接 -> 删除 -> 审计 -> 回滚重建 -> 回滚清理` 的完整链路
 
 ### 5.29 `export_asset_json + apply_patch + get_audit + revert_audit`：角色蓝图 `use_controller_rotation_yaw` 写回验证
 

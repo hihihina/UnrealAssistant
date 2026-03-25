@@ -44,7 +44,7 @@
   当前状态：`Layer 1 active`，`Layer 2 partial`；`/graphs/<graph_family>/<graph_name_or_guid>/...` 已可执行，`widget_tree`/`bindings`/`animations` 仍待接通。
 - `Blueprint`
   `Layer 2` 内容：变量声明集合、组件树与挂接关系、函数图/事件图/宏图/委托图的节点与连线。
-  当前状态：图结构 writer 与变量声明 add/remove writer 已部分可执行，组件结构仍未统一纳入共享 structure writer。
+  当前状态：图结构 writer、变量声明 add/remove/recreate writer、组件 add/remove/attachment writer 已部分可执行，整体仍属于 `Layer 2 partial`。
 - `AnimBlueprint`
   `Layer 2` 内容：`animation.groups`、`animation.asset_overrides`、`AnimGraph`/状态机/State/Transition/Entry 的拓扑结构、节点增删改和连接改线。
   当前状态：`/graphs/...` 结构 writer 已部分可执行，`animation.groups` 与 `animation.asset_overrides` 仍未接通。
@@ -193,7 +193,7 @@
 `StaticMesh -> SkeletalMesh -> PhysicsAsset -> World`
 
 当前执行位置：
-`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已接通变量声明 add/remove 路由并完成真实烟测，下一步继续补 `Blueprint` 的组件结构 writer。
+`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环，下一步进入 `AnimBlueprint` 的 `animation.groups` / `animation.asset_overrides` 结构收口。
 
 ## 这条路线的关键原则
 
