@@ -2737,11 +2737,9 @@ namespace
 			{
 				if (!TryCanonicalizeStateTreeStructureValue(Step.Binding, Operation.Value, CanonicalValue, CanonicalReason))
 				{
-					const FString ErrorCode =
-						Step.Binding.TargetKind == EStateTreeResolvedTargetKind::BindingStructure ||
-						Step.Binding.TargetKind == EStateTreeResolvedTargetKind::StateStructure
-							? TEXT("UNSUPPORTED_PATCH_PATH")
-							: TEXT("INVALID_PATCH_VALUE");
+					const FString ErrorCode = CanonicalReason.Contains(TEXT("not active yet"), ESearchCase::IgnoreCase)
+						? TEXT("UNSUPPORTED_PATCH_PATH")
+						: TEXT("INVALID_PATCH_VALUE");
 					OutErrors.Add(MakePatchError(
 						ErrorCode,
 						CanonicalReason,
@@ -3723,6 +3721,294 @@ namespace
 		return true;
 	}
 
+	TSharedPtr<FJsonObject> MakeCanonicalInvalidStateTreeDataHandleObject()
+	{
+		TSharedPtr<FJsonObject> StateHandleObject = MakeShared<FJsonObject>();
+		StateHandleObject->SetNumberField(TEXT("index"), INDEX_NONE);
+		StateHandleObject->SetBoolField(TEXT("is_valid"), false);
+		StateHandleObject->SetStringField(TEXT("description"), TEXT("Invalid"));
+
+		TSharedPtr<FJsonObject> HandleObject = MakeShared<FJsonObject>();
+		HandleObject->SetStringField(TEXT("source"), TEXT("None"));
+		HandleObject->SetNumberField(TEXT("index"), INDEX_NONE);
+		HandleObject->SetObjectField(TEXT("state_handle"), StateHandleObject);
+		return HandleObject;
+	}
+
+	FString MakePropertyBindingPathKey(const FPropertyBindingPath& Path)
+	{
+		return FString::Printf(
+			TEXT("%s|%s"),
+			*Path.GetStructID().ToString(EGuidFormats::DigitsWithHyphensLower),
+			*Path.ToString());
+	}
+
+	bool TryCanonicalizeStateTreeBindingObject(
+		const TSharedPtr<FJsonObject>& InputObject,
+		const int32 BindingIndex,
+		TSharedPtr<FJsonObject>& OutObject,
+		FString& OutReason)
+	{
+		OutObject.Reset();
+
+		TSharedPtr<FJsonObject> SourcePathObject;
+		if (!TryReadObjectField(InputObject, TEXT("source_path"), SourcePathObject, OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> CanonicalSourcePathObject;
+		if (!TryCanonicalizePropertyPathObject(SourcePathObject, CanonicalSourcePathObject, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("StateTree binding source_path is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> TargetPathObject;
+		if (!TryReadObjectField(InputObject, TEXT("target_path"), TargetPathObject, OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> CanonicalTargetPathObject;
+		if (!TryCanonicalizePropertyPathObject(TargetPathObject, CanonicalTargetPathObject, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("StateTree binding target_path is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		TSharedPtr<FJsonObject> CanonicalHandleObject = MakeCanonicalInvalidStateTreeDataHandleObject();
+		if (const TSharedPtr<FJsonValue>* SourceHandleField = InputObject->Values.Find(TEXT("source_data_handle")))
+		{
+			if (!(*SourceHandleField).IsValid() || (*SourceHandleField)->Type != EJson::Object)
+			{
+				OutReason = TEXT("StateTree binding source_data_handle must be an object.");
+				return false;
+			}
+
+			if (!TryCanonicalizeStateTreeDataHandleObject((*SourceHandleField)->AsObject(), CanonicalHandleObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding source_data_handle is invalid: %s"), *OutReason);
+				return false;
+			}
+		}
+
+		OutObject = MakeShared<FJsonObject>();
+		OutObject->SetNumberField(TEXT("index"), BindingIndex);
+		OutObject->SetObjectField(TEXT("source_path"), CanonicalSourcePathObject);
+		OutObject->SetObjectField(TEXT("target_path"), CanonicalTargetPathObject);
+		OutObject->SetObjectField(TEXT("source_data_handle"), CanonicalHandleObject);
+		return true;
+	}
+
+	bool TryCanonicalizeStateTreeBindingArray(
+		const TSharedPtr<FJsonValue>& InputValue,
+		TSharedPtr<FJsonValue>& OutCanonicalValue,
+		FString& OutReason)
+	{
+		OutCanonicalValue.Reset();
+
+		const TArray<TSharedPtr<FJsonValue>>* BindingArray = nullptr;
+		if (!TryGetJsonArrayValue(InputValue, BindingArray, OutReason))
+		{
+			return false;
+		}
+
+		TArray<TSharedPtr<FJsonValue>> CanonicalBindings;
+		CanonicalBindings.Reserve(BindingArray->Num());
+
+		TSet<FString> SeenTargetPaths;
+		for (int32 BindingIndex = 0; BindingIndex < BindingArray->Num(); ++BindingIndex)
+		{
+			TSharedPtr<FJsonObject> BindingObject;
+			if (!TryGetJsonObjectValue((*BindingArray)[BindingIndex], BindingObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d is invalid: %s"), BindingIndex, *OutReason);
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> CanonicalBindingObject;
+			if (!TryCanonicalizeStateTreeBindingObject(BindingObject, BindingIndex, CanonicalBindingObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d is invalid: %s"), BindingIndex, *OutReason);
+				return false;
+			}
+
+			FPropertyBindingPath TargetPath;
+			if (!TryResolvePropertyBindingPathObject(CanonicalBindingObject->GetObjectField(TEXT("target_path")), TargetPath, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d target_path is invalid: %s"), BindingIndex, *OutReason);
+				return false;
+			}
+
+			const FString TargetKey = MakePropertyBindingPathKey(TargetPath);
+			if (SeenTargetPaths.Contains(TargetKey))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d duplicates target path '%s'."), BindingIndex, *TargetPath.ToString());
+				return false;
+			}
+
+			SeenTargetPaths.Add(TargetKey);
+			CanonicalBindings.Add(MakeShared<FJsonValueObject>(CanonicalBindingObject));
+		}
+
+		OutCanonicalValue = MakeShared<FJsonValueArray>(CanonicalBindings);
+		return true;
+	}
+
+	bool HasUnsupportedStateTreePropertyFunctionBindings(const UStateTreeEditorData* EditorData, FString& OutReason)
+	{
+		if (EditorData == nullptr)
+		{
+			OutReason = TEXT("StateTree editor data is unavailable.");
+			return true;
+		}
+
+		const TConstArrayView<FStateTreePropertyPathBinding> ExistingBindings = EditorData->EditorBindings.GetBindings();
+		for (const FStateTreePropertyPathBinding& Binding : ExistingBindings)
+		{
+			if (Binding.GetPropertyFunctionNode().IsValid())
+			{
+				OutReason = FString::Printf(
+					TEXT("Exact /bindings does not support StateTree property-function bindings yet. Existing binding target '%s' uses a property-function source that is not fully represented in export_asset_json."),
+					*Binding.GetTargetPath().ToString());
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool TryApplyStateTreeBindingArrayFromCanonical(
+		UStateTreeEditorData* EditorData,
+		const TSharedPtr<FJsonValue>& CanonicalValue,
+		FString& OutReason)
+	{
+		if (EditorData == nullptr)
+		{
+			OutReason = TEXT("StateTree editor data is unavailable.");
+			return false;
+		}
+
+		if (HasUnsupportedStateTreePropertyFunctionBindings(EditorData, OutReason))
+		{
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* BindingArray = nullptr;
+		if (!TryGetJsonArrayValue(CanonicalValue, BindingArray, OutReason))
+		{
+			return false;
+		}
+
+		TArray<FStateTreePropertyPathBinding> NewBindings;
+		NewBindings.Reserve(BindingArray->Num());
+
+		TSet<FString> SeenTargetPaths;
+		for (int32 BindingIndex = 0; BindingIndex < BindingArray->Num(); ++BindingIndex)
+		{
+			TSharedPtr<FJsonObject> BindingObject;
+			if (!TryGetJsonObjectValue((*BindingArray)[BindingIndex], BindingObject, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d is invalid: %s"), BindingIndex, *OutReason);
+				return false;
+			}
+
+			FPropertyBindingPath SourcePath;
+			if (!TryResolvePropertyBindingPathObject(BindingObject->GetObjectField(TEXT("source_path")), SourcePath, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d source_path is invalid: %s"), BindingIndex, *OutReason);
+				return false;
+			}
+
+			FPropertyBindingPath TargetPath;
+			if (!TryResolvePropertyBindingPathObject(BindingObject->GetObjectField(TEXT("target_path")), TargetPath, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d target_path is invalid: %s"), BindingIndex, *OutReason);
+				return false;
+			}
+
+			const auto ValidateStructId = [EditorData, BindingIndex, &OutReason](const FPropertyBindingPath& Path, const TCHAR* Label) -> bool
+			{
+				TInstancedStruct<FPropertyBindingBindableStructDescriptor> StructDescriptor;
+				if (!EditorData->GetBindableStructByID(Path.GetStructID(), StructDescriptor))
+				{
+					OutReason = FString::Printf(
+						TEXT("StateTree binding entry %d references unknown %s struct_id '%s'."),
+						BindingIndex,
+						Label,
+						*Path.GetStructID().ToString(EGuidFormats::DigitsWithHyphensLower));
+					return false;
+				}
+
+				if (const FStateTreeBindableStructDesc* StateTreeDescriptor = StructDescriptor.GetPtr<FStateTreeBindableStructDesc>())
+				{
+					if (StateTreeDescriptor->DataSource == EStateTreeBindableStructSource::PropertyFunction)
+					{
+						OutReason = FString::Printf(
+							TEXT("StateTree binding entry %d references a %s property-function source/target that exact /bindings does not support yet."),
+							BindingIndex,
+							Label);
+						return false;
+					}
+				}
+
+				FPropertyBindingDataView DataView;
+				if (EditorData->GetBindingDataViewByID(Path.GetStructID(), DataView))
+				{
+					FPropertyBindingPath ValidationPath = Path;
+					if (!ValidationPath.UpdateSegmentsFromValue(DataView))
+					{
+						OutReason = FString::Printf(
+							TEXT("StateTree binding entry %d %s path '%s' is not valid for struct_id '%s'."),
+							BindingIndex,
+							Label,
+							*Path.ToString(),
+							*Path.GetStructID().ToString(EGuidFormats::DigitsWithHyphensLower));
+						return false;
+					}
+				}
+
+				return true;
+			};
+
+			if (!ValidateStructId(SourcePath, TEXT("source")) || !ValidateStructId(TargetPath, TEXT("target")))
+			{
+				return false;
+			}
+
+			const FString TargetKey = MakePropertyBindingPathKey(TargetPath);
+			if (SeenTargetPaths.Contains(TargetKey))
+			{
+				OutReason = FString::Printf(TEXT("StateTree binding entry %d duplicates target path '%s'."), BindingIndex, *TargetPath.ToString());
+				return false;
+			}
+
+			SeenTargetPaths.Add(TargetKey);
+			NewBindings.Emplace(SourcePath, TargetPath);
+		}
+
+		FStateTreeEditorPropertyBindings* PropertyBindings = EditorData->GetPropertyEditorBindings();
+		if (PropertyBindings == nullptr)
+		{
+			OutReason = TEXT("StateTree property binding collection is unavailable.");
+			return false;
+		}
+
+		PropertyBindings->RemoveBindings([](FPropertyBindingBinding&)
+		{
+			return true;
+		});
+		PropertyBindings->Reset();
+
+		for (FStateTreePropertyPathBinding& NewBinding : NewBindings)
+		{
+			PropertyBindings->AddStateTreeBinding(MoveTemp(NewBinding));
+		}
+
+		return true;
+	}
+
 	bool TryCanonicalizeStateTreeStructureValue(
 		const FResolvedStateTreeBinding& Binding,
 		const TSharedPtr<FJsonValue>& InputValue,
@@ -3738,8 +4024,7 @@ namespace
 			return TryCanonicalizeStateTreeEditorNodeArray(InputValue, EStateTreeEditorNodeSchemaKind::TaskOnly, TEXT("GlobalTask"), OutCanonicalValue, OutReason);
 
 		case EStateTreeResolvedTargetKind::BindingStructure:
-			OutReason = TEXT("Exact /bindings structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");
-			return false;
+			return TryCanonicalizeStateTreeBindingArray(InputValue, OutCanonicalValue, OutReason);
 
 		case EStateTreeResolvedTargetKind::StateStructure:
 			OutReason = TEXT("Exact /states structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");
@@ -3784,8 +4069,7 @@ namespace
 				OutReason);
 
 		case EStateTreeResolvedTargetKind::BindingStructure:
-			OutReason = TEXT("Exact /bindings structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");
-			return false;
+			return TryApplyStateTreeBindingArrayFromCanonical(EditorData, CanonicalValue, OutReason);
 
 		case EStateTreeResolvedTargetKind::StateStructure:
 			OutReason = TEXT("Exact /states structure replacement is not active yet. StateTree Layer 2 currently executes /evaluators and /global_tasks.");

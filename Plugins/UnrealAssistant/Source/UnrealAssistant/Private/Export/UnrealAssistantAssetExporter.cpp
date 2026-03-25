@@ -2220,7 +2220,7 @@ namespace
 						TEXT("/states/.../transitions/<transition>/conditions/<entry>/node/<field>"),
 						TEXT("/states/.../transitions/<transition>/conditions/<entry>/instance/<field>")
 					},
-					TEXT("StateTree now has live layer-1 writers for root/state parameter values, executable state and transition settings, and existing evaluator/task/condition node-instance properties. bindings, state hierarchy edits, and link-structure edits remain declaration-only.")
+					TEXT("StateTree now has live layer-1 writers for root/state parameter values, executable state and transition settings, and existing evaluator/task/condition node-instance properties. exact /bindings is now active at layer 2, while state hierarchy edits and deeper link-structure edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
 					TEXT("partial"),
@@ -2242,9 +2242,10 @@ namespace
 					},
 					{
 						TEXT("/evaluators"),
-						TEXT("/global_tasks")
+						TEXT("/global_tasks"),
+						TEXT("/bindings")
 					},
-					TEXT("StateTree Layer 2 now executes exact /evaluators and /global_tasks structure replacements. /bindings, /states, and other structural collections remain declaration-only.")
+					TEXT("StateTree Layer 2 now executes exact /evaluators, /global_tasks, and /bindings structure replacements. /states and other structural collections remain declaration-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2254,7 +2255,7 @@ namespace
 						TEXT("runtime layout")
 					})
 			},
-			TEXT("StateTree now has executable layer-1 writers for parameters, state/transition settings, and existing node-instance properties, while bindings and structural edits remain declaration-only.")
+			TEXT("StateTree now has executable layer-1 writers for parameters, state/transition settings, and existing node-instance properties, while exact /bindings joins layer 2 and broader state-structure edits remain declaration-only.")
 		);
 	}
 
@@ -3257,6 +3258,7 @@ namespace
 					TEXT("/parameters"),
 					TEXT("/evaluators"),
 					TEXT("/global_tasks"),
+					TEXT("/bindings"),
 					TEXT("/states")
 				},
 				MakeStateTreeThreeLayerModel());
@@ -5591,10 +5593,14 @@ namespace
 		Writer->WriteObjectEnd();
 	}
 
-	void WriteInstancedPropertyBagObject(const FInstancedPropertyBag& PropertyBag, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth)
+	void WriteInstancedPropertyBagObject(const FInstancedPropertyBag& PropertyBag, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth, const FGuid* BagId = nullptr)
 	{
 		Writer->WriteObjectStart();
 		Writer->WriteValue(TEXT("is_valid"), PropertyBag.IsValid());
+		if (BagId != nullptr)
+		{
+			Writer->WriteValue(TEXT("id"), GetGuidString(*BagId));
+		}
 
 		const UPropertyBag* PropertyBagStruct = PropertyBag.GetPropertyBagStruct();
 		const FConstStructView BagValue = PropertyBag.GetValue();
@@ -10666,7 +10672,8 @@ namespace
 			Writer->WriteIdentifierPrefix(TEXT("parameters"));
 			if (RootParameters != nullptr)
 			{
-				WriteInstancedPropertyBagObject(*RootParameters, Writer, 2);
+				const FGuid RootParametersId = EditorData != nullptr ? EditorData->GetRootParametersGuid() : FGuid();
+				WriteInstancedPropertyBagObject(*RootParameters, Writer, 2, EditorData != nullptr ? &RootParametersId : nullptr);
 			}
 			else
 			{

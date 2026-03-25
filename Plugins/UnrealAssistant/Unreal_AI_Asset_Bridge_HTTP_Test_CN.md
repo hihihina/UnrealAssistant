@@ -27,11 +27,12 @@
 - 最新增补测试：`2026-03-25 12:25:28 +08:00`
 - 最新增补测试：`2026-03-25 13:25:35 +08:00`
 - 最新增补测试：`2026-03-25 19:02:41 +08:00`
+- 最新增补测试：`2026-03-25 20:00:46 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`28192`
+- 编辑器 PID：`26820`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -70,7 +71,7 @@
 - `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
 - `AnimBlueprint` 已完成 Layer 2 `animation.groups` 写能力烟测，并确认 `animation.asset_overrides` 新路由已被 `dry_run` 正确识别为 `layer_2`
 - `BehaviorTree` 已完成 Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力烟测，并确认结构路由、审计 diff 与回滚链路都稳定落在 `layer_2`
-- `StateTree` 已完成 Layer 2 exact `/global_tasks` 写能力烟测，并确认结构路由、审计 diff 与回滚链路稳定落在 `layer_2`；exact `/evaluators` 已接线但因缺少合法项目样本，live 烟测暂记保留
+- `StateTree` 已完成 Layer 2 exact `/global_tasks` 写能力烟测，并确认结构路由、审计 diff 与回滚链路稳定落在 `layer_2`；exact `/evaluators` 已接线但因缺少合法项目样本，live 烟测暂记保留；exact `/bindings` 已在源码侧补齐 root parameter bag GUID 导出与结构 writer，并成功生成 hot-reload DLL，但当前编辑器仍加载旧 `UnrealEditor-UnrealAssistant.dll`，live 烟测延期
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -128,6 +129,7 @@
 | TC-037 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimBlueprint Layer 2 `animation.groups` 写能力闭环，并记录 `asset_overrides` live 补测保留 | 通过 |
 | TC-038 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BehaviorTree Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力闭环 | 通过 |
 | TC-039 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StateTree Layer 2 exact `/global_tasks` 写能力闭环，并记录 `/evaluators` live 补测保留与 `/bindings` declared-only 拒绝 | 通过 |
+| TC-040 | build + inspect_asset + export_asset_json | 记录 StateTree exact `/bindings` 源码接入后的 live 验证阻塞：hot-reload DLL 已生成，但当前编辑器仍加载旧模块 | 延期 |
 
 ## 5. 详细测试记录
 
@@ -2203,3 +2205,48 @@ Invoke-RestMethod -Method Post `
 - exact `/global_tasks` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
 - exact `/bindings` 当前会稳定返回 declared-only / not executable yet；exact `/states` 仍同属未开放结构根
 - exact `/evaluators` 已在三层模型中激活，但本轮仍保留 live 烟测缺口，原因是当前项目没有合法 evaluator 样本
+
+### 5.35A `build + inspect_asset + export_asset_json`：`StateTree` exact `/bindings` 源码接入后的 live 验证阻塞记录
+
+测试时间：
+
+- `2026-03-25 20:00:46 +08:00`
+
+测试资产：
+
+- `/Game/Variant_Combat/Blueprints/AI/ST_CombatEnemy`
+
+测试目的：
+
+- 确认源码侧新增的 root `parameters.id` 导出与 exact `/bindings` 结构 writer 是否已经进入当前 editor_http 会话
+- 如果尚未进入当前会话，就把真实阻塞点记录下来，不伪造 smoke 结果
+
+执行步骤：
+
+- 确认源码已新增 exact `/bindings` 结构 writer，并把 StateTree 根参数导出补齐到 `EditorData->GetRootParametersGuid()`
+- 使用 `Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -ForceHotReload '-ModuleWithSuffix=UnrealAssistant,1001'` 生成 hot-reload DLL
+- 读取 `Plugins/UnrealAssistant/Binaries/Win64/UnrealEditor.modules`，确认 `UnrealAssistant -> UnrealEditor-UnrealAssistant-1001.dll`
+- 检查运行中 `UnrealEditor.exe` 实际加载的插件模块名
+- 对 `ST_CombatEnemy` 执行 `inspect_asset`
+- 对同资产执行 `export_asset_json(export_mode=bridge_full)`，精确读取顶层 `parameters.id`
+
+关键结果：
+
+- hot-reload 构建产物已生成：`UnrealEditor.modules.Modules.UnrealAssistant = UnrealEditor-UnrealAssistant-1001.dll`
+- 运行中编辑器实际加载模块仍是：`UnrealEditor-UnrealAssistant.dll`
+- `inspect_asset.supported_patch_roots = [/parameters, /evaluators, /global_tasks, /states]`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/evaluators, /global_tasks]`
+- `export_asset_json.parameters.id = null`
+- 当前 editor_http 会话尚未反映源码侧的 exact `/bindings` 与 root `parameters.id` 变更
+
+阻塞说明：
+
+- 当前仓库存在未提交的项目内容资产改动，本轮为了避免误伤这些脏资产，没有强制关闭或重启 `UnrealEditor.exe`
+- 插件当前没有现成的 HTTP 路由或控制台桥接来强制重载 `UnrealAssistant` 模块
+- 因此 exact `/bindings` 的 live `dry_run -> apply_patch -> get_audit -> revert_audit` 烟测本轮延期，不在文档里记为通过
+
+结论：
+
+- `StateTree` exact `/bindings` 已在源码侧接线，StateTree 根 `parameters.id` 导出缺口也已补齐
+- 当前阻塞不在 writer 逻辑，而在运行中的 editor_http 会话仍使用旧 DLL
+- 在获得安全的编辑器重载/重启窗口前，`StateTree` 资产仍保持“继续收口，不跳到 `ControlRigBlueprint`”的状态
