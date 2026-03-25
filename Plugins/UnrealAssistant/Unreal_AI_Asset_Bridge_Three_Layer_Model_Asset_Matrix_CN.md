@@ -172,9 +172,10 @@
 - 第 1 层真实内容：`preview_mesh`、`item_type_display_name`、`custom_thumbnail`、`runtime_settings.*`、`compile_settings.*`、`graph_display_settings.*`、已有成员变量 `default_value`、已有 hierarchy element 的 `local_transform`、`global_transform`、`initial_local_transform`、`initial_global_transform`、已有 control 的 `shape_name|shape_visible|shape_color|current_value|initial_value|is_transient_control|group_with_parent_control|restrict_space_switching`，以及已有 curve 的 `curve_value`。
 - 第 2 层真实内容：Hierarchy 元素集合、Control/Space/Null 关系、模块引用和连接、RigVM 图结构。
 - 第 3 层真实内容：RigVM 编译字节码、执行缓存、运行时 VM 内存布局、ControlRig 生成类产物。
-- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /variables, /hierarchy`，`declared_patch_roots = /defaults, /variables, /hierarchy/elements, /modules/references, /graphs/model_graphs`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，其中 `Layer 2 status = active`，`supported_patch_roots = /defaults, /variables, /hierarchy/elements, /modules/references`，`declared_patch_roots = /defaults, /variables, /hierarchy/elements, /modules/references`，`can_patch=true`；Layer 1 writer、exact `/hierarchy/elements` writer、exact `/modules/references` writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
 - 当前 Layer 1 已执行路由：`/defaults/preview_mesh`、`/defaults/item_type_display_name`、`/defaults/custom_thumbnail`、`/defaults/runtime_settings/<field>`、`/defaults/compile_settings/<field>`、`/defaults/graph_display_settings/<field>`、`/variables/<variable>/default_value`、`/hierarchy/elements/<element>/local_transform`、`/hierarchy/elements/<element>/global_transform`、`/hierarchy/elements/<element>/initial_local_transform`、`/hierarchy/elements/<element>/initial_global_transform`、`/hierarchy/elements/<element>/control/<field>`、`/hierarchy/elements/<element>/curve_value`。
-- 未初始化项与原因：`modules` 与 `graphs.model_graphs` 仍然停留在 Layer 2 declaration-only，因为这些修改会牵涉 RigVM 图拓扑、模块关系与结构级回滚；第 3 层中的编译字节码、执行缓存、GeneratedClass 链与运行时 VM 内存布局继续严格硬阻断。当前真实烟测已覆盖 `item_type_display_name`、变量默认值、curve 值、骨骼局部 transform、control `shape_name` 与 control `current_value` 六类 Layer 1 路径。
+- 当前 Layer 2 已执行路由：exact `/hierarchy/elements`、exact `/modules/references`。其中 exact `/hierarchy/elements` 已对 `/Game/UnrealAssistantSmoke/CR_UnrealAssistantSmoke` 完成真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，并验证 hierarchy element 数量 `293 -> 294 -> 293`；exact `/modules/references` 已完成代码接入、preview/build/route activation，但当前项目内 4 个 `/Game` `ControlRigBlueprint` 样本都属于 `IndependentRig`，对该路由执行 live `dry_run` 会被正确拒绝为 `ControlRigBlueprint does not expose a modular rig controller.`，因此继续保留 live 补测。
+- 未初始化项与原因：`graphs.model_graphs` 当前仍只作为导出只读摘要保留，不进入正式 Layer 2 patch contract，因为现有导出粒度还不足以支撑安全、可回滚的 RigVM 图拓扑写回；第 3 层中的编译字节码、执行缓存、GeneratedClass 链与运行时 VM 内存布局继续严格硬阻断。当前真实烟测已覆盖 `item_type_display_name`、变量默认值、curve 值、骨骼局部 transform、control `shape_name`、control `current_value` 以及 exact `/hierarchy/elements` 结构替换。
 
 ---
 
@@ -450,10 +451,10 @@
 
 ## 4.7 初始化核查结果
 
-截至 `2026-03-25`，真实状态可以分成三档：
+截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`、`ControlRigBlueprint`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -484,12 +485,14 @@
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 - `StateTree` Layer 2：exact `/evaluators`、exact `/global_tasks`、exact `/bindings`、exact `/states` 均已接通；其中 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成真实烟测闭环，exact `/states` 还顺带验证并修正了共享归层器不会再把 `/states` 错记到 Layer 1；exact `/evaluators` 继续保留 live 补测，原因是项目内仍缺少合法非空 evaluator 样本。
+- `ControlRigBlueprint` Layer 1：`/defaults/preview_mesh`、`/defaults/item_type_display_name`、`/defaults/custom_thumbnail`、`/defaults/runtime_settings/<field>`、`/defaults/compile_settings/<field>`、`/defaults/graph_display_settings/<field>`、`/variables/<variable>/default_value`、`/hierarchy/elements/<element>/local_transform`、`/hierarchy/elements/<element>/global_transform`、`/hierarchy/elements/<element>/initial_local_transform`、`/hierarchy/elements/<element>/initial_global_transform`、`/hierarchy/elements/<element>/control/<field>`、`/hierarchy/elements/<element>/curve_value`。
+- `ControlRigBlueprint` Layer 2：exact `/hierarchy/elements`、exact `/modules/references` 已接通；其中 exact `/hierarchy/elements` 已完成真实烟测闭环，exact `/modules/references` 因项目内没有合法 `ModularRig` 样本而保留 live 补测；`graphs/model_graphs` 已回收为导出只读摘要，不再作为正式 patch root。
 
 当前已经声明但还没初始化的内容，可以按原因分成 5 类：
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测。
+- Layer 2 无正式 writer或仍未收口：`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测。
 - 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences` 等仍存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
@@ -616,9 +619,9 @@
 当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
 - 全部目标资产都已经进入三层模型声明范围。
-- `Blueprint / AnimBlueprint / WidgetBlueprint` 仍处在“部分可执行”阶段。
+- `Blueprint / AnimBlueprint / WidgetBlueprint / StateTree / ControlRigBlueprint` 仍处在“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数重型图资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段，`ControlRigBlueprint`、`WidgetBlueprint` 等都属于这一类。
+- 目前仍有少数重型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段，`LevelSequence`、`NiagaraEmitter` 与 `WidgetBlueprint` 的剩余结构面都属于这一类。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

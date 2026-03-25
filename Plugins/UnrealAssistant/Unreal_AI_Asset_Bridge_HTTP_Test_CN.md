@@ -135,6 +135,7 @@
 | TC-041 | build | 记录 StateTree exact `/states` 源码接入后的编译校验与 live 验证阻塞：cpp 已编过，链接被运行中编辑器锁定 | 延期 |
 | TC-042 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StateTree Layer 2 exact `/bindings` 写能力闭环 | 通过 |
 | TC-043 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 修正 exact `/states` 归层误判并验证 StateTree Layer 2 exact `/states` 写能力闭环 | 通过 |
+| TC-044 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 ControlRigBlueprint Layer 2 exact `/hierarchy/elements` 写能力闭环，并记录 exact `/modules/references` 因缺少合法 `ModularRig` 样本而保留 live 补测；`/graphs/model_graphs` 改为导出只读摘要 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -533,7 +534,7 @@ $export
 - `DataAsset`：`/defaults`、`/properties`
 - `PrimaryDataAsset`：`/defaults`、`/primary_asset`、`/properties`
 - `AnimBlueprint`：`/defaults`、`/variables`、`/animation/groups`、`/animation/asset_overrides`
-- `ControlRigBlueprint`：Layer 1 已执行 `/defaults`、`/variables`、`/hierarchy`；Layer 2 仍声明 `/modules/references`、`/graphs/model_graphs`
+- `ControlRigBlueprint`：Layer 1 已执行 `/defaults`、`/variables`、`/hierarchy`；Layer 2 已执行 exact `/hierarchy/elements`、exact `/modules/references`；`/graphs/model_graphs` 已回收为导出只读摘要，不再作为正式 patch root
 
 本轮验证到的代表性顶层字段：
 
@@ -735,6 +736,8 @@ $export
 - `inspect_asset.export_profile = deep_structured`
 - `inspect_asset.supported_patch_roots = [/defaults, /variables, /hierarchy]`
 - `inspect_asset.declared_patch_roots = [/defaults, /variables, /hierarchy/elements, /modules/references, /graphs/model_graphs]`
+- 后续更新（`2026-03-26`）：完成 Layer 2 接入后，`inspect_asset.supported_patch_roots` 已更新为 `[/defaults, /variables, /hierarchy/elements, /modules/references]`
+- 后续更新（`2026-03-26`）：`inspect_asset.declared_patch_roots` 也已同步对齐为 `[/defaults, /variables, /hierarchy/elements, /modules/references]`；`/graphs/model_graphs` 保留为导出只读摘要，不再作为正式 patch root
 - `export_asset_json` 返回的顶层字段包含 `metadata`、`defaults`、`variables`、`hierarchy`、`modules`、`graphs`、`editor_state`
 - `defaults` 下已包含 Control Rig 类型、预览网格、RigVM 运行与编译设置、图表显示设置
 - `hierarchy` 下已包含层级计数、根元素列表以及每个元素的父子关系、变换与控制器摘要
@@ -802,7 +805,8 @@ revert 结果：
 - `Control(SmokeControl).control.current_value = 0.0`
 
 结论：
-- `ControlRigBlueprint` 现在不仅可深度结构化读取，而且 Layer 1 的 defaults、变量默认值、curve、transform 和 control 值/显示字段都已经进入真实可写、可审计、可回滚状态；模块结构与 RigVM 图拓扑仍然留在 Layer 2。
+- `ControlRigBlueprint` 现在不仅可深度结构化读取，而且 Layer 1 的 defaults、变量默认值、curve、transform 和 control 值/显示字段都已经进入真实可写、可审计、可回滚状态。
+- 后续更新（`2026-03-26`）：exact `/hierarchy/elements` 已完成 Layer 2 真实闭环，exact `/modules/references` 已完成代码接入但因缺少合法 `ModularRig` 样本继续保留 live 补测，`/graphs/model_graphs` 已退出正式 patch contract。
 
 ## 6. 测试观察
 
@@ -858,6 +862,8 @@ revert 结果：
 - 29 类常见资源深度结构化导出
 - `AnimBlueprint` 深度结构化导出
 - `ControlRigBlueprint` 深度结构化导出
+- `ControlRigBlueprint` Layer 1 写能力闭环
+- `ControlRigBlueprint` Layer 2 exact `/hierarchy/elements` 写能力闭环
 - `Material` 深度结构化导出
 - `MaterialFunction` 深度结构化导出
 - `MaterialParameterCollection` 深度结构化导出
@@ -918,7 +924,7 @@ PowerShell：
 结论：
 - LevelSequence 已从无专用导出升级为 deep_structured
 - 即使在最小空序列上，也能稳定导出播放配置、绑定容器、轨道容器、文件夹容器、标记帧容器和编辑器状态
-- 后续继续补 Material、MaterialFunction、ControlRigBlueprint 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
+- 后续继续补 Material、MaterialFunction 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
 
 ### 5.16 list_assets + inspect_asset + export_asset_json：NiagaraEmitter 深度结构化验证
 
@@ -2254,7 +2260,7 @@ Invoke-RestMethod -Method Post `
 
 - `StateTree` exact `/bindings` 已在源码侧接线，StateTree 根 `parameters.id` 导出缺口也已补齐
 - 当前阻塞不在 writer 逻辑，而在运行中的 editor_http 会话仍使用旧 DLL
-- 在获得安全的编辑器重载/重启窗口前，`StateTree` 资产仍保持“继续收口，不跳到 `ControlRigBlueprint`”的状态
+- 该阻塞已在 `2026-03-26` 通过关闭无头编辑器并重启会话解除；后续 exact `/bindings`、exact `/states` 已完成 live 闭环，当前执行位置也已继续推进到 `ControlRigBlueprint` 并完成其 Layer 2 contract 收口
 
 ### 5.35B `build`：`StateTree` exact `/states` 源码接入后的编译校验与 live 烟测保留
 
@@ -2403,3 +2409,73 @@ Invoke-RestMethod -Method Post `
 - exact `/states` 已具备 `dry_run -> 正式写入 -> 编译 -> 审计 -> 回滚 -> 导出复查` 的完整链路
 - `UnrealAssistantPatchLayering.cpp` 中的 `...` 通配符已修正，不会再把 exact `/states` 错记到 `layer_1`
 - `StateTree` 当前唯一保留项仍是 exact `/evaluators` 的 live 补测，阻塞原因保持不变：项目内没有合法非空 evaluator 样本
+
+### 5.35E `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`ControlRigBlueprint` Layer 2 exact `/hierarchy/elements` 写能力验证，并记录 exact `/modules/references` live 补测保留
+
+测试时间：
+
+- `2026-03-26 01:40:35 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/CR_UnrealAssistantSmoke`
+
+补充抽样：
+
+- `/Game/Characters/Mannequins/Rigs/CR_Mannequin_Body`
+- `/Game/Characters/Mannequins/Rigs/CR_Mannequin_FootIK`
+- `/Game/Characters/Mannequins/Rigs/CR_Mannequin_Procedural`
+
+测试写入路径：
+
+- exact `/hierarchy/elements`
+
+补充验证路径：
+
+- exact `/modules/references`
+
+测试目的：
+
+- 完成 `ControlRigBlueprint` Layer 2 contract 的正式收口，并验证 exact `/hierarchy/elements` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环
+- 记录 exact `/modules/references` 在当前项目中的真实 live 阻塞条件，避免把“代码已接入”误记成“烟测已通过”
+- 把 `graphs/model_graphs` 从正式 patch contract 中回收为导出只读摘要，避免在当前导出粒度下承诺不可安全写回的 RigVM 图拓扑
+
+执行步骤：
+
+- 先修正 `ControlRigBlueprint` Layer 2 writer 的 hierarchy reorder 逻辑，避免 `URigHierarchyController::ReorderElement` 在“已在目标位置”时返回 `false` 被误判为失败
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateControlRigSmoke"`
+- 对 `/Game/UnrealAssistantSmoke/CR_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots` / `declared_patch_roots` 已同步对齐到 `[/defaults, /variables, /hierarchy/elements, /modules/references]`
+- 对 exact `/hierarchy/elements` 执行整棵 hierarchy `replace`，仅新增 `Curve(UA_Layer2HierarchySmoke_20260326)`，并把其 `curve_value` 设为 `0.375`
+- 在正式 `apply_patch` 后再次导出，确认 smoke curve 已真实进入 hierarchy，随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要与前后快照
+- 最后执行 `revert_audit`，再次导出确认 smoke curve 已被移除，hierarchy element 总数恢复基线
+- 再对 exact `/modules/references` 发起 `dry_run`，尝试把 `module_path = AddControl` 的引用类改到 `/ControlRigModules/Modules56/AddControl.AddControl_C`
+- 扫描当前项目内所有 `/Game` `ControlRigBlueprint` 样本，确认它们都属于 `IndependentRig`，没有任何一个可暴露 `ModularRigController`
+
+关键结果：
+
+- `build.success = true`
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /hierarchy/elements, /modules/references]`
+- `inspect_asset.declared_patch_roots = [/defaults, /variables, /hierarchy/elements, /modules/references]`
+- `inspect_asset.three_layer_model.layer_2.status = active`
+- exact `/hierarchy/elements` 的 `dry_run.success = true`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 54d37aaf-4c42-9b04-ed9e-c7b835aa0773`
+- 正式写回后的再次导出结果：新增 `Curve(UA_Layer2HierarchySmoke_20260326)`，hierarchy element 总数 `293 -> 294`
+- `get_audit.success = true`
+- `get_audit.result.items[0].diff.changes[0].path = /hierarchy/elements`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = d6bfacc5-4eb9-89fb-77fa-3a94cf823c3d`
+- 回滚后的再次导出结果：`Curve(UA_Layer2HierarchySmoke_20260326)` 已消失，hierarchy element 总数 `294 -> 293`
+- exact `/modules/references` 的 `dry_run.success = false`
+- exact `/modules/references` 的错误码：`INVALID_PATCH_PATH`
+- exact `/modules/references` 的错误信息：`ControlRigBlueprint does not expose a modular rig controller.`
+- 当前项目内已抽样的 4 个 `/Game` `ControlRigBlueprint` 资产都属于 `IndependentRig`
+
+结论：
+
+- exact `/hierarchy/elements` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`ControlRigBlueprint` 的 Layer 2 contract 已真正进入可执行状态
+- exact `/modules/references` 的 writer 已接入并处于激活状态，但当前项目没有合法 `ModularRig` 样本，因此 live 烟测继续保留，不在文档里误记为通过
+- `graphs/model_graphs` 已从正式 patch contract 中移除，当前只保留导出只读摘要，避免后续再对 `ControlRigBlueprint` 的 Layer 2 范围返工

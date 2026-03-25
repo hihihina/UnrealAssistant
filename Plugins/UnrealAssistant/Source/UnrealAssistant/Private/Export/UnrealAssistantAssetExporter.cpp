@@ -1147,25 +1147,24 @@ namespace
 						TEXT("/hierarchy/elements/<element>/control/<field>"),
 						TEXT("/hierarchy/elements/<element>/curve_value")
 					},
-					TEXT("ControlRigBlueprint now has a live Layer 1 writer for safe defaults, member-variable default values, and existing hierarchy element value routes. modules and RigVM graph structure remain declaration-only.")
+					TEXT("ControlRigBlueprint now has a live Layer 1 writer for safe defaults, member-variable default values, and existing hierarchy element value routes. Structural hierarchy replacement and module references execute in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("hierarchy element add/remove/update"),
 						TEXT("control, space, and null relationships"),
-						TEXT("module references"),
-						TEXT("connection structure"),
-						TEXT("RigVM graph topology"),
-						TEXT("pose entry collections")
+						TEXT("module reference trees")
 					},
 					{
 						TEXT("/hierarchy/elements"),
-						TEXT("/modules/references"),
-						TEXT("/graphs/model_graphs")
+						TEXT("/modules/references")
 					},
-					{},
-					TEXT("ControlRig structural writes are intentionally declaration-only until the dedicated writer and rollback flow are initialized.")
+					{
+						TEXT("/hierarchy/elements"),
+						TEXT("/modules/references")
+					},
+					TEXT("ControlRig Layer 2 now executes exact /hierarchy/elements and exact /modules/references structure replacements. RigVM graph summaries remain export-only because the current graph export is not canonical enough for safe reconstruction.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1175,7 +1174,7 @@ namespace
 						TEXT("generated class internals")
 					})
 			},
-			TEXT("ControlRigBlueprint is now enrolled in the three-layer model with Layer 1 active and Layer 2 still declaration-only.")
+			TEXT("ControlRigBlueprint now has executable Layer 1 defaults, variable, and hierarchy-value routes plus Layer 2 exact /hierarchy/elements and /modules/references structure writers. RigVM graph summaries remain read-only export data outside the current patch contract.")
 		);
 	}
 
@@ -2943,13 +2942,13 @@ namespace
 					TEXT("/defaults"),
 					TEXT("/variables"),
 					TEXT("/hierarchy/elements"),
-					TEXT("/modules/references"),
-					TEXT("/graphs/model_graphs")
+					TEXT("/modules/references")
 				},
 				{
 					TEXT("/defaults"),
 					TEXT("/variables"),
-					TEXT("/hierarchy")
+					TEXT("/hierarchy/elements"),
+					TEXT("/modules/references")
 				},
 				MakeControlRigBlueprintThreeLayerModel());
 		}
