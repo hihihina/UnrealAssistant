@@ -330,8 +330,9 @@
 - 第 1 层真实内容：已有 Task / Decorator / Service 的参数值、黑板引用、普通节点属性。
 - 第 2 层真实内容：树拓扑、Child 顺序、Composite 结构、Decorator / Service 挂接关系、Decorator Logic。
 - 第 3 层真实内容：实例内存布局、运行时缓存、编辑器瞬态图状态。
-- 截至 `2026-03-24` 的初始化状态：读取层已具备，三层模型 `declared_only`，`can_patch=false`。
-- 未初始化项与原因：行为树与蓝图一样属于“图/树拓扑资产”，真正的难点不在属性，而在节点结构 writer、逻辑数组 writer 和可回滚结构快照。
+- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`can_patch=true`；Layer 1 已保持 `/blackboard/asset_path`、`/tree/root_node/.../properties/<field>`、`/root_decorators/<decorator>/properties/<field>` 可执行；Layer 2 已接通 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条结构根路由，并补齐按层审计摘要、结构快照和 `revert_audit` 回滚闭环。
+- 本轮真实烟测结果：对 `/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode` 完成了 `dry_run -> apply_patch -> export_asset_json -> get_audit(include_snapshots=true) -> revert_audit -> export_asset_json` 全链路验证。真实写入时把 root decorator 从 1 个扩到 2 个、root decorator logic 从 0 扩到 3 条、root sequence child 从 1 个扩到 2 个，并确认 `preview_diff` 与审计 diff 的三条路径都稳定标记为 `layer_2`；回滚后再次导出恢复到基线 `1 decorator / 0 logic / 1 child`。
+- 仍保留的限制：`BehaviorTree` 资产如果带有编辑器 `BTGraph`，本轮 writer 会在写回后同步按资产结构重建 graph 节点；当前项目烟测样本是 `has_graph=false` 的后端 smoke 资产，因此图重建这一路径已接入但还缺一个“带真实 BTGraph 的项目内资产”补充 live 样本。
 
 ### `BlackboardData`
 
@@ -451,7 +452,7 @@
 
 截至 `2026-03-25`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`。
 - 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`、`ControlRigBlueprint`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
@@ -461,6 +462,8 @@
 - `Blueprint` Layer 2：`/variables/<variable>`、`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `AnimBlueprint` Layer 1：`/defaults/preview_mesh`、`/defaults/preview_animation_blueprint`、`/defaults/preview_animation_blueprint_application_method`、`/defaults/preview_animation_blueprint_tag`、`/defaults/use_multi_threaded_animation_update`、`/defaults/warn_about_blueprint_usage`、`/defaults/enable_linked_anim_layer_instance_sharing`、`/variables/<var>/default_value`、`/animation/groups/<group>/color`、`/animation/asset_overrides/<entry>/animation_asset`、`/graphs/.../nodes/<node>/properties/<field>`。
 - `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`、`/animation/groups/<group>`、`/animation/asset_overrides/<entry>`。
+- `BehaviorTree` Layer 1：`/blackboard/asset_path`、`/tree/root_node/.../properties/<field>`、`/root_decorators/<decorator>/properties/<field>`。
+- `BehaviorTree` Layer 2：`/root_decorators`、`/root_decorator_logic`、`/tree`。
 - `WidgetBlueprint` Layer 1：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
 - `WidgetBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。
@@ -485,7 +488,7 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer：例如 `BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
+- Layer 2 无正式 writer：例如 `StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明。
 - 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences` 等仍存在对齐工作。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 

@@ -2046,18 +2046,18 @@ namespace
 					},
 					{
 						TEXT("/blackboard/asset_path"),
-						TEXT("/tree/.../properties/<field>"),
+						TEXT("/tree/root_node/.../properties/<field>"),
 						TEXT("/root_decorators/<decorator>/properties/<field>")
 					},
 					{
 						TEXT("/blackboard/asset_path"),
-						TEXT("/tree/.../properties/<field>"),
+						TEXT("/tree/root_node/.../properties/<field>"),
 						TEXT("/root_decorators/<decorator>/properties/<field>")
 					},
 					TEXT("BehaviorTree now has a live layer-1 writer for blackboard asset references and existing exported node property routes. tree topology and decorator logic remain layer 2.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("tree topology"),
 						TEXT("child ordering"),
@@ -2070,8 +2070,12 @@ namespace
 						TEXT("/root_decorators"),
 						TEXT("/root_decorator_logic")
 					},
-					{},
-					TEXT("BehaviorTree structural edits remain declaration-only.")
+					{
+						TEXT("/tree"),
+						TEXT("/root_decorators"),
+						TEXT("/root_decorator_logic")
+					},
+					TEXT("BehaviorTree now has a live layer-2 writer for root decorator collections, root decorator logic, and full tree topology snapshots.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2080,7 +2084,7 @@ namespace
 						TEXT("graph-editor transient data")
 					})
 			},
-			TEXT("BehaviorTree now has an executable layer-1 writer for blackboard references and existing exported node properties while structural edits remain declaration-only.")
+			TEXT("BehaviorTree now has executable layer-1 property routes plus live layer-2 structure routes for root decorators, decorator logic, and tree topology.")
 		);
 	}
 
@@ -3211,6 +3215,7 @@ namespace
 				{
 					TEXT("/blackboard"),
 					TEXT("/root_decorators"),
+					TEXT("/root_decorator_logic"),
 					TEXT("/tree")
 				},
 				MakeBehaviorTreeThreeLayerModel());

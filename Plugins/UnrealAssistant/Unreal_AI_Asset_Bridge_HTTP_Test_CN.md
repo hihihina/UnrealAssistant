@@ -68,6 +68,7 @@
 - `Blueprint` 已完成 Layer 2 变量声明写能力烟测，并确认变量声明的 add/remove/recreate 路由具备审计与回滚链路
 - `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
 - `AnimBlueprint` 已完成 Layer 2 `animation.groups` 写能力烟测，并确认 `animation.asset_overrides` 新路由已被 `dry_run` 正确识别为 `layer_2`
+- `BehaviorTree` 已完成 Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力烟测，并确认结构路由、审计 diff 与回滚链路都稳定落在 `layer_2`
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -123,6 +124,7 @@
 | TC-035 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 变量声明写能力闭环 | 通过 |
 | TC-036 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 组件结构写能力闭环 | 通过 |
 | TC-037 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimBlueprint Layer 2 `animation.groups` 写能力闭环，并记录 `asset_overrides` live 补测保留 | 通过 |
+| TC-038 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BehaviorTree Layer 2 `/root_decorators`、`/root_decorator_logic`、`/tree` 写能力闭环 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -513,7 +515,7 @@ $export
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
 - `CurveFloat`：`/defaults`、`/keys`
 - `CurveLinearColor`：`/defaults`、`/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`
-- `BehaviorTree`：`/defaults`、`/blackboard`、`/root_decorators`、`/root_decorator_logic`、`/tree`
+- `BehaviorTree`：`/blackboard`、`/root_decorators`、`/root_decorator_logic`、`/tree`
 - `BlackboardData`：`/parent`、`/keys`
 - `StateTree`：`/defaults`、`/schema`、`/parameters`、`/evaluators`、`/global_tasks`、`/bindings`、`/states`
 - `InputAction`：`/defaults`、`/player_mappable_settings`、`/triggers`、`/modifiers`
@@ -2059,3 +2061,69 @@ Invoke-RestMethod -Method Post `
 - `MaterialFunction` 已完成 Layer 1 最小写能力闭环
 - 当前 `/defaults`、`/interface` 与 `/graph` 下的安全属性路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
 - 本轮同时验证了接口节点和普通表达式节点的 `properties` 导出块、writer、审计快照与回滚链已经完全对齐，不再是“读能力能看见、写能力却无法稳定寻址”的半接通状态
+
+### 5.34 `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`BehaviorTree` Layer 2 结构写能力验证
+
+测试时间：
+
+- `2026-03-25 15:09 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode`
+
+测试写入路径：
+
+- `/root_decorators`
+- `/root_decorator_logic`
+- `/tree`
+
+测试方式：
+
+- 先执行 `export_asset_json`，确认基线为 `1 root decorator / 0 root decorator logic / 1 tree child`
+- 用顶层 `dry_run=true` 执行一次三路组合 patch，验证 `/root_decorators`、`/root_decorator_logic`、`/tree` 都被识别为 `layer_2`
+- 正式执行 `apply_patch`
+- 再次 `export_asset_json`，确认 root decorator、logic 和 child 数量都按目标结构变化
+- 用 `get_audit(include_snapshots=true)` 读取审计快照和 diff
+- 最后用 `revert_audit` 按审计回滚，并再次导出确认恢复基线
+
+关键结果：
+
+- 基线导出结果：`root_decorator_count = 1`
+- 基线导出结果：`root_decorator_logic_count = 0`
+- 基线导出结果：`tree.root_node.child_count = 1`
+- `dry_run.success = true`
+- `dry_run.result.dry_run = true`
+- `dry_run.result.planned_change_count = 3`
+- `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
+- `dry_run.result.preview_diff.changes` 三条路径都标记为 `layer_2`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 97831f41-4501-0fd5-5739-8cba0c9f0767`
+- `apply_patch.result.save_result.reason = BehaviorTree auto-save is disabled in settings.`
+- 正式写回后的再次导出结果：`root_decorator_count = 2`
+- 正式写回后的再次导出结果：`root_decorator_logic_count = 3`
+- 正式写回后的再次导出结果：`tree.root_node.child_count = 2`
+- 正式写回后的再次导出结果：`root_decorators[*].properties.NodeName = [UA_L2_RootCooldownA, UA_L2_RootCooldownB]`
+- 正式写回后的再次导出结果：`tree.root_node.children[*].node.properties.NodeName = [UA_L2_WaitTaskA, UA_L2_WaitTaskB]`
+- 正式写回后的再次导出结果：`tree.root_node.children[*].node.properties.WaitTime = [0.25, 1.5]`
+- `get_audit.success = true`
+- `get_audit.result.items[0].diff.count = 3`
+- `get_audit.result.items[0].diff.changes` 三条路径都记录为 `/root_decorators`、`/root_decorator_logic`、`/tree`
+- `get_audit.result.items[0].diff.changes[*].layer_id = layer_2`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].before_snapshot.defaults.root_decorator_count = 1`
+- `get_audit.result.items[0].after_snapshot.defaults.root_decorator_count = 2`
+- `get_audit.result.items[0].before_snapshot.tree.root_node.child_count = 1`
+- `get_audit.result.items[0].after_snapshot.tree.root_node.child_count = 2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 95896bcf-47b0-5cf4-f507-9f83a0a210cc`
+- `revert_audit.result.source_audit_id = 97831f41-4501-0fd5-5739-8cba0c9f0767`
+- 回滚后的再次导出结果：`root_decorator_count = 1`
+- 回滚后的再次导出结果：`root_decorator_logic_count = 0`
+- 回滚后的再次导出结果：`tree.root_node.child_count = 1`
+
+结论：
+
+- `BehaviorTree` 已完成 Layer 2 结构写能力闭环
+- 当前 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条结构根路由已经具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- 本轮同时修正了一个三层模型路由错位点：`/tree` 现在不会再被 `Layer 1` 的 `/tree/root_node/.../properties/<field>` 模式误判，结构审计与回滚都稳定只归属 `layer_2`

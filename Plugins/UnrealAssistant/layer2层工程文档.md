@@ -104,7 +104,7 @@
 
 - `BehaviorTree`
   `Layer 2` 内容：树拓扑、Child 顺序、Composite 结构、Decorator / Service 挂接关系、Decorator Logic。
-  当前状态：读取层已完整，结构层仍是 declaration-only。
+  当前状态：`Layer 2 active`，已完成结构 writer、按层审计、回滚与真实烟测。
 - `BlackboardData`
   `Layer 2` 内容：Key 集合增删改、重命名、父表继承关系、同步 Key 结构。
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
@@ -193,7 +193,7 @@
 `StaticMesh -> SkeletalMesh -> PhysicsAsset -> World`
 
 当前执行位置：
-`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证。下一步按顺序进入 `BehaviorTree` 的 Layer 2 结构 writer 开发。
+`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环。下一步按顺序进入 `StateTree` 的 Layer 2 结构 writer 开发。
 
 ## 这条路线的关键原则
 
