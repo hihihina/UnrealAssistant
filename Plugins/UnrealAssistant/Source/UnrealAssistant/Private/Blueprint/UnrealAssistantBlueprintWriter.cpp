@@ -2,6 +2,7 @@
 
 #include "Algo/Sort.h"
 #include "Algo/Unique.h"
+#include "Animation/AnimationAsset.h"
 #include "Animation/AnimBlueprint.h"
 #include "AssetRegistry/AssetData.h"
 #include "Blueprint/UnrealAssistantBlueprintGraphWriter.h"
@@ -125,6 +126,27 @@ namespace
 		TSharedPtr<FJsonValue> NewValue;
 	};
 
+	enum class EUnrealAssistantAnimBlueprintStructureTargetKind : uint8
+	{
+		Group,
+		AssetOverride
+	};
+
+	struct FUnrealAssistantAnimBlueprintStructureStep
+	{
+		FString Op;
+		FString Path;
+		EUnrealAssistantAnimBlueprintStructureTargetKind TargetKind = EUnrealAssistantAnimBlueprintStructureTargetKind::Group;
+		FString EntryId;
+		FLinearColor GroupColor = FLinearColor::White;
+		FGuid ParentNodeGuid;
+		FString AnimationAssetReference;
+		FString AnimationAssetClass;
+		UAnimationAsset* AnimationAsset = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+	};
+
 	bool TryDeserializeJsonObject(const FString& JsonText, TSharedPtr<FJsonObject>& OutJsonObject)
 	{
 		OutJsonObject.Reset();
@@ -165,6 +187,19 @@ namespace
 		}
 
 		return Tokens.Num() == 3 && Tokens[0] == TEXT("components") && Tokens[2] == TEXT("attachment");
+	}
+
+	bool IsAnimBlueprintAnimationStructurePatchPath(const FString& Path)
+	{
+		FString TrimmedPath = Path;
+		TrimmedPath.TrimStartAndEndInline();
+		TrimmedPath.RemoveFromStart(TEXT("/"));
+
+		TArray<FString> Tokens;
+		TrimmedPath.ParseIntoArray(Tokens, TEXT("/"), true);
+		return Tokens.Num() == 3 &&
+			Tokens[0] == TEXT("animation") &&
+			(Tokens[1] == TEXT("groups") || Tokens[1] == TEXT("asset_overrides"));
 	}
 
 	TSharedPtr<FJsonValue> CloneJsonValue(const TSharedPtr<FJsonValue>& Value);
@@ -3844,6 +3879,906 @@ namespace
 		return true;
 	}
 
+	bool TryReadLinearColorValue(const TSharedPtr<FJsonValue>& Value, FLinearColor& OutColor, FString& OutReason)
+	{
+		if (!Value.IsValid() || Value->Type != EJson::Object)
+		{
+			OutReason = TEXT("Expected a linear color object with r/g/b/(optional a).");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> ColorObject = Value->AsObject();
+		if (!ColorObject.IsValid())
+		{
+			OutReason = TEXT("Expected a linear color object with r/g/b/(optional a).");
+			return false;
+		}
+
+		double R = 0.0;
+		double G = 0.0;
+		double B = 0.0;
+		double A = 1.0;
+		if (!ColorObject->TryGetNumberField(TEXT("r"), R) ||
+			!ColorObject->TryGetNumberField(TEXT("g"), G) ||
+			!ColorObject->TryGetNumberField(TEXT("b"), B))
+		{
+			OutReason = TEXT("Linear color objects must provide numeric r/g/b fields.");
+			return false;
+		}
+
+		ColorObject->TryGetNumberField(TEXT("a"), A);
+		if (!FMath::IsFinite(R) || !FMath::IsFinite(G) || !FMath::IsFinite(B) || !FMath::IsFinite(A))
+		{
+			OutReason = TEXT("Linear color values must be finite numbers.");
+			return false;
+		}
+
+		OutColor = FLinearColor(static_cast<float>(R), static_cast<float>(G), static_cast<float>(B), static_cast<float>(A));
+		return true;
+	}
+
+	TSharedPtr<FJsonValue> MakeLinearColorJsonValue(const FLinearColor& Color)
+	{
+		TSharedPtr<FJsonObject> ColorObject = MakeShared<FJsonObject>();
+		ColorObject->SetNumberField(TEXT("r"), Color.R);
+		ColorObject->SetNumberField(TEXT("g"), Color.G);
+		ColorObject->SetNumberField(TEXT("b"), Color.B);
+		ColorObject->SetNumberField(TEXT("a"), Color.A);
+		return MakeShared<FJsonValueObject>(ColorObject);
+	}
+
+	TSharedPtr<FJsonValue> BuildAnimBlueprintGroupJsonValue(const FString& GroupName, const FLinearColor& Color)
+	{
+		TSharedPtr<FJsonObject> GroupObject = MakeShared<FJsonObject>();
+		GroupObject->SetStringField(TEXT("name"), GroupName);
+		GroupObject->SetField(TEXT("color"), MakeLinearColorJsonValue(Color));
+		return MakeShared<FJsonValueObject>(GroupObject);
+	}
+
+	TSharedPtr<FJsonValue> BuildAnimBlueprintAssetOverrideJsonValue(
+		const FString& ParentNodeGuid,
+		const FString& AnimationAssetReference,
+		const FString& AnimationAssetClass)
+	{
+		TSharedPtr<FJsonObject> OverrideObject = MakeShared<FJsonObject>();
+		OverrideObject->SetStringField(TEXT("parent_node_guid"), ParentNodeGuid);
+		OverrideObject->SetStringField(TEXT("animation_asset"), AnimationAssetReference);
+		OverrideObject->SetStringField(TEXT("animation_asset_class"), AnimationAssetClass);
+		return MakeShared<FJsonValueObject>(OverrideObject);
+	}
+
+	bool TryGetAnimBlueprintAnimationObject(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		TSharedPtr<FJsonObject>& OutAnimationObject,
+		FString& OutReason)
+	{
+		OutAnimationObject.Reset();
+		if (!TryGetObjectFieldChecked(Snapshot, TEXT("animation"), OutAnimationObject))
+		{
+			OutReason = TEXT("AnimBlueprint snapshot is missing the animation object.");
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryCloneAnimBlueprintAnimationArray(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& FieldName,
+		TArray<TSharedPtr<FJsonValue>>& OutEntries,
+		FString& OutReason)
+	{
+		OutEntries.Reset();
+
+		TSharedPtr<FJsonObject> AnimationObject;
+		if (!TryGetAnimBlueprintAnimationObject(Snapshot, AnimationObject, OutReason))
+		{
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
+		if (!AnimationObject->TryGetArrayField(FieldName, Entries) || Entries == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("AnimBlueprint snapshot is missing animation.%s array."), *FieldName);
+			return false;
+		}
+
+		OutEntries.Reserve(Entries->Num());
+		for (const TSharedPtr<FJsonValue>& Entry : *Entries)
+		{
+			OutEntries.Add(CloneJsonValue(Entry));
+		}
+
+		return true;
+	}
+
+	bool TryFindAnimBlueprintGroupSnapshotEntry(
+		const TArray<TSharedPtr<FJsonValue>>& Groups,
+		const FString& GroupName,
+		int32& OutIndex,
+		TSharedPtr<FJsonObject>& OutGroupObject)
+	{
+		OutIndex = INDEX_NONE;
+		OutGroupObject.Reset();
+
+		for (int32 Index = 0; Index < Groups.Num(); ++Index)
+		{
+			const TSharedPtr<FJsonValue>& Entry = Groups[Index];
+			if (!Entry.IsValid() || Entry->Type != EJson::Object)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject> GroupObject = Entry->AsObject();
+			FString EntryName;
+			if (GroupObject.IsValid() && GroupObject->TryGetStringField(TEXT("name"), EntryName) && EntryName == GroupName)
+			{
+				OutIndex = Index;
+				OutGroupObject = GroupObject;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool TryFindAnimBlueprintAssetOverrideSnapshotEntry(
+		const TArray<TSharedPtr<FJsonValue>>& Overrides,
+		const FString& ParentNodeGuid,
+		int32& OutIndex,
+		TSharedPtr<FJsonObject>& OutOverrideObject)
+	{
+		OutIndex = INDEX_NONE;
+		OutOverrideObject.Reset();
+
+		for (int32 Index = 0; Index < Overrides.Num(); ++Index)
+		{
+			const TSharedPtr<FJsonValue>& Entry = Overrides[Index];
+			if (!Entry.IsValid() || Entry->Type != EJson::Object)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonObject> OverrideObject = Entry->AsObject();
+			FString EntryGuid;
+			if (OverrideObject.IsValid() && OverrideObject->TryGetStringField(TEXT("parent_node_guid"), EntryGuid) && EntryGuid == ParentNodeGuid)
+			{
+				OutIndex = Index;
+				OutOverrideObject = OverrideObject;
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool TryFindAnimBlueprintGroupSnapshotObject(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& GroupName,
+		TSharedPtr<FJsonObject>& OutGroupObject)
+	{
+		OutGroupObject.Reset();
+
+		TSharedPtr<FJsonObject> AnimationObject;
+		if (!TryGetObjectFieldChecked(Snapshot, TEXT("animation"), AnimationObject))
+		{
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Groups = nullptr;
+		if (!AnimationObject->TryGetArrayField(TEXT("groups"), Groups) || Groups == nullptr)
+		{
+			return false;
+		}
+
+		int32 GroupIndex = INDEX_NONE;
+		return TryFindAnimBlueprintGroupSnapshotEntry(*Groups, GroupName, GroupIndex, OutGroupObject);
+	}
+
+	bool TryFindAnimBlueprintAssetOverrideSnapshotObject(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FString& ParentNodeGuid,
+		TSharedPtr<FJsonObject>& OutOverrideObject)
+	{
+		OutOverrideObject.Reset();
+
+		TSharedPtr<FJsonObject> AnimationObject;
+		if (!TryGetObjectFieldChecked(Snapshot, TEXT("animation"), AnimationObject))
+		{
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Overrides = nullptr;
+		if (!AnimationObject->TryGetArrayField(TEXT("asset_overrides"), Overrides) || Overrides == nullptr)
+		{
+			return false;
+		}
+
+		int32 OverrideIndex = INDEX_NONE;
+		return TryFindAnimBlueprintAssetOverrideSnapshotEntry(*Overrides, ParentNodeGuid, OverrideIndex, OutOverrideObject);
+	}
+
+	void SortAnimBlueprintGroupSnapshotArray(TArray<TSharedPtr<FJsonValue>>& Groups)
+	{
+		Algo::Sort(Groups, [](const TSharedPtr<FJsonValue>& Left, const TSharedPtr<FJsonValue>& Right)
+		{
+			const TSharedPtr<FJsonObject> LeftObject = Left.IsValid() && Left->Type == EJson::Object ? Left->AsObject() : nullptr;
+			const TSharedPtr<FJsonObject> RightObject = Right.IsValid() && Right->Type == EJson::Object ? Right->AsObject() : nullptr;
+
+			FString LeftName;
+			FString RightName;
+			if (LeftObject.IsValid())
+			{
+				LeftObject->TryGetStringField(TEXT("name"), LeftName);
+			}
+			if (RightObject.IsValid())
+			{
+				RightObject->TryGetStringField(TEXT("name"), RightName);
+			}
+
+			return LeftName < RightName;
+		});
+	}
+
+	void SortAnimBlueprintAssetOverrideSnapshotArray(TArray<TSharedPtr<FJsonValue>>& Overrides)
+	{
+		Algo::Sort(Overrides, [](const TSharedPtr<FJsonValue>& Left, const TSharedPtr<FJsonValue>& Right)
+		{
+			const TSharedPtr<FJsonObject> LeftObject = Left.IsValid() && Left->Type == EJson::Object ? Left->AsObject() : nullptr;
+			const TSharedPtr<FJsonObject> RightObject = Right.IsValid() && Right->Type == EJson::Object ? Right->AsObject() : nullptr;
+
+			FString LeftGuid;
+			FString RightGuid;
+			FString LeftAsset;
+			FString RightAsset;
+			if (LeftObject.IsValid())
+			{
+				LeftObject->TryGetStringField(TEXT("parent_node_guid"), LeftGuid);
+				LeftObject->TryGetStringField(TEXT("animation_asset"), LeftAsset);
+			}
+			if (RightObject.IsValid())
+			{
+				RightObject->TryGetStringField(TEXT("parent_node_guid"), RightGuid);
+				RightObject->TryGetStringField(TEXT("animation_asset"), RightAsset);
+			}
+
+			return LeftGuid == RightGuid ? LeftAsset < RightAsset : LeftGuid < RightGuid;
+		});
+	}
+
+	bool TryBuildAnimBlueprintStructureStep(
+		const FAssetData& AssetData,
+		UBlueprint* Blueprint,
+		const TSharedPtr<FJsonObject>& WorkingSnapshot,
+		const FUnrealAssistantPatchOperation& Operation,
+		FUnrealAssistantAnimBlueprintStructureStep& OutStep,
+		FUnrealAssistantCommandError& OutError,
+		FString& OutWarning)
+	{
+		OutStep = {};
+		OutWarning.Reset();
+
+		UAnimBlueprint* AnimBlueprint = Cast<UAnimBlueprint>(Blueprint);
+		if (AnimBlueprint == nullptr)
+		{
+			OutError = MakePatchError(
+				TEXT("INVALID_REQUEST"),
+				TEXT("AnimBlueprint animation structure routes are only valid on AnimBlueprint assets."),
+				AssetData.PackageName.ToString(),
+				Operation.Path);
+			return false;
+		}
+
+		const FString AssetPath = AssetData.PackageName.ToString();
+		const FString NormalizedOp = Operation.Op.TrimStartAndEnd().ToLower();
+		if (NormalizedOp != TEXT("add") && NormalizedOp != TEXT("remove") && NormalizedOp != TEXT("replace"))
+		{
+			OutError = MakePatchError(
+				TEXT("UNSUPPORTED_OPERATION"),
+				FString::Printf(TEXT("AnimBlueprint animation structure patch operation '%s' is not supported."), *Operation.Op),
+				AssetPath,
+				Operation.Path,
+				TEXT("Use add/remove/replace on /animation/groups/<group> or /animation/asset_overrides/<entry>."));
+			return false;
+		}
+
+		const TArray<FString> Tokens = TokenizePatchPath(Operation.Path);
+		if (Tokens.Num() != 3 || Tokens[0] != TEXT("animation"))
+		{
+			OutError = MakePatchError(
+				TEXT("INVALID_PATCH_PATH"),
+				TEXT("AnimBlueprint animation structure patch paths must use /animation/groups/<group> or /animation/asset_overrides/<entry>."),
+				AssetPath,
+				Operation.Path);
+			return false;
+		}
+
+		OutStep.Op = NormalizedOp;
+		OutStep.Path = Operation.Path;
+		OutStep.EntryId = Tokens[2];
+		if (OutStep.EntryId.TrimStartAndEnd().IsEmpty())
+		{
+			OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), TEXT("AnimBlueprint animation structure entry id cannot be empty."), AssetPath, Operation.Path);
+			return false;
+		}
+
+		if (Tokens[1] == TEXT("groups"))
+		{
+			OutStep.TargetKind = EUnrealAssistantAnimBlueprintStructureTargetKind::Group;
+
+			TSharedPtr<FJsonObject> ExistingGroupObject;
+			const bool bGroupExists = TryFindAnimBlueprintGroupSnapshotObject(WorkingSnapshot, OutStep.EntryId, ExistingGroupObject);
+
+			if (NormalizedOp == TEXT("remove"))
+			{
+				if (!bGroupExists)
+				{
+					OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("AnimBlueprint group '%s' was not found."), *OutStep.EntryId), AssetPath, Operation.Path);
+					return false;
+				}
+
+				OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingGroupObject));
+				OutStep.NewValue = MakeShared<FJsonValueNull>();
+				return true;
+			}
+
+			if (NormalizedOp == TEXT("add") && bGroupExists)
+			{
+				OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("AnimBlueprint group '%s' already exists."), *OutStep.EntryId), AssetPath, Operation.Path);
+				return false;
+			}
+
+			if (!Operation.Value.IsValid() || Operation.Value->Type != EJson::Object)
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("AnimBlueprint group add/replace requires an object value."), AssetPath, Operation.Path);
+				return false;
+			}
+
+			FLinearColor GroupColor = FLinearColor::White;
+			if (bGroupExists && ExistingGroupObject.IsValid())
+			{
+				const TSharedPtr<FJsonValue>* ExistingColorValue = ExistingGroupObject->Values.Find(TEXT("color"));
+				FString ExistingColorReason;
+				if (ExistingColorValue != nullptr && !TryReadLinearColorValue(*ExistingColorValue, GroupColor, ExistingColorReason))
+				{
+					OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ExistingColorReason, AssetPath, Operation.Path);
+					return false;
+				}
+			}
+
+			const TSharedPtr<FJsonObject> GroupDefinition = Operation.Value->AsObject();
+			if (GroupDefinition.IsValid())
+			{
+				if (const TSharedPtr<FJsonValue>* ColorValue = GroupDefinition->Values.Find(TEXT("color")))
+				{
+					FString ParseReason;
+					if (!TryReadLinearColorValue(*ColorValue, GroupColor, ParseReason))
+					{
+						OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ParseReason, AssetPath, Operation.Path);
+						return false;
+					}
+				}
+			}
+
+			OutStep.GroupColor = GroupColor;
+			if (bGroupExists && ExistingGroupObject.IsValid())
+			{
+				OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingGroupObject));
+			}
+			else
+			{
+				OutStep.OldValue = MakeShared<FJsonValueNull>();
+			}
+			OutStep.NewValue = BuildAnimBlueprintGroupJsonValue(OutStep.EntryId, GroupColor);
+			if (AreJsonValuesEqual(OutStep.OldValue, OutStep.NewValue))
+			{
+				OutWarning = FString::Printf(TEXT("AnimBlueprint group '%s' already matches the requested definition."), *OutStep.EntryId);
+			}
+
+			return true;
+		}
+
+		if (Tokens[1] == TEXT("asset_overrides"))
+		{
+			OutStep.TargetKind = EUnrealAssistantAnimBlueprintStructureTargetKind::AssetOverride;
+
+			if (!FGuid::Parse(OutStep.EntryId, OutStep.ParentNodeGuid))
+			{
+				OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), TEXT("AnimBlueprint asset override entry id must be a valid parent_node_guid."), AssetPath, Operation.Path);
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> ExistingOverrideObject;
+			const bool bOverrideExists = TryFindAnimBlueprintAssetOverrideSnapshotObject(WorkingSnapshot, OutStep.EntryId, ExistingOverrideObject);
+
+			if (NormalizedOp == TEXT("remove"))
+			{
+				if (!bOverrideExists)
+				{
+					OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("AnimBlueprint asset override '%s' was not found."), *OutStep.EntryId), AssetPath, Operation.Path);
+					return false;
+				}
+
+				OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingOverrideObject));
+				OutStep.NewValue = MakeShared<FJsonValueNull>();
+				return true;
+			}
+
+			if (NormalizedOp == TEXT("add") && bOverrideExists)
+			{
+				OutError = MakePatchError(TEXT("INVALID_PATCH_PATH"), FString::Printf(TEXT("AnimBlueprint asset override '%s' already exists."), *OutStep.EntryId), AssetPath, Operation.Path);
+				return false;
+			}
+
+			if (!Operation.Value.IsValid() || Operation.Value->Type != EJson::Object)
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("AnimBlueprint asset override add/replace requires an object value."), AssetPath, Operation.Path);
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> OverrideDefinition = Operation.Value->AsObject();
+			FString RequestedAnimationAsset;
+			if (!OverrideDefinition.IsValid() || !OverrideDefinition->TryGetStringField(TEXT("animation_asset"), RequestedAnimationAsset))
+			{
+				OutError = MakePatchError(TEXT("INVALID_REQUEST"), TEXT("AnimBlueprint asset override definition must provide the string field 'animation_asset'."), AssetPath, Operation.Path);
+				return false;
+			}
+
+			UObject* ResolvedObject = nullptr;
+			FString ResolvedObjectPath;
+			FString StableReference;
+			FString ResolveReason;
+			if (!TryResolveObjectReference(RequestedAnimationAsset, ResolvedObject, ResolvedObjectPath, StableReference, ResolveReason))
+			{
+				OutError = MakePatchError(TEXT("TYPE_MISMATCH"), ResolveReason, AssetPath, Operation.Path);
+				return false;
+			}
+
+			UAnimationAsset* AnimationAsset = Cast<UAnimationAsset>(ResolvedObject);
+			if (AnimationAsset == nullptr)
+			{
+				OutError = MakePatchError(TEXT("TYPE_MISMATCH"), TEXT("AnimBlueprint asset override 'animation_asset' must resolve to a UAnimationAsset."), AssetPath, Operation.Path);
+				return false;
+			}
+
+			OutStep.AnimationAsset = AnimationAsset;
+			OutStep.AnimationAssetReference = StableReference;
+			OutStep.AnimationAssetClass = AnimationAsset->GetClass()->GetPathName();
+			if (bOverrideExists && ExistingOverrideObject.IsValid())
+			{
+				OutStep.OldValue = MakeShared<FJsonValueObject>(CloneJsonObject(ExistingOverrideObject));
+			}
+			else
+			{
+				OutStep.OldValue = MakeShared<FJsonValueNull>();
+			}
+			OutStep.NewValue = BuildAnimBlueprintAssetOverrideJsonValue(OutStep.EntryId, OutStep.AnimationAssetReference, OutStep.AnimationAssetClass);
+			if (AreJsonValuesEqual(OutStep.OldValue, OutStep.NewValue))
+			{
+				OutWarning = FString::Printf(TEXT("AnimBlueprint asset override '%s' already matches the requested definition."), *OutStep.EntryId);
+			}
+
+			return true;
+		}
+
+		OutError = MakePatchError(
+			TEXT("INVALID_PATCH_PATH"),
+			TEXT("AnimBlueprint animation structure patch paths must use /animation/groups/<group> or /animation/asset_overrides/<entry>."),
+			AssetPath,
+			Operation.Path);
+		return false;
+	}
+
+	bool ApplyAnimBlueprintStructureStepToSnapshot(
+		const FUnrealAssistantAnimBlueprintStructureStep& Step,
+		const TSharedPtr<FJsonObject>& Snapshot,
+		FString& OutReason)
+	{
+		if (Step.TargetKind == EUnrealAssistantAnimBlueprintStructureTargetKind::Group)
+		{
+			TArray<TSharedPtr<FJsonValue>> Groups;
+			if (!TryCloneAnimBlueprintAnimationArray(Snapshot, TEXT("groups"), Groups, OutReason))
+			{
+				return false;
+			}
+
+			int32 GroupIndex = INDEX_NONE;
+			TSharedPtr<FJsonObject> GroupObject;
+			const bool bFoundGroup = TryFindAnimBlueprintGroupSnapshotEntry(Groups, Step.EntryId, GroupIndex, GroupObject);
+			if (Step.Op == TEXT("remove"))
+			{
+				if (!bFoundGroup)
+				{
+					OutReason = FString::Printf(TEXT("AnimBlueprint snapshot group '%s' was not found."), *Step.EntryId);
+					return false;
+				}
+
+				Groups.RemoveAt(GroupIndex);
+			}
+			else
+			{
+				if (bFoundGroup)
+				{
+					Groups[GroupIndex] = CloneJsonValue(Step.NewValue);
+				}
+				else
+				{
+					Groups.Add(CloneJsonValue(Step.NewValue));
+				}
+
+				SortAnimBlueprintGroupSnapshotArray(Groups);
+			}
+
+			TSharedPtr<FJsonObject> AnimationObject;
+			if (!TryGetAnimBlueprintAnimationObject(Snapshot, AnimationObject, OutReason))
+			{
+				return false;
+			}
+
+			AnimationObject->SetArrayField(TEXT("groups"), Groups);
+			return true;
+		}
+
+		TArray<TSharedPtr<FJsonValue>> Overrides;
+		if (!TryCloneAnimBlueprintAnimationArray(Snapshot, TEXT("asset_overrides"), Overrides, OutReason))
+		{
+			return false;
+		}
+
+		int32 OverrideIndex = INDEX_NONE;
+		TSharedPtr<FJsonObject> OverrideObject;
+		const bool bFoundOverride = TryFindAnimBlueprintAssetOverrideSnapshotEntry(Overrides, Step.EntryId, OverrideIndex, OverrideObject);
+		if (Step.Op == TEXT("remove"))
+		{
+			if (!bFoundOverride)
+			{
+				OutReason = FString::Printf(TEXT("AnimBlueprint snapshot asset override '%s' was not found."), *Step.EntryId);
+				return false;
+			}
+
+			Overrides.RemoveAt(OverrideIndex);
+		}
+		else
+		{
+			if (bFoundOverride)
+			{
+				Overrides[OverrideIndex] = CloneJsonValue(Step.NewValue);
+			}
+			else
+			{
+				Overrides.Add(CloneJsonValue(Step.NewValue));
+			}
+
+			SortAnimBlueprintAssetOverrideSnapshotArray(Overrides);
+		}
+
+		TSharedPtr<FJsonObject> AnimationObject;
+		if (!TryGetAnimBlueprintAnimationObject(Snapshot, AnimationObject, OutReason))
+		{
+			return false;
+		}
+
+		AnimationObject->SetArrayField(TEXT("asset_overrides"), Overrides);
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> BuildAnimBlueprintStructureDiffObject(const TArray<FUnrealAssistantAnimBlueprintStructureStep>& PatchSteps)
+	{
+		TSharedPtr<FJsonObject> DiffObject = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Changes;
+		Changes.Reserve(PatchSteps.Num());
+
+		for (const FUnrealAssistantAnimBlueprintStructureStep& Step : PatchSteps)
+		{
+			TSharedPtr<FJsonObject> ChangeObject = MakeShared<FJsonObject>();
+			ChangeObject->SetStringField(TEXT("op"), Step.Op);
+			ChangeObject->SetStringField(TEXT("path"), Step.Path);
+			ChangeObject->SetField(TEXT("before"), CloneJsonValue(Step.OldValue));
+			ChangeObject->SetField(TEXT("after"), CloneJsonValue(Step.NewValue));
+			Changes.Add(MakeShared<FJsonValueObject>(ChangeObject));
+		}
+
+		DiffObject->SetNumberField(TEXT("count"), PatchSteps.Num());
+		DiffObject->SetArrayField(TEXT("changes"), Changes);
+		return DiffObject;
+	}
+
+	bool BuildAnimBlueprintStructurePatchPlan(
+		const FAssetData& AssetData,
+		UBlueprint* Blueprint,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantAnimBlueprintStructureStep>& OutPatchSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutPatchSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			FUnrealAssistantAnimBlueprintStructureStep Step;
+			FUnrealAssistantCommandError Error;
+			FString Warning;
+			if (!TryBuildAnimBlueprintStructureStep(AssetData, Blueprint, BeforeSnapshot, Operation, Step, Error, Warning))
+			{
+				OutErrors.Add(MoveTemp(Error));
+				continue;
+			}
+
+			if (!Warning.IsEmpty())
+			{
+				OutWarnings.Add(MoveTemp(Warning));
+				continue;
+			}
+
+			OutPatchSteps.Add(MoveTemp(Step));
+		}
+
+		return OutErrors.IsEmpty();
+	}
+
+	bool TryGenerateAnimBlueprintStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantAnimBlueprintStructureStep>& PatchSteps,
+		TSharedPtr<FJsonObject>& OutPreviewSnapshot,
+		FUnrealAssistantCommandError& OutError)
+	{
+		OutPreviewSnapshot = CloneJsonObject(BeforeSnapshot);
+
+		for (const FUnrealAssistantAnimBlueprintStructureStep& Step : PatchSteps)
+		{
+			FString ApplyReason;
+			if (!ApplyAnimBlueprintStructureStepToSnapshot(Step, OutPreviewSnapshot, ApplyReason))
+			{
+				OutError = {
+					TEXT("INTERNAL_ERROR"),
+					ApplyReason,
+					FString(),
+					Step.Path,
+					TEXT("Check the exported AnimBlueprint snapshot shape for unsupported differences.")
+				};
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	int32 RemoveAnimBlueprintGroupsByName(UAnimBlueprint* AnimBlueprint, const FString& GroupName)
+	{
+		int32 RemovedCount = 0;
+		if (AnimBlueprint == nullptr)
+		{
+			return RemovedCount;
+		}
+
+		for (int32 Index = AnimBlueprint->Groups.Num() - 1; Index >= 0; --Index)
+		{
+			if (AnimBlueprint->Groups[Index].Name.ToString() == GroupName)
+			{
+				AnimBlueprint->Groups.RemoveAt(Index);
+				++RemovedCount;
+			}
+		}
+
+		return RemovedCount;
+	}
+
+	int32 RemoveAnimBlueprintAssetOverridesByGuid(UAnimBlueprint* AnimBlueprint, const FGuid& ParentNodeGuid)
+	{
+		int32 RemovedCount = 0;
+		if (AnimBlueprint == nullptr)
+		{
+			return RemovedCount;
+		}
+
+		for (int32 Index = AnimBlueprint->ParentAssetOverrides.Num() - 1; Index >= 0; --Index)
+		{
+			if (AnimBlueprint->ParentAssetOverrides[Index].ParentNodeGuid == ParentNodeGuid)
+			{
+				AnimBlueprint->ParentAssetOverrides.RemoveAt(Index);
+				++RemovedCount;
+			}
+		}
+
+		return RemovedCount;
+	}
+
+	bool TryApplyAnimBlueprintStructureStepToLiveBlueprint(
+		UBlueprint* Blueprint,
+		const FUnrealAssistantAnimBlueprintStructureStep& Step,
+		FString& OutReason)
+	{
+		UAnimBlueprint* AnimBlueprint = Cast<UAnimBlueprint>(Blueprint);
+		if (AnimBlueprint == nullptr)
+		{
+			OutReason = TEXT("Blueprint is not an AnimBlueprint.");
+			return false;
+		}
+
+		Blueprint->Modify();
+		AnimBlueprint->Modify();
+
+		if (Step.TargetKind == EUnrealAssistantAnimBlueprintStructureTargetKind::Group)
+		{
+			if (Step.Op == TEXT("remove"))
+			{
+				if (RemoveAnimBlueprintGroupsByName(AnimBlueprint, Step.EntryId) < 1)
+				{
+					OutReason = FString::Printf(TEXT("AnimBlueprint group '%s' was not found."), *Step.EntryId);
+					return false;
+				}
+
+				return true;
+			}
+
+			if (Step.Op == TEXT("add"))
+			{
+				for (const FAnimGroupInfo& ExistingGroup : AnimBlueprint->Groups)
+				{
+					if (ExistingGroup.Name.ToString() == Step.EntryId)
+					{
+						OutReason = FString::Printf(TEXT("AnimBlueprint group '%s' already exists."), *Step.EntryId);
+						return false;
+					}
+				}
+			}
+
+			RemoveAnimBlueprintGroupsByName(AnimBlueprint, Step.EntryId);
+
+			FAnimGroupInfo NewGroup;
+			NewGroup.Name = FName(*Step.EntryId);
+			NewGroup.Color = Step.GroupColor;
+			AnimBlueprint->Groups.Add(MoveTemp(NewGroup));
+			return true;
+		}
+
+		if (Step.Op == TEXT("remove"))
+		{
+			if (RemoveAnimBlueprintAssetOverridesByGuid(AnimBlueprint, Step.ParentNodeGuid) < 1)
+			{
+				OutReason = FString::Printf(TEXT("AnimBlueprint asset override '%s' was not found."), *Step.EntryId);
+				return false;
+			}
+
+			return true;
+		}
+
+		if (Step.Op == TEXT("add"))
+		{
+			for (const FAnimParentNodeAssetOverride& ExistingOverride : AnimBlueprint->ParentAssetOverrides)
+			{
+				if (ExistingOverride.ParentNodeGuid == Step.ParentNodeGuid)
+				{
+					OutReason = FString::Printf(TEXT("AnimBlueprint asset override '%s' already exists."), *Step.EntryId);
+					return false;
+				}
+			}
+		}
+
+		RemoveAnimBlueprintAssetOverridesByGuid(AnimBlueprint, Step.ParentNodeGuid);
+
+		FAnimParentNodeAssetOverride NewOverride;
+		NewOverride.ParentNodeGuid = Step.ParentNodeGuid;
+		NewOverride.NewAsset = Step.AnimationAsset;
+		AnimBlueprint->ParentAssetOverrides.Add(MoveTemp(NewOverride));
+		return true;
+	}
+
+	bool ExecuteAnimBlueprintStructurePatchInternal(
+		const FAssetData& AssetData,
+		UBlueprint* Blueprint,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoCompile,
+		bool bAutoSave,
+		FUnrealAssistantBlueprintPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, Blueprint, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantAnimBlueprintStructureStep> PatchSteps;
+		if (!BuildAnimBlueprintStructurePatchPlan(AssetData, Blueprint, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.PlannedChangeCount = PatchSteps.Num();
+		if (!TryGenerateAnimBlueprintStructurePreviewSnapshot(OutResult.BeforeSnapshot, PatchSteps, OutResult.AfterPreviewSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		OutResult.PreviewDiff = BuildAnimBlueprintStructureDiffObject(PatchSteps);
+
+		if (bDryRun)
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("Dry-run does not compile Blueprint assets."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("Dry-run does not save Blueprint assets."));
+			return true;
+		}
+
+		if (PatchSteps.IsEmpty())
+		{
+			OutResult.AfterSnapshot = CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.CompileResult = MakeSkippedResult(TEXT("No effective AnimBlueprint animation-structure changes were planned."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("No effective AnimBlueprint animation-structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		for (const FUnrealAssistantAnimBlueprintStructureStep& Step : PatchSteps)
+		{
+			FString ApplyReason;
+			if (!TryApplyAnimBlueprintStructureStepToLiveBlueprint(Blueprint, Step, ApplyReason))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), Step.Path));
+				return false;
+			}
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+
+		if (bAutoCompile)
+		{
+			FUnrealAssistantCommandError CompileError;
+			if (!TryCompileBlueprint(Blueprint, OutResult.CompileResult, CompileError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(CompileError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("Blueprint auto-compile is disabled in settings."));
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!TrySaveBlueprint(Blueprint, OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = MakeSkippedResult(TEXT("Blueprint auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, Blueprint, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!AreJsonValuesEqual(MakeShared<FJsonValueObject>(OutResult.AfterPreviewSnapshot), MakeShared<FJsonValueObject>(OutResult.AfterSnapshot)))
+		{
+			OutResult.Warnings.Add(TEXT("Live AnimBlueprint animation-structure result differs from the dry-run preview snapshot after compile/save."));
+		}
+
+		return true;
+	}
+
 	bool TryBuildVariableStructureStep(
 		const FAssetData& AssetData,
 		const TSharedPtr<FJsonObject>& WorkingSnapshot,
@@ -4352,6 +5287,198 @@ namespace
 			}
 		}
 
+		TSharedPtr<FJsonObject> CurrentAnimation;
+		TSharedPtr<FJsonObject> TargetAnimation;
+		if (TryGetObjectFieldChecked(CurrentSnapshot, TEXT("animation"), CurrentAnimation) &&
+			TryGetObjectFieldChecked(TargetSnapshot, TEXT("animation"), TargetAnimation))
+		{
+			const TArray<TSharedPtr<FJsonValue>>* TargetGroups = nullptr;
+			if (TargetAnimation->TryGetArrayField(TEXT("groups"), TargetGroups) && TargetGroups != nullptr)
+			{
+				TSet<FString> CurrentGroupNames;
+				const TArray<TSharedPtr<FJsonValue>>* CurrentGroups = nullptr;
+				if (CurrentAnimation->TryGetArrayField(TEXT("groups"), CurrentGroups) && CurrentGroups != nullptr)
+				{
+					for (const TSharedPtr<FJsonValue>& CurrentGroupValue : *CurrentGroups)
+					{
+						if (!CurrentGroupValue.IsValid() || CurrentGroupValue->Type != EJson::Object)
+						{
+							continue;
+						}
+
+						const TSharedPtr<FJsonObject> CurrentGroupObject = CurrentGroupValue->AsObject();
+						FString CurrentGroupName;
+						if (CurrentGroupObject.IsValid() && CurrentGroupObject->TryGetStringField(TEXT("name"), CurrentGroupName) && !CurrentGroupName.IsEmpty())
+						{
+							CurrentGroupNames.Add(CurrentGroupName);
+						}
+					}
+				}
+
+				TSet<FString> TargetGroupNames;
+				for (const TSharedPtr<FJsonValue>& TargetGroupValue : *TargetGroups)
+				{
+					if (!TargetGroupValue.IsValid() || TargetGroupValue->Type != EJson::Object)
+					{
+						continue;
+					}
+
+					const TSharedPtr<FJsonObject> TargetGroupObject = TargetGroupValue->AsObject();
+					FString TargetGroupName;
+					if (TargetGroupObject.IsValid() && TargetGroupObject->TryGetStringField(TEXT("name"), TargetGroupName) && !TargetGroupName.IsEmpty())
+					{
+						TargetGroupNames.Add(TargetGroupName);
+					}
+				}
+
+				TArray<FString> CurrentOnlyGroupNames;
+				for (const FString& CurrentGroupName : CurrentGroupNames)
+				{
+					if (!TargetGroupNames.Contains(CurrentGroupName))
+					{
+						CurrentOnlyGroupNames.Add(CurrentGroupName);
+					}
+				}
+				CurrentOnlyGroupNames.Sort();
+				for (const FString& GroupName : CurrentOnlyGroupNames)
+				{
+					FUnrealAssistantPatchOperation Operation;
+					Operation.Op = TEXT("remove");
+					Operation.Path = FString::Printf(TEXT("/animation/groups/%s"), *GroupName);
+					OutOperations.Add(MoveTemp(Operation));
+				}
+
+				for (const TSharedPtr<FJsonValue>& TargetGroupValue : *TargetGroups)
+				{
+					if (!TargetGroupValue.IsValid() || TargetGroupValue->Type != EJson::Object)
+					{
+						continue;
+					}
+
+					const TSharedPtr<FJsonObject> TargetGroupObject = TargetGroupValue->AsObject();
+					FString GroupName;
+					if (!TargetGroupObject.IsValid() || !TargetGroupObject->TryGetStringField(TEXT("name"), GroupName) || GroupName.IsEmpty())
+					{
+						continue;
+					}
+
+					if (!CurrentGroupNames.Contains(GroupName))
+					{
+						FUnrealAssistantPatchOperation Operation;
+						Operation.Op = TEXT("replace");
+						Operation.Path = FString::Printf(TEXT("/animation/groups/%s"), *GroupName);
+						Operation.Value = MakeShared<FJsonValueObject>(CloneJsonObject(TargetGroupObject));
+						OutOperations.Add(MoveTemp(Operation));
+						continue;
+					}
+
+					TSharedPtr<FJsonObject> CurrentGroupObject;
+					if (!TryFindAnimBlueprintGroupSnapshotObject(CurrentSnapshot, GroupName, CurrentGroupObject))
+					{
+						continue;
+					}
+
+					AddReplaceIfChanged(
+						FString::Printf(TEXT("/animation/groups/%s"), *GroupName),
+						MakeShared<FJsonValueObject>(CloneJsonObject(CurrentGroupObject)),
+						MakeShared<FJsonValueObject>(CloneJsonObject(TargetGroupObject)));
+				}
+			}
+
+			const TArray<TSharedPtr<FJsonValue>>* TargetAssetOverrides = nullptr;
+			if (TargetAnimation->TryGetArrayField(TEXT("asset_overrides"), TargetAssetOverrides) && TargetAssetOverrides != nullptr)
+			{
+				TSet<FString> CurrentOverrideIds;
+				const TArray<TSharedPtr<FJsonValue>>* CurrentAssetOverrides = nullptr;
+				if (CurrentAnimation->TryGetArrayField(TEXT("asset_overrides"), CurrentAssetOverrides) && CurrentAssetOverrides != nullptr)
+				{
+					for (const TSharedPtr<FJsonValue>& CurrentOverrideValue : *CurrentAssetOverrides)
+					{
+						if (!CurrentOverrideValue.IsValid() || CurrentOverrideValue->Type != EJson::Object)
+						{
+							continue;
+						}
+
+						const TSharedPtr<FJsonObject> CurrentOverrideObject = CurrentOverrideValue->AsObject();
+						FString CurrentOverrideId;
+						if (CurrentOverrideObject.IsValid() && CurrentOverrideObject->TryGetStringField(TEXT("parent_node_guid"), CurrentOverrideId) && !CurrentOverrideId.IsEmpty())
+						{
+							CurrentOverrideIds.Add(CurrentOverrideId);
+						}
+					}
+				}
+
+				TSet<FString> TargetOverrideIds;
+				for (const TSharedPtr<FJsonValue>& TargetOverrideValue : *TargetAssetOverrides)
+				{
+					if (!TargetOverrideValue.IsValid() || TargetOverrideValue->Type != EJson::Object)
+					{
+						continue;
+					}
+
+					const TSharedPtr<FJsonObject> TargetOverrideObject = TargetOverrideValue->AsObject();
+					FString TargetOverrideId;
+					if (TargetOverrideObject.IsValid() && TargetOverrideObject->TryGetStringField(TEXT("parent_node_guid"), TargetOverrideId) && !TargetOverrideId.IsEmpty())
+					{
+						TargetOverrideIds.Add(TargetOverrideId);
+					}
+				}
+
+				TArray<FString> CurrentOnlyOverrideIds;
+				for (const FString& CurrentOverrideId : CurrentOverrideIds)
+				{
+					if (!TargetOverrideIds.Contains(CurrentOverrideId))
+					{
+						CurrentOnlyOverrideIds.Add(CurrentOverrideId);
+					}
+				}
+				CurrentOnlyOverrideIds.Sort();
+				for (const FString& OverrideId : CurrentOnlyOverrideIds)
+				{
+					FUnrealAssistantPatchOperation Operation;
+					Operation.Op = TEXT("remove");
+					Operation.Path = FString::Printf(TEXT("/animation/asset_overrides/%s"), *OverrideId);
+					OutOperations.Add(MoveTemp(Operation));
+				}
+
+				for (const TSharedPtr<FJsonValue>& TargetOverrideValue : *TargetAssetOverrides)
+				{
+					if (!TargetOverrideValue.IsValid() || TargetOverrideValue->Type != EJson::Object)
+					{
+						continue;
+					}
+
+					const TSharedPtr<FJsonObject> TargetOverrideObject = TargetOverrideValue->AsObject();
+					FString OverrideId;
+					if (!TargetOverrideObject.IsValid() || !TargetOverrideObject->TryGetStringField(TEXT("parent_node_guid"), OverrideId) || OverrideId.IsEmpty())
+					{
+						continue;
+					}
+
+					if (!CurrentOverrideIds.Contains(OverrideId))
+					{
+						FUnrealAssistantPatchOperation Operation;
+						Operation.Op = TEXT("replace");
+						Operation.Path = FString::Printf(TEXT("/animation/asset_overrides/%s"), *OverrideId);
+						Operation.Value = MakeShared<FJsonValueObject>(CloneJsonObject(TargetOverrideObject));
+						OutOperations.Add(MoveTemp(Operation));
+						continue;
+					}
+
+					TSharedPtr<FJsonObject> CurrentOverrideObject;
+					if (!TryFindAnimBlueprintAssetOverrideSnapshotObject(CurrentSnapshot, OverrideId, CurrentOverrideObject))
+					{
+						continue;
+					}
+
+					AddReplaceIfChanged(
+						FString::Printf(TEXT("/animation/asset_overrides/%s"), *OverrideId),
+						MakeShared<FJsonValueObject>(CloneJsonObject(CurrentOverrideObject)),
+						MakeShared<FJsonValueObject>(CloneJsonObject(TargetOverrideObject)));
+				}
+			}
+		}
+
 		const TArray<TSharedPtr<FJsonValue>>* TargetComponents = nullptr;
 		if (TargetSnapshot->TryGetArrayField(TEXT("components"), TargetComponents) && TargetComponents != nullptr)
 		{
@@ -4517,6 +5644,7 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 	bool bHasGraphOperations = false;
 	bool bHasVariableStructureOperations = false;
 	bool bHasComponentStructureOperations = false;
+	bool bHasAnimBlueprintAnimationStructureOperations = false;
 	bool bHasNonGraphOperations = false;
 	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
 	{
@@ -4532,18 +5660,22 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 		{
 			bHasComponentStructureOperations = true;
 		}
+		else if (IsAnimBlueprintAnimationStructurePatchPath(Operation.Path))
+		{
+			bHasAnimBlueprintAnimationStructureOperations = true;
+		}
 		else
 		{
 			bHasNonGraphOperations = true;
 		}
 	}
 
-	if (bHasGraphOperations && (bHasNonGraphOperations || bHasVariableStructureOperations || bHasComponentStructureOperations))
+	if (bHasGraphOperations && (bHasNonGraphOperations || bHasVariableStructureOperations || bHasComponentStructureOperations || bHasAnimBlueprintAnimationStructureOperations))
 	{
 		OutResult = {};
 		OutResult.Errors.Add({
 			TEXT("INVALID_REQUEST"),
-			TEXT("Blueprint graph patches cannot be mixed with Blueprint property, Blueprint variable-structure, or Blueprint component-structure patches in the same request yet."),
+			TEXT("Blueprint graph patches cannot be mixed with Blueprint property, Blueprint variable-structure, Blueprint component-structure, or AnimBlueprint animation-structure patches in the same request yet."),
 			AssetData.PackageName.ToString(),
 			TEXT("patch"),
 			TEXT("Send graph routes under /graphs/... in a separate apply_patch request.")
@@ -4553,15 +5685,18 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 
 	if ((bHasVariableStructureOperations && bHasNonGraphOperations) ||
 		(bHasComponentStructureOperations && bHasNonGraphOperations) ||
-		(bHasVariableStructureOperations && bHasComponentStructureOperations))
+		(bHasAnimBlueprintAnimationStructureOperations && bHasNonGraphOperations) ||
+		(bHasVariableStructureOperations && bHasComponentStructureOperations) ||
+		(bHasVariableStructureOperations && bHasAnimBlueprintAnimationStructureOperations) ||
+		(bHasComponentStructureOperations && bHasAnimBlueprintAnimationStructureOperations))
 	{
 		OutResult = {};
 		OutResult.Errors.Add({
 			TEXT("INVALID_REQUEST"),
-			TEXT("Blueprint variable-structure, Blueprint component-structure, and Blueprint property patches must currently be sent in separate requests."),
+			TEXT("Blueprint variable-structure, Blueprint component-structure, AnimBlueprint animation-structure, and Blueprint property patches must currently be sent in separate requests."),
 			AssetData.PackageName.ToString(),
 			TEXT("patch"),
-			TEXT("Send /variables/<variable>, /components/<component>, and Layer 1 property edits in separate apply_patch requests.")
+			TEXT("Send /variables/<variable>, /components/<component>, /animation/groups/<group> or /animation/asset_overrides/<entry>, and Layer 1 property edits in separate apply_patch requests.")
 		});
 		return false;
 	}
@@ -4587,6 +5722,11 @@ bool FUnrealAssistantBlueprintWriter::ExecutePatch(
 	if (bHasComponentStructureOperations)
 	{
 		return ExecuteComponentStructurePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
+	}
+
+	if (bHasAnimBlueprintAnimationStructureOperations)
+	{
+		return ExecuteAnimBlueprintStructurePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
 	}
 
 	return ExecutePatchInternal(AssetData, Blueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);

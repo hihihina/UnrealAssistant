@@ -149,11 +149,11 @@
 ### `AnimBlueprint`
 
 - 真实输出块：`metadata`、`defaults`、`variables`、`animation`、`graphs`、`editor_state`。`animation` 里真实导出的是 `groups` 和 `asset_overrides`，`graphs` 里已经能看到状态机、状态、过渡节点、Pin 和连接顺序。
-- 第 1 层真实内容：选定安全默认字段 `preview_mesh`、`preview_animation_blueprint`、`preview_animation_blueprint_application_method`、`preview_animation_blueprint_tag`、`use_multi_threaded_animation_update`、`warn_about_blueprint_usage`、`enable_linked_anim_layer_instance_sharing`；蓝图变量默认值；以及 `/graphs/.../nodes/<node>/properties/<field>` 下已有图节点的安全 reflected property。
-- 第 2 层真实内容：`animation.groups`、`animation.asset_overrides`、`AnimGraph`/状态机/State/Transition/Entry 的拓扑结构、节点增删改和连接改线；当前结构 writer 仍然统一挂在 `/graphs/...`，因此状态机连接读取和图结构修改已经有可执行基础。
+- 第 1 层真实内容：选定安全默认字段 `preview_mesh`、`preview_animation_blueprint`、`preview_animation_blueprint_application_method`、`preview_animation_blueprint_tag`、`use_multi_threaded_animation_update`、`warn_about_blueprint_usage`、`enable_linked_anim_layer_instance_sharing`；蓝图变量默认值；`/animation/groups/<group>/color` 与 `/animation/asset_overrides/<entry>/animation_asset` 这两类已有条目叶子字段；以及 `/graphs/.../nodes/<node>/properties/<field>` 下已有图节点的安全 reflected property。
+- 第 2 层真实内容：`animation.groups`、`animation.asset_overrides`、`AnimGraph`/状态机/State/Transition/Entry 的拓扑结构、节点增删改和连接改线；当前结构 writer 统一覆盖 `/graphs/...`、`/animation/groups/<group>` 与 `/animation/asset_overrides/<entry>` 三类结构路由。
 - 第 3 层真实内容：编译后的动画类布局、运行时动画节点缓存、生成类与编译产物。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `status=partial`；`can_patch=true`；`declared_patch_roots` 包含 `/defaults`、`/variables`、`/graphs`、`/animation/groups`、`/animation/asset_overrides`，其中真正已执行的是“安全默认字段 + 变量默认值 + existing graph-node reflected properties + `/graphs/...` 结构 writer”。
-- 未初始化项与原因：`target_skeleton`、`is_template` 会牵动骨骼兼容性与模板模式切换，当前没有放进 Layer 1 安全名单；`animation.groups` 与 `animation.asset_overrides` 已在读取层和三层声明层出现，但还没有对应 writer，因此继续停留在 Layer 2 declaration-only。另一个本轮已修正的错位点是：AnimGraph 节点属性真实 apply 现在会补走编辑器属性变更链，像 `Tag` 这类需要刷新 `AnimBlueprintExtension` 的字段已经完成真实烟测。
+- 截至 `2026-03-25` 的初始化状态：三层模型 `status=active`；`can_patch=true`；`declared_patch_roots` 与 `supported_patch_roots` 都已对齐到 `/defaults`、`/variables`、`/graphs`、`/animation/groups`、`/animation/asset_overrides`。当前已真实执行的是“安全默认字段 + 变量默认值 + `animation.groups/<group>/color` + `animation.asset_overrides/<entry>/animation_asset` + existing graph-node reflected properties + `/graphs/...` 结构 writer + `/animation/groups/<group>` 结构 writer + `/animation/asset_overrides/<entry>` 结构 writer”。
+- 未初始化项与原因：`target_skeleton`、`is_template` 会牵动骨骼兼容性与模板模式切换，当前仍没有放进 Layer 1 安全名单。`animation.groups` 已完成真实烟测闭环：`dry_run -> add -> replace -> remove -> get_audit -> revert_audit` 全链路通过，并确认审计 `active_changed_layers = [layer_2]`。`animation.asset_overrides` 已完成代码接入与 `dry_run` 路由验证，但当前项目内 4 个现有 `AnimBlueprint` 都没有合法的继承型 parent asset override 样本，裸写一个真实 override 不能证明 live 语义正确，因此正式 live 烟测暂时保留，待后续补一个“子 AnimBlueprint 继承父蓝图中资产播放节点”的合法样本后再补测。另一个本轮已修正的错位点是：AnimGraph 节点属性真实 apply 现在会补走编辑器属性变更链，像 `Tag` 这类需要刷新 `AnimBlueprintExtension` 的字段已经完成真实烟测。
 
 ### `WidgetBlueprint`
 
@@ -459,8 +459,8 @@
 
 - `Blueprint` Layer 1：`/defaults`、`/variables/<var>/default_value`、`/components/<component>/properties/<field>`、`/graphs/.../nodes/<node>/properties/<field>`。
 - `Blueprint` Layer 2：`/variables/<variable>`、`/graphs/<graph_family>/<graph_name_or_guid>/...`。
-- `AnimBlueprint` Layer 1：`/defaults/preview_mesh`、`/defaults/preview_animation_blueprint`、`/defaults/preview_animation_blueprint_application_method`、`/defaults/preview_animation_blueprint_tag`、`/defaults/use_multi_threaded_animation_update`、`/defaults/warn_about_blueprint_usage`、`/defaults/enable_linked_anim_layer_instance_sharing`、`/variables/<var>/default_value`、`/graphs/.../nodes/<node>/properties/<field>`。
-- `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
+- `AnimBlueprint` Layer 1：`/defaults/preview_mesh`、`/defaults/preview_animation_blueprint`、`/defaults/preview_animation_blueprint_application_method`、`/defaults/preview_animation_blueprint_tag`、`/defaults/use_multi_threaded_animation_update`、`/defaults/warn_about_blueprint_usage`、`/defaults/enable_linked_anim_layer_instance_sharing`、`/variables/<var>/default_value`、`/animation/groups/<group>/color`、`/animation/asset_overrides/<entry>/animation_asset`、`/graphs/.../nodes/<node>/properties/<field>`。
+- `AnimBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`、`/animation/groups/<group>`、`/animation/asset_overrides/<entry>`。
 - `WidgetBlueprint` Layer 1：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
 - `WidgetBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。

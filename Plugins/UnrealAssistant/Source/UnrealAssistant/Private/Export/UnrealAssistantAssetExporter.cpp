@@ -972,7 +972,7 @@ namespace
 	FUnrealAssistantThreeLayerModel MakeAnimBlueprintThreeLayerModel()
 	{
 		return MakeThreeLayerModel(
-			TEXT("partial"),
+			TEXT("active"),
 			true,
 			{
 				MakeLayerOneDescriptor(
@@ -987,8 +987,8 @@ namespace
 					{
 						TEXT("/defaults/<field>"),
 						TEXT("/variables/<variable>/default_value"),
-						TEXT("/animation/groups/<group>/..."),
-						TEXT("/animation/asset_overrides/<entry>/..."),
+						TEXT("/animation/groups/<group>/color"),
+						TEXT("/animation/asset_overrides/<entry>/animation_asset"),
 						TEXT("/graphs/.../nodes/<node>/properties/<field>")
 					},
 					{
@@ -1000,12 +1000,14 @@ namespace
 						TEXT("/defaults/warn_about_blueprint_usage"),
 						TEXT("/defaults/enable_linked_anim_layer_instance_sharing"),
 						TEXT("/variables/<variable>/default_value"),
+						TEXT("/animation/groups/<group>/color"),
+						TEXT("/animation/asset_overrides/<entry>/animation_asset"),
 						TEXT("/graphs/.../nodes/<node>/properties/<field>")
 					},
-					TEXT("AnimBlueprint Layer 1 now has live routes for selected safe defaults, variable defaults, and existing graph-node reflected properties. target_skeleton/is_template and animation/groups plus animation/asset_overrides remain declaration-only.")
+					TEXT("AnimBlueprint Layer 1 now has live routes for selected safe defaults, variable defaults, existing animation-group color and asset-override asset fields, and existing graph-node reflected properties. target_skeleton/is_template still remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("partial"),
+					TEXT("active"),
 					{
 						TEXT("AnimGraph topology"),
 						TEXT("state machines, states, transitions, and entry routing"),
@@ -1016,13 +1018,15 @@ namespace
 					},
 					{
 						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/..."),
-						TEXT("/animation/groups"),
-						TEXT("/animation/asset_overrides")
+						TEXT("/animation/groups/<group>"),
+						TEXT("/animation/asset_overrides/<entry>")
 					},
 					{
-						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
+						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/..."),
+						TEXT("/animation/groups/<group>"),
+						TEXT("/animation/asset_overrides/<entry>")
 					},
-					TEXT("AnimGraph structural patches are live through the shared Blueprint graph writer. Animation-group and asset-override structural writers are still pending.")
+					TEXT("AnimGraph structural patches are live through the shared Blueprint graph writer. Animation-group and asset-override structure writers are now live for item-level add, replace, and remove operations.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1031,7 +1035,7 @@ namespace
 						TEXT("generated class and compile artifacts")
 					})
 			},
-			TEXT("AnimBlueprint now has executable Layer 1 routes for selected safe defaults, variables, and existing graph-node reflected properties, while target_skeleton/is_template and animation/groups plus animation/asset_overrides are still pending writer unification.")
+			TEXT("AnimBlueprint now has executable Layer 1 routes for selected safe defaults, variables, group-color and asset-override asset fields, plus existing graph-node reflected properties. Layer 2 is live for AnimGraph topology and animation-group/asset-override item structure, while target_skeleton/is_template remain declaration-only.")
 		);
 	}
 
@@ -2914,6 +2918,8 @@ namespace
 				{
 					TEXT("/defaults"),
 					TEXT("/variables"),
+					TEXT("/animation/groups"),
+					TEXT("/animation/asset_overrides"),
 					TEXT("/graphs")
 				},
 				MakeAnimBlueprintThreeLayerModel());

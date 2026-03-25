@@ -67,6 +67,7 @@
 - `WidgetBlueprint` 已完成 Layer 2 图结构写能力烟测，并确认 `/graphs/...` 路由具备审计与回滚链路
 - `Blueprint` 已完成 Layer 2 变量声明写能力烟测，并确认变量声明的 add/remove/recreate 路由具备审计与回滚链路
 - `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
+- `AnimBlueprint` 已完成 Layer 2 `animation.groups` 写能力烟测，并确认 `animation.asset_overrides` 新路由已被 `dry_run` 正确识别为 `layer_2`
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
@@ -121,6 +122,7 @@
 | TC-034 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 WidgetBlueprint Layer 2 图结构写能力闭环 | 通过 |
 | TC-035 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 变量声明写能力闭环 | 通过 |
 | TC-036 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Blueprint Layer 2 组件结构写能力闭环 | 通过 |
+| TC-037 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimBlueprint Layer 2 `animation.groups` 写能力闭环，并记录 `asset_overrides` live 补测保留 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -1642,6 +1644,103 @@ Invoke-RestMethod -Method Post `
 
 - `Blueprint` 现在已经不只是图结构和变量声明可写，组件结构也已进入 Layer 2 partial
 - `/components/<component>` 与 `/components/<component>/attachment` 现已具备 `新增 -> 改挂接 -> 删除 -> 审计 -> 回滚重建 -> 回滚清理` 的完整链路
+
+### 5.28C `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：AnimBlueprint Layer 2 `animation.groups` 写能力烟测
+
+测试时间：
+
+- `2026-03-25 14:07:00 +08:00`
+
+测试资产：
+
+- `/Game/Variant_Combat/Anims/ABP_Manny_Combat`
+
+测试方式：
+
+- 先执行 `inspect_asset`，确认 `supported_patch_roots = [/defaults, /variables, /animation/groups, /animation/asset_overrides, /graphs]`
+- 先导出当前 AnimBlueprint，确认基线 `animation.groups = [Locomotion, Sprint]`
+- 对 `/animation/groups/UA_Layer2SmokeGroup_20260325` 先做根级 `dry_run=true`，确认 `preview_diff.changes[0].layer_id = layer_2`
+- 正式执行 `apply_patch(add)` 新增一个 group，并再次导出确认 group 数量从 `2` 变成 `3`
+- 再执行 `apply_patch(replace)` 修改该 group 的颜色，并再次导出确认颜色变更生效
+- 再执行 `apply_patch(remove)` 删除该 group，并再次导出确认 group 数量回到 `2`
+- 分别读取 add 与 remove 的审计记录，确认 `layer_summary.active_changed_layers = [layer_2]`
+- 对 remove 审计执行 `revert_audit`，确认 group 按删除前快照恢复
+- 对 replace 审计执行 `revert_audit`，确认颜色回到 add 之后的版本
+- 最后对 add 审计执行 `revert_audit`，把资产恢复到原始基线
+- 额外对 `/animation/asset_overrides/11111111-2222-3333-4444-555555555555` 执行一次 `dry_run=true`，确认新路由会被识别成 `layer_2` 的结构写入，而不是声明层
+
+测试写入路径：
+
+- `/animation/groups/UA_Layer2SmokeGroup_20260325`
+- `/animation/asset_overrides/11111111-2222-3333-4444-555555555555`
+
+测试写入值：
+
+```json
+{
+  "color": {
+    "r": 1.0,
+    "g": 0.25,
+    "b": 0.25,
+    "a": 1.0
+  }
+}
+```
+
+```json
+{
+  "color": {
+    "r": 0.2,
+    "g": 0.85,
+    "b": 0.35,
+    "a": 1.0
+  }
+}
+```
+
+```json
+{
+  "animation_asset": "/Game/Characters/Mannequins/Anims/Death/MM_Death_Back_01"
+}
+```
+
+关键结果：
+
+- `inspect_asset.capabilities.supported_patch_roots = [/defaults, /variables, /animation/groups, /animation/asset_overrides, /graphs]`
+- 基线 `group_count = 2`
+- 根级 `dry_run=true` 时，`AnimBlueprint patch dry-run planned 1 change(s).`
+- `preview_diff.changes[0].path = /animation/groups/UA_Layer2SmokeGroup_20260325`
+- `preview_diff.changes[0].layer_id = layer_2`
+- add 成功生成 `audit_id = a4d15bce-41b3-5f66-34b7-8d8d1806571b`
+- add 后再次导出结果：`group_count = 3`，且 `UA_Layer2SmokeGroup_20260325.color = (1.0, 0.25, 0.25, 1.0)`
+- replace 成功生成 `audit_id = 93ab94d0-4485-32df-4406-f282d39b587e`
+- replace 后再次导出结果：`UA_Layer2SmokeGroup_20260325.color = (0.2, 0.85, 0.35, 1.0)`
+- remove 成功生成 `audit_id = 78ad0c21-4fb8-77da-7fff-27a014fa9f4e`
+- remove 后再次导出结果：`group_count = 2`
+- `get_audit(include_snapshots=true)` 对 add 与 remove 两条审计都返回 `active_changed_layers = [layer_2]`
+- add 审计快照里 `before_has_group = false`，`after_has_group = true`
+- remove 审计快照里 `before_has_group = true`，`after_has_group = false`
+- `revert_audit(audit_id = 78ad0c21-4fb8-77da-7fff-27a014fa9f4e)` 成功生成 `1f76d907-42fa-3f75-c16d-9f8ba6b52e3e`
+- 回滚删除后再次导出结果：该 group 恢复，颜色保持为 replace 后的 `(0.2, 0.85, 0.35, 1.0)`
+- `revert_audit(audit_id = 93ab94d0-4485-32df-4406-f282d39b587e)` 成功生成 `551dc8db-4f70-d786-ef5e-cf8d8940ac55`
+- 回滚 replace 后再次导出结果：该 group 颜色恢复为 add 之后的 `(1.0, 0.25, 0.25, 1.0)`
+- `revert_audit(audit_id = a4d15bce-41b3-5f66-34b7-8d8d1806571b)` 成功生成 `da250e9a-4c05-2b1b-2244-88ab8f46e671`
+- 最终再次导出结果：`group_count = 2`，烟测 group 已完全清理
+- 对 `/animation/asset_overrides/11111111-2222-3333-4444-555555555555` 的根级 `dry_run=true` 返回 `planned_change_count = 1`
+- `asset_overrides` 的 `preview_diff.changes[0].layer_id = layer_2`
+- `asset_overrides` 的 `preview_diff.changes[0].matching_pattern = /animation/asset_overrides/<entry>`
+
+补测保留说明：
+
+- 当前项目内现有 4 个 `AnimBlueprint` 的 `animation.asset_overrides` 都为空
+- `AnimParentNodeAssetOverride` 的 live 语义依赖“子 AnimBlueprint 继承父蓝图中的资产播放节点”这一合法样本
+- 在缺少这种真实继承样本的前提下，直接正式写一个 override 只能证明容器可写，不能证明运行语义正确，因此本轮只记录“代码接入 + `dry_run` 路由验证通过”，正式 live 烟测保留到后续补样本后完成
+
+结论：
+
+- `AnimBlueprint` 已不只是图结构可写，`animation.groups` 也已经进入 Layer 2 可执行闭环
+- `/animation/groups/<group>` 已具备 `dry_run -> add -> replace -> remove -> 审计 -> 回滚恢复 -> 回滚清理` 的完整链路
+- `/animation/asset_overrides/<entry>` 已完成三层模型接线、路由激活与 `dry_run` 预览验证；当前唯一剩余缺口是项目内缺少合法 live 样本
 
 ### 5.29 `export_asset_json + apply_patch + get_audit + revert_audit`：角色蓝图 `use_controller_rotation_yaw` 写回验证
 
