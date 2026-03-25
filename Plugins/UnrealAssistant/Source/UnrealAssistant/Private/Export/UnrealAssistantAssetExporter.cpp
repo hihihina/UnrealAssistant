@@ -2619,28 +2619,23 @@ namespace
 						TEXT("/defaults/playback/clock_source"),
 						TEXT("/defaults/playback/playback_range_locked")
 					},
-					TEXT("LevelSequence now has a live layer-1 writer for playback defaults under /defaults/playback. bindings, tracks, folders, and marked frames remain declaration-only.")
+					TEXT("LevelSequence now has a live layer-1 writer for playback defaults under /defaults/playback. Exact Layer 2 structure editing is currently active for /folders and /marked_frames, while bindings and tracks remain export-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("bindings"),
-						TEXT("tracks"),
-						TEXT("sections"),
-						TEXT("channels"),
-						TEXT("keys"),
 						TEXT("folders"),
-						TEXT("marked frames"),
-						TEXT("event-track structure")
+						TEXT("marked frames")
 					},
 					{
-						TEXT("/bindings"),
-						TEXT("/tracks"),
 						TEXT("/folders"),
 						TEXT("/marked_frames")
 					},
-					{},
-					TEXT("LevelSequence structural editing remains declaration-only.")
+					{
+						TEXT("/folders"),
+						TEXT("/marked_frames")
+					},
+					TEXT("LevelSequence Layer 2 now executes exact /folders and exact /marked_frames structure replacements. bindings and tracks remain deep export data outside the current patch contract because their object-identity and reconstruction rules are not canonical enough yet.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2648,7 +2643,7 @@ namespace
 						TEXT("runtime spawn and binding caches")
 					})
 			},
-			TEXT("LevelSequence now has executable layer-1 playback routes while bindings, tracks, folders, and marked frames remain declaration-only.")
+			TEXT("LevelSequence now has executable layer-1 playback routes plus exact Layer 2 /folders and /marked_frames structure writers. bindings and tracks remain read-only export data outside the current patch contract.")
 		);
 	}
 
@@ -3337,13 +3332,13 @@ namespace
 				TEXT("deep_structured"),
 				{
 					TEXT("/defaults"),
-					TEXT("/bindings"),
-					TEXT("/tracks"),
 					TEXT("/folders"),
 					TEXT("/marked_frames")
 				},
 				{
-					TEXT("/defaults")
+					TEXT("/defaults"),
+					TEXT("/folders"),
+					TEXT("/marked_frames")
 				},
 				MakeLevelSequenceThreeLayerModel());
 		}
@@ -12919,6 +12914,7 @@ namespace
 						Writer->WriteObjectStart();
 						Writer->WriteValue(TEXT("name"), Track->GetName());
 						Writer->WriteValue(TEXT("class"), Track->GetClass()->GetPathName());
+						Writer->WriteValue(TEXT("signature"), GuidToString(Track->GetSignature()));
 						Writer->WriteObjectEnd();
 					}
 				}

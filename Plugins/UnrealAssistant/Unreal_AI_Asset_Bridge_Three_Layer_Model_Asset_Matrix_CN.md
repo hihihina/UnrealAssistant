@@ -417,8 +417,10 @@
 - 第 1 层真实内容：`/defaults/playback/playback_range/lower/value`、`/defaults/playback/playback_range/upper/value`、`/defaults/playback/view_range/lower/value`、`/defaults/playback/view_range/upper/value`、`/defaults/playback/working_range/lower/value`、`/defaults/playback/working_range/upper/value`、`/defaults/playback/tick_resolution/numerator`、`/defaults/playback/tick_resolution/denominator`、`/defaults/playback/display_rate/numerator`、`/defaults/playback/display_rate/denominator`、`/defaults/playback/evaluation_type`、`/defaults/playback/clock_source`、`/defaults/playback/playback_range_locked`。这些都属于已存在 Playback 默认块里的稳定属性，不涉及 Binding/Track/Section 拓扑。
 - 第 2 层真实内容：`bindings`（`spawnables`、`possessables`、`object_bindings`）、`tracks`（含 master track、section、channel、key）、`folders`、`marked_frames`，以及事件轨结构。
 - 第 3 层真实内容：编译后 Evaluation Field、运行时 Spawn/Binding 缓存。
-- 截至 `2026-03-25` 的初始化状态：三层模型 `active`；声明根已经与真实导出对齐为 `/defaults`、`/bindings`、`/tracks`、`/folders`、`/marked_frames`；`supported_patch_roots = [/defaults]`；`can_patch=true`；Layer 1 writer、layer_summary、审计快照与回滚链路已接通。
-- 未初始化项与原因：`bindings`、`tracks`、`folders`、`marked_frames` 仍然停留在 Layer 2 declaration-only，因为这些修改都需要正式的结构 writer、对象身份维护和结构级回滚；导演蓝图引用、Track/Section 普通属性等旧声明项本轮没有继续保留在 Layer 1，因为真实导出目前没有对应的稳定顶层可写块和统一回滚流。
+- 截至 `2026-03-26` 的初始化状态：三层模型 `active`；`supported_patch_roots = [/defaults, /folders, /marked_frames]`，`declared_patch_roots = [/defaults, /folders, /marked_frames]`，`can_patch=true`；Layer 1 writer、exact `/folders` writer、exact `/marked_frames` writer、layer_summary、审计快照与回滚链路已接通。
+- 当前 Layer 1 已执行路由：`/defaults/playback/playback_range/lower/value`、`/defaults/playback/playback_range/upper/value`、`/defaults/playback/view_range/lower/value`、`/defaults/playback/view_range/upper/value`、`/defaults/playback/working_range/lower/value`、`/defaults/playback/working_range/upper/value`、`/defaults/playback/tick_resolution/numerator`、`/defaults/playback/tick_resolution/denominator`、`/defaults/playback/display_rate/numerator`、`/defaults/playback/display_rate/denominator`、`/defaults/playback/evaluation_type`、`/defaults/playback/clock_source`、`/defaults/playback/playback_range_locked`。
+- 当前 Layer 2 已执行路由：exact `/folders`、exact `/marked_frames`。其中 `/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke` 已完成真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环：`dry_run` 稳定规划出两条 `layer_2` diff，正式写回后 `folder_count 0 -> 1 -> 0`、`marked_frame_count 0 -> 1 -> 0`，审计 diff 的两条路径都稳定为 `/folders` 与 `/marked_frames`。
+- 未初始化项与原因：`bindings` 与 `tracks` 当前已回收为导出只读摘要，不进入正式 Layer 2 patch contract，因为它们虽然已经可以深度导出，但对象身份、Track/Section 通用重建与回滚规则还不够 canonical；导演蓝图引用、Track/Section 普通属性等旧声明项本轮也未继续保留在 Layer 1。
 
 ### `NiagaraSystem`
 
@@ -453,8 +455,8 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`NiagaraSystem`、`NiagaraEmitter`、`Material`、`MaterialFunction`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -483,6 +485,8 @@
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
 - `Skeleton` Layer 1：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
+- `LevelSequence` Layer 1：`/defaults/playback/playback_range/lower/value`、`/defaults/playback/playback_range/upper/value`、`/defaults/playback/view_range/lower/value`、`/defaults/playback/view_range/upper/value`、`/defaults/playback/working_range/lower/value`、`/defaults/playback/working_range/upper/value`、`/defaults/playback/tick_resolution/numerator`、`/defaults/playback/tick_resolution/denominator`、`/defaults/playback/display_rate/numerator`、`/defaults/playback/display_rate/denominator`、`/defaults/playback/evaluation_type`、`/defaults/playback/clock_source`、`/defaults/playback/playback_range_locked`。
+- `LevelSequence` Layer 2：exact `/folders`、exact `/marked_frames` 已接通并完成真实烟测闭环；`bindings` 与 `tracks` 已回收为导出只读摘要，不再作为正式 patch root。
 - `StateTree` Layer 1：`/parameters/properties/<parameter>/value`、`/evaluators/<entry>/node|instance/<field>`、`/global_tasks/<entry>/node|instance/<field>`、`/states/...` 下的 direct state fields、state parameter bag、existing enter_conditions/tasks/considerations/single_task node-instance fields、direct transition fields、transition condition node-instance fields。
 - `StateTree` Layer 2：exact `/evaluators`、exact `/global_tasks`、exact `/bindings`、exact `/states` 均已接通；其中 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成真实烟测闭环，exact `/states` 还顺带验证并修正了共享归层器不会再把 `/states` 错记到 Layer 1；exact `/evaluators` 继续保留 live 补测，原因是项目内仍缺少合法非空 evaluator 样本。
 - `ControlRigBlueprint` Layer 1：`/defaults/preview_mesh`、`/defaults/item_type_display_name`、`/defaults/custom_thumbnail`、`/defaults/runtime_settings/<field>`、`/defaults/compile_settings/<field>`、`/defaults/graph_display_settings/<field>`、`/variables/<variable>/default_value`、`/hierarchy/elements/<element>/local_transform`、`/hierarchy/elements/<element>/global_transform`、`/hierarchy/elements/<element>/initial_local_transform`、`/hierarchy/elements/<element>/initial_global_transform`、`/hierarchy/elements/<element>/control/<field>`、`/hierarchy/elements/<element>/curve_value`。
@@ -492,8 +496,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`LevelSequence`、`NiagaraEmitter` 等结构层都还只是声明；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测。
-- 导出块与声明路由未完全对齐：`LevelSequence:/sub_sequences` 等仍存在对齐工作。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem`、`NiagaraEmitter` 等结构层都还只是声明；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理，剩余工作重点转向 `NiagaraSystem`、`NiagaraEmitter` 等尚未收口的 Layer 2 结构面。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展
@@ -621,7 +625,7 @@
 - 全部目标资产都已经进入三层模型声明范围。
 - `Blueprint / AnimBlueprint / WidgetBlueprint / StateTree / ControlRigBlueprint` 仍处在“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数重型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段，`LevelSequence`、`NiagaraEmitter` 与 `WidgetBlueprint` 的剩余结构面都属于这一类。
+- 目前仍有少数重型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段，`NiagaraSystem`、`NiagaraEmitter` 与 `WidgetBlueprint` 的剩余结构面都属于这一类。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

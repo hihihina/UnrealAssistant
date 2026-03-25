@@ -5,12 +5,16 @@
 #include "Dom/JsonValue.h"
 #include "LevelSequence.h"
 #include "MovieScene.h"
+#include "MovieSceneFolder.h"
+#include "MovieSceneMarkedFrame.h"
+#include "MovieSceneTrack.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
 
 namespace
 {
-	constexpr const TCHAR* LevelSequencePatchHint = TEXT("Use export_asset_json first and patch supported LevelSequence /defaults/playback routes.");
+	constexpr const TCHAR* LevelSequencePatchHint = TEXT("Use export_asset_json first and patch supported LevelSequence /defaults/playback routes, or replace the exact Layer 2 /folders and /marked_frames blocks.");
+	constexpr const TCHAR* LevelSequenceStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /folders or /marked_frames blocks. Do not mix these exact Layer 2 structure routes with Layer 1 playback routes in one request.");
 
 	enum class ELevelSequenceFieldKind : uint8
 	{
@@ -29,6 +33,12 @@ namespace
 		PlaybackRangeLocked
 	};
 
+	enum class ELevelSequenceStructureKind : uint8
+	{
+		Folders,
+		MarkedFrames
+	};
+
 	struct FLevelSequenceRouteSpec
 	{
 		const TCHAR* Path;
@@ -37,11 +47,55 @@ namespace
 		ELevelSequenceFieldKind FieldKind;
 	};
 
+	struct FLevelSequenceStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* FieldName;
+		ELevelSequenceStructureKind Kind;
+	};
+
 	struct FUnrealAssistantLevelSequencePatchStep
 	{
 		const FLevelSequenceRouteSpec* RouteSpec = nullptr;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+	};
+
+	struct FLevelSequenceFolderTrackReference
+	{
+		FString Name;
+		FString ClassPath;
+		FString Signature;
+	};
+
+	struct FLevelSequenceFolderNode
+	{
+		FString Name;
+		int32 SortingOrder = 0;
+		FColor Color = FColor(255, 255, 255, 255);
+		TArray<FGuid> ChildObjectBindings;
+		TArray<FLevelSequenceFolderTrackReference> ChildTracks;
+		TArray<FLevelSequenceFolderNode> ChildFolders;
+	};
+
+	struct FLevelSequenceMarkedFrameNode
+	{
+		int32 Frame = 0;
+		FString Label;
+		FString Comment;
+		bool bUseCustomColor = false;
+		FLinearColor CustomColor = FLinearColor(0.f, 1.f, 1.f, 0.4f);
+		bool bDeterminismFence = false;
+		bool bInclusiveTime = false;
+	};
+
+	struct FUnrealAssistantLevelSequenceStructureStep
+	{
+		const FLevelSequenceStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FLevelSequenceFolderNode> Folders;
+		TArray<FLevelSequenceMarkedFrameNode> MarkedFrames;
 	};
 
 	struct FDesiredLevelSequenceState
@@ -72,6 +126,11 @@ namespace
 		{ TEXT("/defaults/playback/playback_range_locked"), TEXT("defaults/playback"), TEXT("playback_range_locked"), ELevelSequenceFieldKind::PlaybackRangeLocked }
 	};
 
+	const FLevelSequenceStructureRouteSpec LevelSequenceStructureRouteSpecs[] = {
+		{ TEXT("/folders"), TEXT("folders"), ELevelSequenceStructureKind::Folders },
+		{ TEXT("/marked_frames"), TEXT("marked_frames"), ELevelSequenceStructureKind::MarkedFrames }
+	};
+
 	FString NormalizePatchPath(const FString& Path)
 	{
 		FString Normalized = Path;
@@ -88,6 +147,20 @@ namespace
 	{
 		const FString NormalizedPath = NormalizePatchPath(Path);
 		for (const FLevelSequenceRouteSpec& Spec : LevelSequenceRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
+	const FLevelSequenceStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FLevelSequenceStructureRouteSpec& Spec : LevelSequenceStructureRouteSpecs)
 		{
 			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
 			{
@@ -162,6 +235,30 @@ namespace
 		}
 
 		OutString = Value->AsString();
+		return true;
+	}
+
+	bool TryReadObject(const TSharedPtr<FJsonValue>& Value, TSharedPtr<FJsonObject>& OutObject)
+	{
+		OutObject.Reset();
+		if (!Value.IsValid() || Value->Type != EJson::Object)
+		{
+			return false;
+		}
+
+		OutObject = Value->AsObject();
+		return OutObject.IsValid();
+	}
+
+	bool TryReadArray(const TSharedPtr<FJsonValue>& Value, const TArray<TSharedPtr<FJsonValue>>*& OutArray)
+	{
+		OutArray = nullptr;
+		if (!Value.IsValid() || Value->Type != EJson::Array)
+		{
+			return false;
+		}
+
+		OutArray = &Value->AsArray();
 		return true;
 	}
 
@@ -258,6 +355,520 @@ namespace
 		Result->SetObjectField(TEXT("lower"), MakeDoubleBoundJsonObject(Range.GetLowerBound()));
 		Result->SetObjectField(TEXT("upper"), MakeDoubleBoundJsonObject(Range.GetUpperBound()));
 		return Result;
+	}
+
+	TSharedPtr<FJsonObject> MakeColorJsonObject(const FColor& Color)
+	{
+		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+		Result->SetNumberField(TEXT("r"), Color.R);
+		Result->SetNumberField(TEXT("g"), Color.G);
+		Result->SetNumberField(TEXT("b"), Color.B);
+		Result->SetNumberField(TEXT("a"), Color.A);
+		return Result;
+	}
+
+	TSharedPtr<FJsonObject> MakeLinearColorJsonObject(const FLinearColor& Color)
+	{
+		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+		Result->SetNumberField(TEXT("r"), Color.R);
+		Result->SetNumberField(TEXT("g"), Color.G);
+		Result->SetNumberField(TEXT("b"), Color.B);
+		Result->SetNumberField(TEXT("a"), Color.A);
+		return Result;
+	}
+
+	TSharedPtr<FJsonValue> MakeFoldersJsonValue(const TArray<FLevelSequenceFolderNode>& Folders)
+	{
+		TArray<TSharedPtr<FJsonValue>> FolderValues;
+		FolderValues.Reserve(Folders.Num());
+
+		TFunction<TSharedPtr<FJsonValue>(const FLevelSequenceFolderNode&)> BuildFolderValue;
+		BuildFolderValue = [&](const FLevelSequenceFolderNode& Folder) -> TSharedPtr<FJsonValue>
+		{
+			TSharedPtr<FJsonObject> FolderObject = MakeShared<FJsonObject>();
+			FolderObject->SetStringField(TEXT("name"), Folder.Name);
+			FolderObject->SetNumberField(TEXT("sorting_order"), Folder.SortingOrder);
+			FolderObject->SetObjectField(TEXT("color"), MakeColorJsonObject(Folder.Color));
+
+			TArray<TSharedPtr<FJsonValue>> BindingValues;
+			BindingValues.Reserve(Folder.ChildObjectBindings.Num());
+			for (const FGuid& BindingGuid : Folder.ChildObjectBindings)
+			{
+				BindingValues.Add(MakeShared<FJsonValueString>(BindingGuid.ToString(EGuidFormats::DigitsWithHyphensLower)));
+			}
+			FolderObject->SetArrayField(TEXT("child_object_bindings"), BindingValues);
+
+			TArray<TSharedPtr<FJsonValue>> TrackValues;
+			TrackValues.Reserve(Folder.ChildTracks.Num());
+			for (const FLevelSequenceFolderTrackReference& Track : Folder.ChildTracks)
+			{
+				TSharedPtr<FJsonObject> TrackObject = MakeShared<FJsonObject>();
+				TrackObject->SetStringField(TEXT("name"), Track.Name);
+				TrackObject->SetStringField(TEXT("class"), Track.ClassPath);
+				TrackObject->SetStringField(TEXT("signature"), Track.Signature);
+				TrackValues.Add(MakeShared<FJsonValueObject>(TrackObject));
+			}
+			FolderObject->SetArrayField(TEXT("child_tracks"), TrackValues);
+
+			TArray<TSharedPtr<FJsonValue>> ChildFolderValues;
+			ChildFolderValues.Reserve(Folder.ChildFolders.Num());
+			for (const FLevelSequenceFolderNode& ChildFolder : Folder.ChildFolders)
+			{
+				ChildFolderValues.Add(BuildFolderValue(ChildFolder));
+			}
+			FolderObject->SetArrayField(TEXT("child_folders"), ChildFolderValues);
+
+			return MakeShared<FJsonValueObject>(FolderObject);
+		};
+
+		for (const FLevelSequenceFolderNode& Folder : Folders)
+		{
+			FolderValues.Add(BuildFolderValue(Folder));
+		}
+
+		return MakeShared<FJsonValueArray>(FolderValues);
+	}
+
+	TSharedPtr<FJsonValue> MakeMarkedFramesJsonValue(const TArray<FLevelSequenceMarkedFrameNode>& MarkedFrames)
+	{
+		TArray<TSharedPtr<FJsonValue>> MarkValues;
+		MarkValues.Reserve(MarkedFrames.Num());
+		for (const FLevelSequenceMarkedFrameNode& Mark : MarkedFrames)
+		{
+			TSharedPtr<FJsonObject> MarkObject = MakeShared<FJsonObject>();
+			MarkObject->SetNumberField(TEXT("frame"), Mark.Frame);
+			MarkObject->SetStringField(TEXT("label"), Mark.Label);
+			MarkObject->SetStringField(TEXT("comment"), Mark.Comment);
+			MarkObject->SetBoolField(TEXT("use_custom_color"), Mark.bUseCustomColor);
+			if (Mark.bUseCustomColor)
+			{
+				MarkObject->SetObjectField(TEXT("custom_color"), MakeLinearColorJsonObject(Mark.CustomColor));
+			}
+			MarkObject->SetBoolField(TEXT("determinism_fence"), Mark.bDeterminismFence);
+			MarkObject->SetBoolField(TEXT("inclusive_time"), Mark.bInclusiveTime);
+			MarkValues.Add(MakeShared<FJsonValueObject>(MarkObject));
+		}
+
+		return MakeShared<FJsonValueArray>(MarkValues);
+	}
+
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(const TSharedPtr<FJsonObject>& Snapshot, const FLevelSequenceStructureRouteSpec& Spec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = Snapshot->Values.Find(Spec.FieldName))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
+	}
+
+	bool TryParseColorObject(const TSharedPtr<FJsonObject>& Object, FColor& OutColor, FString& OutReason)
+	{
+		OutColor = FColor(255, 255, 255, 255);
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("LevelSequence folder color must be an object.");
+			return false;
+		}
+
+		int32 R = 255;
+		int32 G = 255;
+		int32 B = 255;
+		int32 A = 255;
+		const TPair<const TCHAR*, int32*> Components[] = {
+			{ TEXT("r"), &R },
+			{ TEXT("g"), &G },
+			{ TEXT("b"), &B },
+			{ TEXT("a"), &A }
+		};
+
+		for (const TPair<const TCHAR*, int32*>& Component : Components)
+		{
+			const TSharedPtr<FJsonValue>* Value = Object->Values.Find(Component.Key);
+			if (Value == nullptr || !TryReadInteger(*Value, *Component.Value) || *Component.Value < 0 || *Component.Value > 255)
+			{
+				OutReason = FString::Printf(TEXT("LevelSequence folder color component '%s' must be an integer between 0 and 255."), Component.Key);
+				return false;
+			}
+		}
+
+		OutColor = FColor(static_cast<uint8>(R), static_cast<uint8>(G), static_cast<uint8>(B), static_cast<uint8>(A));
+		return true;
+	}
+
+	bool TryParseLinearColorObject(const TSharedPtr<FJsonObject>& Object, FLinearColor& OutColor, FString& OutReason)
+	{
+		OutColor = FLinearColor(0.f, 1.f, 1.f, 0.4f);
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("LevelSequence marked frame custom_color must be an object.");
+			return false;
+		}
+
+		double R = 0.0;
+		double G = 1.0;
+		double B = 1.0;
+		double A = 0.4;
+		const TPair<const TCHAR*, double*> Components[] = {
+			{ TEXT("r"), &R },
+			{ TEXT("g"), &G },
+			{ TEXT("b"), &B },
+			{ TEXT("a"), &A }
+		};
+
+		for (const TPair<const TCHAR*, double*>& Component : Components)
+		{
+			const TSharedPtr<FJsonValue>* Value = Object->Values.Find(Component.Key);
+			if (Value == nullptr || !TryReadNumber(*Value, *Component.Value))
+			{
+				OutReason = FString::Printf(TEXT("LevelSequence marked frame custom_color component '%s' must be numeric."), Component.Key);
+				return false;
+			}
+		}
+
+		OutColor = FLinearColor(static_cast<float>(R), static_cast<float>(G), static_cast<float>(B), static_cast<float>(A));
+		return true;
+	}
+
+	bool TryParseFolderTrackReference(const TSharedPtr<FJsonObject>& Object, FLevelSequenceFolderTrackReference& OutTrack, FString& OutReason)
+	{
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("LevelSequence folder child_tracks entries must be objects.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* SignatureValue = Object->Values.Find(TEXT("signature"));
+		if (SignatureValue == nullptr || !TryReadString(*SignatureValue, OutTrack.Signature) || OutTrack.Signature.IsEmpty())
+		{
+			OutReason = TEXT("LevelSequence folder child_tracks entries must include a non-empty signature.");
+			return false;
+		}
+
+		if (const TSharedPtr<FJsonValue>* NameValue = Object->Values.Find(TEXT("name")))
+		{
+			TryReadString(*NameValue, OutTrack.Name);
+		}
+
+		if (const TSharedPtr<FJsonValue>* ClassValue = Object->Values.Find(TEXT("class")))
+		{
+			TryReadString(*ClassValue, OutTrack.ClassPath);
+		}
+
+		return true;
+	}
+
+	bool TryParseFolderNode(const TSharedPtr<FJsonObject>& Object, FLevelSequenceFolderNode& OutFolder, FString& OutReason)
+	{
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("LevelSequence /folders entries must be objects.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* NameValue = Object->Values.Find(TEXT("name"));
+		if (NameValue == nullptr || !TryReadString(*NameValue, OutFolder.Name) || OutFolder.Name.IsEmpty())
+		{
+			OutReason = TEXT("LevelSequence folders must include a non-empty name.");
+			return false;
+		}
+
+		if (const TSharedPtr<FJsonValue>* SortingOrderValue = Object->Values.Find(TEXT("sorting_order")))
+		{
+			if (!TryReadInteger(*SortingOrderValue, OutFolder.SortingOrder))
+			{
+				OutReason = TEXT("LevelSequence folder sorting_order must be an integer.");
+				return false;
+			}
+		}
+
+		if (const TSharedPtr<FJsonValue>* ColorValue = Object->Values.Find(TEXT("color")))
+		{
+			TSharedPtr<FJsonObject> ColorObject;
+			if (!TryReadObject(*ColorValue, ColorObject) || !TryParseColorObject(ColorObject, OutFolder.Color, OutReason))
+			{
+				return false;
+			}
+		}
+
+		if (const TSharedPtr<FJsonValue>* BindingArrayValue = Object->Values.Find(TEXT("child_object_bindings")))
+		{
+			const TArray<TSharedPtr<FJsonValue>>* BindingArray = nullptr;
+			if (!TryReadArray(*BindingArrayValue, BindingArray))
+			{
+				OutReason = TEXT("LevelSequence folder child_object_bindings must be an array of GUID strings.");
+				return false;
+			}
+
+			for (const TSharedPtr<FJsonValue>& Entry : *BindingArray)
+			{
+				FString BindingGuidString;
+				if (!TryReadString(Entry, BindingGuidString))
+				{
+					OutReason = TEXT("LevelSequence folder child_object_bindings entries must be GUID strings.");
+					return false;
+				}
+
+				FGuid BindingGuid;
+				if (!FGuid::Parse(BindingGuidString, BindingGuid))
+				{
+					OutReason = FString::Printf(TEXT("LevelSequence folder child_object_bindings entry '%s' is not a valid GUID."), *BindingGuidString);
+					return false;
+				}
+
+				OutFolder.ChildObjectBindings.Add(BindingGuid);
+			}
+		}
+
+		if (const TSharedPtr<FJsonValue>* TrackArrayValue = Object->Values.Find(TEXT("child_tracks")))
+		{
+			const TArray<TSharedPtr<FJsonValue>>* TrackArray = nullptr;
+			if (!TryReadArray(*TrackArrayValue, TrackArray))
+			{
+				OutReason = TEXT("LevelSequence folder child_tracks must be an array.");
+				return false;
+			}
+
+			for (const TSharedPtr<FJsonValue>& Entry : *TrackArray)
+			{
+				TSharedPtr<FJsonObject> TrackObject;
+				if (!TryReadObject(Entry, TrackObject))
+				{
+					OutReason = TEXT("LevelSequence folder child_tracks entries must be objects.");
+					return false;
+				}
+
+				FLevelSequenceFolderTrackReference& Track = OutFolder.ChildTracks.AddDefaulted_GetRef();
+				if (!TryParseFolderTrackReference(TrackObject, Track, OutReason))
+				{
+					return false;
+				}
+			}
+		}
+
+		if (const TSharedPtr<FJsonValue>* ChildFoldersValue = Object->Values.Find(TEXT("child_folders")))
+		{
+			const TArray<TSharedPtr<FJsonValue>>* ChildFolderArray = nullptr;
+			if (!TryReadArray(*ChildFoldersValue, ChildFolderArray))
+			{
+				OutReason = TEXT("LevelSequence folder child_folders must be an array.");
+				return false;
+			}
+
+			for (const TSharedPtr<FJsonValue>& Entry : *ChildFolderArray)
+			{
+				TSharedPtr<FJsonObject> ChildFolderObject;
+				if (!TryReadObject(Entry, ChildFolderObject))
+				{
+					OutReason = TEXT("LevelSequence folder child_folders entries must be objects.");
+					return false;
+				}
+
+				FLevelSequenceFolderNode& ChildFolder = OutFolder.ChildFolders.AddDefaulted_GetRef();
+				if (!TryParseFolderNode(ChildFolderObject, ChildFolder, OutReason))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	bool ValidateFolderReferencesRecursive(
+		const FLevelSequenceFolderNode& Folder,
+		TSet<FGuid>& InOutSeenBindingGuids,
+		TSet<FString>& InOutSeenTrackSignatures,
+		FString& OutReason)
+	{
+		for (const FGuid& BindingGuid : Folder.ChildObjectBindings)
+		{
+			if (InOutSeenBindingGuids.Contains(BindingGuid))
+			{
+				OutReason = FString::Printf(TEXT("LevelSequence folders reference object binding '%s' more than once."), *BindingGuid.ToString(EGuidFormats::DigitsWithHyphensLower));
+				return false;
+			}
+
+			InOutSeenBindingGuids.Add(BindingGuid);
+		}
+
+		for (const FLevelSequenceFolderTrackReference& Track : Folder.ChildTracks)
+		{
+			if (InOutSeenTrackSignatures.Contains(Track.Signature))
+			{
+				OutReason = FString::Printf(TEXT("LevelSequence folders reference track signature '%s' more than once."), *Track.Signature);
+				return false;
+			}
+
+			InOutSeenTrackSignatures.Add(Track.Signature);
+		}
+
+		for (const FLevelSequenceFolderNode& ChildFolder : Folder.ChildFolders)
+		{
+			if (!ValidateFolderReferencesRecursive(ChildFolder, InOutSeenBindingGuids, InOutSeenTrackSignatures, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryParseFoldersValue(const TSharedPtr<FJsonValue>& Value, TArray<FLevelSequenceFolderNode>& OutFolders, FString& OutReason)
+	{
+		OutFolders.Reset();
+		const TArray<TSharedPtr<FJsonValue>>* FolderArray = nullptr;
+		if (!TryReadArray(Value, FolderArray))
+		{
+			OutReason = TEXT("LevelSequence exact /folders expects an array value.");
+			return false;
+		}
+
+		for (const TSharedPtr<FJsonValue>& Entry : *FolderArray)
+		{
+			TSharedPtr<FJsonObject> FolderObject;
+			if (!TryReadObject(Entry, FolderObject))
+			{
+				OutReason = TEXT("LevelSequence /folders entries must be objects.");
+				return false;
+			}
+
+			FLevelSequenceFolderNode& Folder = OutFolders.AddDefaulted_GetRef();
+			if (!TryParseFolderNode(FolderObject, Folder, OutReason))
+			{
+				return false;
+			}
+		}
+
+		TSet<FGuid> SeenBindingGuids;
+		TSet<FString> SeenTrackSignatures;
+		for (const FLevelSequenceFolderNode& Folder : OutFolders)
+		{
+			if (!ValidateFolderReferencesRecursive(Folder, SeenBindingGuids, SeenTrackSignatures, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryParseMarkedFrameNode(const TSharedPtr<FJsonObject>& Object, FLevelSequenceMarkedFrameNode& OutMarkedFrame, FString& OutReason)
+	{
+		if (!Object.IsValid())
+		{
+			OutReason = TEXT("LevelSequence /marked_frames entries must be objects.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* FrameValue = Object->Values.Find(TEXT("frame"));
+		if (FrameValue == nullptr || !TryReadInteger(*FrameValue, OutMarkedFrame.Frame))
+		{
+			OutReason = TEXT("LevelSequence marked frames must include an integer frame value.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* LabelValue = Object->Values.Find(TEXT("label"));
+		if (LabelValue == nullptr || !TryReadString(*LabelValue, OutMarkedFrame.Label) || OutMarkedFrame.Label.IsEmpty())
+		{
+			OutReason = TEXT("LevelSequence marked frames must include a non-empty label.");
+			return false;
+		}
+
+		if (const TSharedPtr<FJsonValue>* CommentValue = Object->Values.Find(TEXT("comment")))
+		{
+			if (!TryReadString(*CommentValue, OutMarkedFrame.Comment))
+			{
+				OutReason = TEXT("LevelSequence marked frame comment must be a string.");
+				return false;
+			}
+		}
+
+		if (const TSharedPtr<FJsonValue>* UseCustomColorValue = Object->Values.Find(TEXT("use_custom_color")))
+		{
+			if (!TryReadBool(*UseCustomColorValue, OutMarkedFrame.bUseCustomColor))
+			{
+				OutReason = TEXT("LevelSequence marked frame use_custom_color must be boolean.");
+				return false;
+			}
+		}
+
+		if (OutMarkedFrame.bUseCustomColor)
+		{
+			const TSharedPtr<FJsonValue>* CustomColorValue = Object->Values.Find(TEXT("custom_color"));
+			TSharedPtr<FJsonObject> CustomColorObject;
+			if (CustomColorValue == nullptr || !TryReadObject(*CustomColorValue, CustomColorObject) || !TryParseLinearColorObject(CustomColorObject, OutMarkedFrame.CustomColor, OutReason))
+			{
+				return false;
+			}
+		}
+
+		if (const TSharedPtr<FJsonValue>* DeterminismValue = Object->Values.Find(TEXT("determinism_fence")))
+		{
+			if (!TryReadBool(*DeterminismValue, OutMarkedFrame.bDeterminismFence))
+			{
+				OutReason = TEXT("LevelSequence marked frame determinism_fence must be boolean.");
+				return false;
+			}
+		}
+
+		if (const TSharedPtr<FJsonValue>* InclusiveValue = Object->Values.Find(TEXT("inclusive_time")))
+		{
+			if (!TryReadBool(*InclusiveValue, OutMarkedFrame.bInclusiveTime))
+			{
+				OutReason = TEXT("LevelSequence marked frame inclusive_time must be boolean.");
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryParseMarkedFramesValue(const TSharedPtr<FJsonValue>& Value, TArray<FLevelSequenceMarkedFrameNode>& OutMarkedFrames, FString& OutReason)
+	{
+		OutMarkedFrames.Reset();
+		const TArray<TSharedPtr<FJsonValue>>* MarkArray = nullptr;
+		if (!TryReadArray(Value, MarkArray))
+		{
+			OutReason = TEXT("LevelSequence exact /marked_frames expects an array value.");
+			return false;
+		}
+
+		TSet<int32> SeenFrames;
+		for (const TSharedPtr<FJsonValue>& Entry : *MarkArray)
+		{
+			TSharedPtr<FJsonObject> MarkObject;
+			if (!TryReadObject(Entry, MarkObject))
+			{
+				OutReason = TEXT("LevelSequence /marked_frames entries must be objects.");
+				return false;
+			}
+
+			FLevelSequenceMarkedFrameNode& Mark = OutMarkedFrames.AddDefaulted_GetRef();
+			if (!TryParseMarkedFrameNode(MarkObject, Mark, OutReason))
+			{
+				return false;
+			}
+
+			if (SeenFrames.Contains(Mark.Frame))
+			{
+				OutReason = FString::Printf(TEXT("LevelSequence marked frame frame '%d' is duplicated. exact /marked_frames requires unique frame numbers for deterministic writeback."), Mark.Frame);
+				return false;
+			}
+
+			SeenFrames.Add(Mark.Frame);
+		}
+
+		OutMarkedFrames.Sort([](const FLevelSequenceMarkedFrameNode& A, const FLevelSequenceMarkedFrameNode& B)
+		{
+			return A.Frame < B.Frame;
+		});
+		return true;
 	}
 
 	bool TryGetTargetObject(
@@ -833,6 +1444,402 @@ namespace
 		return true;
 	}
 
+	void AddStructureDiffIfRouteChanged(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterSnapshot,
+		const FLevelSequenceStructureRouteSpec& Spec,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		const TSharedPtr<FJsonValue> BeforeValue = GetCurrentStructureValue(BeforeSnapshot, Spec);
+		const TSharedPtr<FJsonValue> AfterValue = GetCurrentStructureValue(AfterSnapshot, Spec);
+		if (UnrealAssistant::Patching::AreJsonValuesEqual(BeforeValue, AfterValue))
+		{
+			return;
+		}
+
+		FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+		Change.Op = TEXT("replace");
+		Change.Path = Spec.Path;
+		Change.Before = UnrealAssistant::Patching::CloneJsonValue(BeforeValue);
+		Change.After = UnrealAssistant::Patching::CloneJsonValue(AfterValue);
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& ExpectedSnapshot,
+		const TSharedPtr<FJsonObject>& ActualSnapshot,
+		const TArray<FUnrealAssistantLevelSequenceStructureStep>& Steps)
+	{
+		for (const FUnrealAssistantLevelSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
+				GetCurrentStructureValue(ExpectedSnapshot, *Step.RouteSpec),
+				GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec)))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantLevelSequenceStructureStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TSet<FString> SeenPaths;
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("LevelSequence structure route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					LevelSequenceStructurePatchHint));
+				return false;
+			}
+
+			const FLevelSequenceStructureRouteSpec* RouteSpec = FindStructureRouteSpec(Operation.Path);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					FString::Printf(TEXT("LevelSequence Layer 2 exact structure requests only accept /folders and /marked_frames. '%s' is not a structure route."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					LevelSequenceStructurePatchHint));
+				return false;
+			}
+
+			const FString NormalizedPath = NormalizePatchPath(Operation.Path);
+			if (SeenPaths.Contains(NormalizedPath))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("DUPLICATE_PATCH_PATH"),
+					FString::Printf(TEXT("LevelSequence structure route '%s' appears more than once in the same request."), *NormalizedPath),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					LevelSequenceStructurePatchHint));
+				return false;
+			}
+			SeenPaths.Add(NormalizedPath);
+
+			FUnrealAssistantLevelSequenceStructureStep Step;
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString CanonicalReason;
+			if (RouteSpec->Kind == ELevelSequenceStructureKind::Folders)
+			{
+				if (!TryParseFoldersValue(Operation.Value, Step.Folders, CanonicalReason))
+				{
+					OutErrors.Add(MakePatchError(
+						TEXT("INVALID_PATCH_VALUE"),
+						CanonicalReason,
+						AssetData.PackageName.ToString(),
+						Operation.Path,
+						LevelSequenceStructurePatchHint));
+					return false;
+				}
+
+				Step.NewValue = MakeFoldersJsonValue(Step.Folders);
+			}
+			else
+			{
+				if (!TryParseMarkedFramesValue(Operation.Value, Step.MarkedFrames, CanonicalReason))
+				{
+					OutErrors.Add(MakePatchError(
+						TEXT("INVALID_PATCH_VALUE"),
+						CanonicalReason,
+						AssetData.PackageName.ToString(),
+						Operation.Path,
+						LevelSequenceStructurePatchHint));
+					return false;
+				}
+
+				Step.NewValue = MakeMarkedFramesJsonValue(Step.MarkedFrames);
+			}
+
+			if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current LevelSequence structure and was skipped."), RouteSpec->Path));
+				continue;
+			}
+
+			OutSteps.Add(MoveTemp(Step));
+		}
+
+		return true;
+	}
+
+	void ApplyStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TArray<FUnrealAssistantLevelSequenceStructureStep>& Steps)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return;
+		}
+
+		for (const FUnrealAssistantLevelSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec != nullptr && Step.NewValue.IsValid())
+			{
+				Snapshot->SetField(Step.RouteSpec->FieldName, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+			}
+		}
+	}
+
+	void BuildStructureDiffFromSnapshots(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterPreviewSnapshot,
+		const TArray<FUnrealAssistantLevelSequenceStructureStep>& Steps,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		for (const FUnrealAssistantLevelSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec != nullptr)
+			{
+				AddStructureDiffIfRouteChanged(BeforeSnapshot, AfterPreviewSnapshot, *Step.RouteSpec, OutChanges);
+			}
+		}
+	}
+
+	void CollectTrackSignatureMap(UMovieScene* MovieScene, TMap<FString, UMovieSceneTrack*>& OutTracksBySignature)
+	{
+		OutTracksBySignature.Reset();
+		if (MovieScene == nullptr)
+		{
+			return;
+		}
+
+		auto AddTrack = [&](UMovieSceneTrack* Track)
+		{
+			if (Track == nullptr)
+			{
+				return;
+			}
+
+			OutTracksBySignature.FindOrAdd(Track->GetSignature().ToString(EGuidFormats::DigitsWithHyphensLower), Track);
+		};
+
+		for (UMovieSceneTrack* Track : MovieScene->GetTracks())
+		{
+			AddTrack(Track);
+		}
+
+		for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
+		{
+			for (UMovieSceneTrack* Track : Binding.GetTracks())
+			{
+				AddTrack(Track);
+			}
+		}
+	}
+
+	void CollectBindingGuids(UMovieScene* MovieScene, TSet<FGuid>& OutBindingGuids)
+	{
+		OutBindingGuids.Reset();
+		if (MovieScene == nullptr)
+		{
+			return;
+		}
+
+		for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
+		{
+			OutBindingGuids.Add(Binding.GetObjectGuid());
+		}
+	}
+
+	void ClearRootFolders(UMovieScene* MovieScene)
+	{
+		if (MovieScene == nullptr)
+		{
+			return;
+		}
+
+		while (MovieScene->GetRootFolders().Num() > 0)
+		{
+			MovieScene->RemoveRootFolder(0);
+		}
+	}
+
+	bool TryCreateFolderRecursive(
+		UMovieScene* MovieScene,
+		UMovieSceneFolder* ParentFolder,
+		const FLevelSequenceFolderNode& FolderNode,
+		const TSet<FGuid>& ExistingBindingGuids,
+		const TMap<FString, UMovieSceneTrack*>& TracksBySignature,
+		FString& OutReason)
+	{
+		UMovieSceneFolder* NewFolder = NewObject<UMovieSceneFolder>(MovieScene, NAME_None, RF_Transactional);
+		if (NewFolder == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Failed to allocate LevelSequence folder '%s'."), *FolderNode.Name);
+			return false;
+		}
+
+		NewFolder->Modify();
+		NewFolder->SetFolderName(FName(*FolderNode.Name));
+#if WITH_EDITORONLY_DATA
+		NewFolder->SetFolderColor(FolderNode.Color);
+		NewFolder->SetSortingOrder(FolderNode.SortingOrder);
+#endif
+
+		if (ParentFolder != nullptr)
+		{
+			ParentFolder->AddChildFolder(NewFolder);
+		}
+		else
+		{
+			MovieScene->AddRootFolder(NewFolder);
+		}
+
+		for (const FGuid& BindingGuid : FolderNode.ChildObjectBindings)
+		{
+			if (!ExistingBindingGuids.Contains(BindingGuid))
+			{
+				OutReason = FString::Printf(TEXT("LevelSequence folder '%s' references object binding '%s', but that binding does not exist in the current sequence."), *FolderNode.Name, *BindingGuid.ToString(EGuidFormats::DigitsWithHyphensLower));
+				return false;
+			}
+
+			NewFolder->AddChildObjectBinding(BindingGuid);
+		}
+
+		for (const FLevelSequenceFolderTrackReference& TrackReference : FolderNode.ChildTracks)
+		{
+			UMovieSceneTrack* const* TrackPtr = TracksBySignature.Find(TrackReference.Signature);
+			if (TrackPtr == nullptr || *TrackPtr == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("LevelSequence folder '%s' references track signature '%s', but that track does not exist in the current sequence."), *FolderNode.Name, *TrackReference.Signature);
+				return false;
+			}
+
+			NewFolder->AddChildTrack(*TrackPtr);
+		}
+
+		for (const FLevelSequenceFolderNode& ChildFolder : FolderNode.ChildFolders)
+		{
+			if (!TryCreateFolderRecursive(MovieScene, NewFolder, ChildFolder, ExistingBindingGuids, TracksBySignature, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryApplyFolderStructureStep(
+		UMovieScene* MovieScene,
+		const FUnrealAssistantLevelSequenceStructureStep& Step,
+		FString& OutReason)
+	{
+		TSet<FGuid> ExistingBindingGuids;
+		CollectBindingGuids(MovieScene, ExistingBindingGuids);
+
+		TMap<FString, UMovieSceneTrack*> TracksBySignature;
+		CollectTrackSignatureMap(MovieScene, TracksBySignature);
+
+		ClearRootFolders(MovieScene);
+		for (const FLevelSequenceFolderNode& Folder : Step.Folders)
+		{
+			if (!TryCreateFolderRecursive(MovieScene, nullptr, Folder, ExistingBindingGuids, TracksBySignature, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryApplyMarkedFramesStructureStep(
+		UMovieScene* MovieScene,
+		const FUnrealAssistantLevelSequenceStructureStep& Step,
+		FString& OutReason)
+	{
+		if (MovieScene == nullptr)
+		{
+			OutReason = TEXT("LevelSequence does not have a valid MovieScene.");
+			return false;
+		}
+
+		MovieScene->SetMarkedFramesLocked(false);
+		MovieScene->DeleteMarkedFrames();
+		for (const FLevelSequenceMarkedFrameNode& Mark : Step.MarkedFrames)
+		{
+			FMovieSceneMarkedFrame NewMark(FFrameNumber(Mark.Frame));
+			NewMark.Label = Mark.Label;
+#if WITH_EDITORONLY_DATA
+			NewMark.Comment = Mark.Comment;
+			NewMark.bUseCustomColor = Mark.bUseCustomColor;
+			NewMark.CustomColor = Mark.CustomColor;
+#endif
+			NewMark.bIsDeterminismFence = Mark.bDeterminismFence;
+			NewMark.bIsInclusiveTime = Mark.bInclusiveTime;
+			MovieScene->AddMarkedFrame(NewMark);
+		}
+
+		return true;
+	}
+
+	bool TryApplyStructureSteps(
+		ULevelSequence* LevelSequence,
+		const TArray<FUnrealAssistantLevelSequenceStructureStep>& Steps,
+		FString& OutReason)
+	{
+		UMovieScene* MovieScene = nullptr;
+		if (!TryGetMovieScene(LevelSequence, MovieScene, OutReason))
+		{
+			return false;
+		}
+
+		LevelSequence->Modify();
+		MovieScene->Modify();
+		LevelSequence->PreEditChange(nullptr);
+		MovieScene->PreEditChange(nullptr);
+
+		for (const FUnrealAssistantLevelSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (Step.RouteSpec->Kind == ELevelSequenceStructureKind::Folders)
+			{
+				if (!TryApplyFolderStructureStep(MovieScene, Step, OutReason))
+				{
+					return false;
+				}
+			}
+			else if (!TryApplyMarkedFramesStructureStep(MovieScene, Step, OutReason))
+			{
+				return false;
+			}
+		}
+
+		MovieScene->PostEditChange();
+		MovieScene->MarkPackageDirty();
+		LevelSequence->PostEditChange();
+		LevelSequence->MarkPackageDirty();
+		return true;
+	}
+
 	bool BuildPatchPlan(
 		const FAssetData& AssetData,
 		const TSharedPtr<FJsonObject>& BeforeSnapshot,
@@ -927,6 +1934,95 @@ namespace
 		MovieScene->MarkPackageDirty();
 		LevelSequence->PostEditChange();
 		LevelSequence->MarkPackageDirty();
+		return true;
+	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		ULevelSequence* LevelSequence,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, LevelSequence, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantLevelSequenceStructureStep> PatchSteps;
+		if (!BuildStructurePatchPlan(AssetData, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.AfterPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+		ApplyStructurePreviewSnapshot(OutResult.AfterPreviewSnapshot, PatchSteps);
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromSnapshots(OutResult.BeforeSnapshot, OutResult.AfterPreviewSnapshot, PatchSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("LevelSequence assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save LevelSequence assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective LevelSequence structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(LevelSequence, PatchSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), LevelSequenceStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(LevelSequence, TEXT("LevelSequence"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("LevelSequence auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, LevelSequence, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot, PatchSteps))
+		{
+			OutResult.Warnings.Add(TEXT("Live LevelSequence structure result differs from the dry-run preview snapshot after save."));
+		}
+
 		return true;
 	}
 
@@ -1043,5 +2139,38 @@ bool FUnrealAssistantLevelSequenceWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasNonStructureOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasNonStructureOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasNonStructureOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("LevelSequence Layer 2 exact structure patches under /folders and /marked_frames must currently be sent separately from LevelSequence Layer 1 playback routes."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			LevelSequenceStructurePatchHint
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, LevelSequence, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, LevelSequence, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

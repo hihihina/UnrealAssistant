@@ -89,7 +89,7 @@
 
 - `LevelSequence`
   `Layer 2` 内容：`bindings`、`tracks`、`folders`、`marked_frames`，以及事件轨结构。
-  当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
+  当前状态：`Layer 1 active`，`Layer 2 active`；exact `/folders` 与 exact `/marked_frames` 已接入 `Layer 2` 结构 writer，并完成真实烟测闭环；`bindings` 与 `tracks` 已回收为导出只读摘要，不再作为正式 patch root。
 - `NiagaraSystem`
   `Layer 2` 内容：Emitter Handle 集合、系统级绑定结构、`user_parameters`、系统层脚本与结构关系。
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
@@ -193,11 +193,13 @@
 `StaticMesh -> SkeletalMesh -> PhysicsAsset -> World`
 
 当前执行位置：
-`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已完成 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 三条 Layer 2 结构根的真实烟测闭环，并在 exact `/states` 烟测过程中修正了共享 `patch-layer matcher` 对 `/states` 的 `Layer 1` 误判；exact `/evaluators` 已在三层模型中激活，但因缺少合法样本继续保留 live 补测。随后 `ControlRigBlueprint` 已完成 exact `/hierarchy/elements` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，exact `/modules/references` 已完成代码接入、路由激活与预检，但因当前项目只有 `IndependentRig` 样本、没有合法 `ModularRig` 样本而保留 live 补测；`graphs/model_graphs` 已回收为导出只读摘要，不再作为正式 patch root。`ControlRigBlueprint` 在当前项目里的 Layer 2 contract 已按本轮约束收口，因此当前执行位置从 `ControlRigBlueprint` 推进到 `LevelSequence`。
+`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已完成 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 三条 Layer 2 结构根的真实烟测闭环，并在 exact `/states` 烟测过程中修正了共享 `patch-layer matcher` 对 `/states` 的 `Layer 1` 误判；exact `/evaluators` 已在三层模型中激活，但因缺少合法样本继续保留 live 补测。随后 `ControlRigBlueprint` 已完成 exact `/hierarchy/elements` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，exact `/modules/references` 已完成代码接入、路由激活与预检，但因当前项目只有 `IndependentRig` 样本、没有合法 `ModularRig` 样本而保留 live 补测；`graphs/model_graphs` 已回收为导出只读摘要，不再作为正式 patch root。接着 `LevelSequence` 已完成 exact `/folders` 与 exact `/marked_frames` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，并将 `bindings`、`tracks` 从正式 patch contract 回收为导出只读摘要。`LevelSequence` 在当前项目里的 Layer 2 contract 已按本轮约束收口，因此当前执行位置从 `LevelSequence` 推进到 `NiagaraSystem`。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 
 补充保留说明：项目当前 `/Game` 下已抽样的 4 个 `ControlRigBlueprint` 样本都属于 `IndependentRig`，没有任何一个能暴露 `ModularRigController`；因此 exact `/modules/references` 继续记为“代码接入 + 路由激活 + live 补测保留”，不误记为已通过。
+
+补充保留说明：`LevelSequence` 导出里的 `bindings` 与 `tracks` 虽然已经足够深读，但当前仍缺少稳定的对象身份与通用重建规则；为避免后续返工，本轮只把 exact `/folders` 与 exact `/marked_frames` 纳入正式 Layer 2 contract，`bindings` / `tracks` 统一改记为导出只读摘要。
 
 ## 这条路线的关键原则
 

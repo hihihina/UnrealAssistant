@@ -356,6 +356,12 @@ namespace
 		MovieScene->SetViewRange(3.0, 18.0);
 		MovieScene->SetWorkingRange(2.0, 20.0);
 		MovieScene->SetPlaybackRangeLocked(false);
+		MovieScene->SetMarkedFramesLocked(false);
+		MovieScene->DeleteMarkedFrames();
+		while (MovieScene->GetRootFolders().Num() > 0)
+		{
+			MovieScene->RemoveRootFolder(0);
+		}
 
 		MovieScene->PostEditChange();
 		MovieScene->MarkPackageDirty();

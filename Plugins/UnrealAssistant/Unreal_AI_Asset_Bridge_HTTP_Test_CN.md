@@ -136,6 +136,7 @@
 | TC-042 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StateTree Layer 2 exact `/bindings` 写能力闭环 | 通过 |
 | TC-043 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 修正 exact `/states` 归层误判并验证 StateTree Layer 2 exact `/states` 写能力闭环 | 通过 |
 | TC-044 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 ControlRigBlueprint Layer 2 exact `/hierarchy/elements` 写能力闭环，并记录 exact `/modules/references` 因缺少合法 `ModularRig` 样本而保留 live 补测；`/graphs/model_graphs` 改为导出只读摘要 | 通过 |
+| TC-045 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 LevelSequence Layer 2 exact `/folders` 与 exact `/marked_frames` 写能力闭环，并将 `bindings`、`tracks` 调整为导出只读摘要 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -524,6 +525,7 @@ $export
 - `NiagaraEmitter`：`/defaults`、`/fixed_bounds`
 - `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
+- `LevelSequence`：Layer 1 已执行 `/defaults`；Layer 2 已执行 exact `/folders`、exact `/marked_frames`；`bindings` 与 `tracks` 已回收为导出只读摘要，不再作为正式 patch root
 - `CurveFloat`：`/defaults`、`/keys`
 - `CurveLinearColor`：`/defaults`、`/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`
 - `BehaviorTree`：`/blackboard`、`/root_decorators`、`/root_decorator_logic`、`/tree`
@@ -864,6 +866,7 @@ revert 结果：
 - `ControlRigBlueprint` 深度结构化导出
 - `ControlRigBlueprint` Layer 1 写能力闭环
 - `ControlRigBlueprint` Layer 2 exact `/hierarchy/elements` 写能力闭环
+- `LevelSequence` Layer 2 exact `/folders` 与 exact `/marked_frames` 写能力闭环
 - `Material` 深度结构化导出
 - `MaterialFunction` 深度结构化导出
 - `MaterialParameterCollection` 深度结构化导出
@@ -915,6 +918,8 @@ PowerShell：
 - inspect_asset.asset_type = LevelSequence
 - inspect_asset.export_profile = deep_structured
 - inspect_asset.supported_patch_roots = [/defaults, /bindings/spawnables, /bindings/possessables, /bindings/object_bindings, /tracks]
+- 后续更新（`2026-03-26`）：完成 Layer 2 收口后，`inspect_asset.supported_patch_roots` 已更新为 `[/defaults, /folders, /marked_frames]`
+- 后续更新（`2026-03-26`）：`inspect_asset.declared_patch_roots` 也已同步对齐为 `[/defaults, /folders, /marked_frames]`；`bindings` 与 `tracks` 保留为深度导出只读摘要，不再作为正式 patch root
 - export_asset_json 顶层字段包含 metadata、defaults、bindings、tracks、folders、marked_frames、editor_state
 - director_blueprint_name = LS_UnrealAssistantSmoke_DirectorBP
 - playback_upper = 120000
@@ -924,6 +929,7 @@ PowerShell：
 结论：
 - LevelSequence 已从无专用导出升级为 deep_structured
 - 即使在最小空序列上，也能稳定导出播放配置、绑定容器、轨道容器、文件夹容器、标记帧容器和编辑器状态
+- 后续更新（`2026-03-26`）：exact `/folders` 与 exact `/marked_frames` 已完成 Layer 2 真实闭环；`bindings` 与 `tracks` 继续保留为只读导出摘要，不进入当前 patch contract
 - 后续继续补 Material、MaterialFunction 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
 
 ### 5.16 list_assets + inspect_asset + export_asset_json：NiagaraEmitter 深度结构化验证
@@ -2479,3 +2485,61 @@ Invoke-RestMethod -Method Post `
 - exact `/hierarchy/elements` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`ControlRigBlueprint` 的 Layer 2 contract 已真正进入可执行状态
 - exact `/modules/references` 的 writer 已接入并处于激活状态，但当前项目没有合法 `ModularRig` 样本，因此 live 烟测继续保留，不在文档里误记为通过
 - `graphs/model_graphs` 已从正式 patch contract 中移除，当前只保留导出只读摘要，避免后续再对 `ControlRigBlueprint` 的 Layer 2 范围返工
+
+### 5.35F `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`LevelSequence` Layer 2 exact `/folders` 与 exact `/marked_frames` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/folders`
+- exact `/marked_frames`
+
+测试目的：
+
+- 完成 `LevelSequence` Layer 2 contract 的正式收口，并验证 exact `/folders` 与 exact `/marked_frames` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环
+- 把 `bindings` 与 `tracks` 从正式 patch contract 中回收为导出只读摘要，避免在当前导出粒度下承诺不可稳定重建的对象身份与轨道拓扑写回
+
+执行步骤：
+
+- 先扩展 `LevelSequence` 导出与 writer：exact `/folders` 通过递归 folder tree 重建现有 folder 组织结构，exact `/marked_frames` 通过完整 marked-frame 数组替换执行结构写回
+- 将 `UnrealAssistant.CreateLevelSequenceSmoke` 的基线刷新逻辑补齐为“清空 root folders 与 marked frames”，确保烟测资产每次都回到 `folder_count = 0`、`marked_frame_count = 0`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateLevelSequenceSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots` / `declared_patch_roots` 已同步对齐到 `[/defaults, /folders, /marked_frames]`
+- 再对 exact `/folders` 与 exact `/marked_frames` 发起同一请求的真实结构烟测：新增根文件夹 `UA_Layer2FolderSmoke_20260326`、子文件夹 `UA_Layer2FolderChild_20260326`，并新增标记帧 `UA_Layer2Marked_20260326 @ frame 220`
+- 正式写回后再次导出，确认文件夹树和标记帧都已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `folders` 与 `marked_frames` 两个结构块都已恢复为空数组基线
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /folders, /marked_frames]`
+- `inspect_asset.declared_patch_roots = [/defaults, /folders, /marked_frames]`
+- `inspect_asset.three_layer_model.layer_2.status = active`
+- 基线导出结果：`folder_count = 0`、`marked_frame_count = 0`
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 2`
+- `dry_run.result.preview_diff.changes[*].path = [/folders, /marked_frames]`
+- `dry_run.result.preview_diff.changes[*].layer_id = [layer_2, layer_2]`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 1db1f6df-441b-eb81-7afc-7e957bc280ec`
+- 正式写回后的再次导出结果：`folder_count = 1`、`marked_frame_count = 1`
+- 正式写回后的结构抽样：`root_folder_name = UA_Layer2FolderSmoke_20260326`、`child_folder_name = UA_Layer2FolderChild_20260326`、`marked_frame_label = UA_Layer2Marked_20260326`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[*].path = [/folders, /marked_frames]`
+- `get_audit.result.items[0].diff.changes[*].layer_id = [layer_2, layer_2]`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 044387d8-44ca-7bfc-5bc9-f89cef699d65`
+- `revert_audit.result.source_audit_id = 1db1f6df-441b-eb81-7afc-7e957bc280ec`
+- 回滚后的再次导出结果：`folder_count = 0`、`marked_frame_count = 0`
+
+结论：
+
+- exact `/folders` 与 exact `/marked_frames` 已同时具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`LevelSequence` 的 Layer 2 contract 已进入真实可执行状态
+- `bindings` 与 `tracks` 继续保留为深度导出只读摘要，不进入当前 patch contract；当前原因不是“读不到”，而是对象身份与轨道重建规则还不够 canonical
