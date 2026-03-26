@@ -2115,10 +2115,10 @@ namespace
 						TEXT("/keys/<key>/instance_synced"),
 						TEXT("/keys/<key>/key_type/properties/<field>")
 					},
-					TEXT("BlackboardData now has a live layer-1 writer for existing key metadata and existing key_type reflected properties. parent changes remain declaration-only.")
+					TEXT("BlackboardData now has a live layer-1 writer for existing key metadata and existing key_type reflected properties. exact /keys structure requests are handled in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
 						TEXT("key add/remove/update"),
 						TEXT("key rename"),
@@ -2129,8 +2129,10 @@ namespace
 						TEXT("/keys"),
 						TEXT("/parent/asset_path")
 					},
-					{},
-					TEXT("BlackboardData structural editing remains declaration-only.")
+					{
+						TEXT("/keys")
+					},
+					TEXT("BlackboardData now supports exact /keys full-array replacement. parent-table inheritance changes remain declaration-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2138,7 +2140,7 @@ namespace
 						TEXT("resolved blackboard layout")
 					})
 			},
-			TEXT("BlackboardData now has executable local-key layer-1 routes while key structure and parent changes remain declaration-only.")
+			TEXT("BlackboardData now has executable layer-1 key-field routes plus an exact Layer 2 /keys structure writer. parent-table inheritance changes remain declaration-only.")
 		);
 	}
 

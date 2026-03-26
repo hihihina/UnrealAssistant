@@ -1,5 +1,6 @@
 #include "AI/UnrealAssistantBlackboardDataWriter.h"
 
+#include "Algo/Sort.h"
 #include "AssetRegistry/AssetData.h"
 #include "BehaviorTree/BlackboardData.h"
 #include "Dom/JsonObject.h"
@@ -12,6 +13,7 @@
 namespace
 {
 	constexpr const TCHAR* BlackboardDataPatchHint = TEXT("Use export_asset_json first and patch existing local keys via /keys/<KeyNameOrIndex>/<field> or /keys/<KeyNameOrIndex>/key_type/properties/<field>.");
+	constexpr const TCHAR* BlackboardDataStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /keys block. Do not mix this exact Layer 2 structure route with BlackboardData Layer 1 /keys/<key>/... routes.");
 
 	enum class EBlackboardResolvedTargetKind : uint8
 	{
@@ -42,6 +44,47 @@ namespace
 		FResolvedBlackboardKeyBinding Binding;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+	};
+
+	enum class EBlackboardStructureKind : uint8
+	{
+		Keys
+	};
+
+	struct FBlackboardStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* RootField;
+		EBlackboardStructureKind Kind;
+	};
+
+	struct FUnrealAssistantBlackboardKeyTypePropertySpec
+	{
+		FString PropertyName;
+		TSharedPtr<FJsonValue> CanonicalValue;
+	};
+
+	struct FUnrealAssistantBlackboardKeyDefinition
+	{
+		FString Name;
+		bool bInstanceSynced = false;
+		FString Description;
+		FString Category;
+		UClass* KeyTypeClass = nullptr;
+		FString KeyTypeClassPath;
+		TArray<FUnrealAssistantBlackboardKeyTypePropertySpec> KeyTypeProperties;
+	};
+
+	struct FUnrealAssistantBlackboardStructureStep
+	{
+		const FBlackboardStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FUnrealAssistantBlackboardKeyDefinition> Keys;
+	};
+
+	const FBlackboardStructureRouteSpec BlackboardStructureRouteSpecs[] = {
+		{ TEXT("/keys"), TEXT("keys"), EBlackboardStructureKind::Keys }
 	};
 
 	FString NormalizePatchPath(const FString& Path)
@@ -77,6 +120,20 @@ namespace
 			PatchPath,
 			Hint
 		};
+	}
+
+	const FBlackboardStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FBlackboardStructureRouteSpec& Spec : BlackboardStructureRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
 	}
 
 	bool TryReadString(const TSharedPtr<FJsonValue>& Value, FString& OutString)
@@ -246,16 +303,13 @@ namespace
 	{
 		if (LoadedObject == nullptr)
 		{
-			return MakeShared<FJsonValueNull>();
+			return MakeShared<FJsonValueString>(TEXT(""));
 		}
 
-		TSharedPtr<FJsonObject> ReferenceObject = MakeShared<FJsonObject>();
-		ReferenceObject->SetStringField(TEXT("reference"), LoadedObject->IsAsset() ? LoadedObject->GetOutermost()->GetName() : ReferencePath);
-		ReferenceObject->SetStringField(TEXT("object_class"), LoadedObject->GetClass()->GetPathName());
-		ReferenceObject->SetStringField(TEXT("object_name"), LoadedObject->GetName());
-		ReferenceObject->SetStringField(TEXT("object_path"), LoadedObject->GetPathName());
-		ReferenceObject->SetBoolField(TEXT("is_asset"), LoadedObject->IsAsset());
-		return MakeShared<FJsonValueObject>(ReferenceObject);
+		const FString StableReference = LoadedObject->IsAsset()
+			? LoadedObject->GetOutermost()->GetName()
+			: (ReferencePath.IsEmpty() ? LoadedObject->GetPathName() : ReferencePath);
+		return MakeShared<FJsonValueString>(StableReference);
 	}
 
 	bool TryGetObjectField(
@@ -476,6 +530,68 @@ namespace
 		return Value != nullptr ? UnrealAssistant::Patching::CloneJsonValue(*Value) : MakeShared<FJsonValueNull>();
 	}
 
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(const TSharedPtr<FJsonObject>& Snapshot, const FBlackboardStructureRouteSpec& Spec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = Snapshot->Values.Find(Spec.RootField))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
+	}
+
+	bool TryReadIntegralNumber(const TSharedPtr<FJsonValue>& Value, int32& OutValue)
+	{
+		OutValue = 0;
+		if (!Value.IsValid() || Value->Type != EJson::Number)
+		{
+			return false;
+		}
+
+		const double Numeric = Value->AsNumber();
+		if (!FMath::IsFinite(Numeric))
+		{
+			return false;
+		}
+
+		const int32 Rounded = static_cast<int32>(Numeric);
+		if (!FMath::IsNearlyEqual(static_cast<double>(Rounded), Numeric))
+		{
+			return false;
+		}
+
+		OutValue = Rounded;
+		return true;
+	}
+
+	int32 GetSnapshotFirstLocalKeyId(const TSharedPtr<FJsonObject>& Snapshot)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return 0;
+		}
+
+		TSharedPtr<FJsonObject> DefaultsObject;
+		if (!TryGetObjectField(Snapshot, TEXT("defaults"), DefaultsObject) || !DefaultsObject.IsValid())
+		{
+			return 0;
+		}
+
+		const TSharedPtr<FJsonValue>* FirstLocalKeyIdValue = DefaultsObject->Values.Find(TEXT("first_local_key_id"));
+		int32 FirstLocalKeyId = 0;
+		if (FirstLocalKeyIdValue != nullptr && TryReadIntegralNumber(*FirstLocalKeyIdValue, FirstLocalKeyId) && FirstLocalKeyId >= 0)
+		{
+			return FirstLocalKeyId;
+		}
+
+		return 0;
+	}
+
 	bool TryCanonicalizeReflectedPropertyValue(
 		FProperty* Property,
 		const TSharedPtr<FJsonValue>& InputValue,
@@ -592,6 +708,356 @@ namespace
 		}
 	}
 
+	void SortKeyTypePropertySpecs(TArray<FUnrealAssistantBlackboardKeyTypePropertySpec>& PropertySpecs)
+	{
+		Algo::Sort(PropertySpecs, [](const FUnrealAssistantBlackboardKeyTypePropertySpec& Left, const FUnrealAssistantBlackboardKeyTypePropertySpec& Right)
+		{
+			return Left.PropertyName.Compare(Right.PropertyName, ESearchCase::IgnoreCase) < 0;
+		});
+	}
+
+	bool AreKeyTypePropertySpecsEquivalent(
+		const TArray<FUnrealAssistantBlackboardKeyTypePropertySpec>& Left,
+		const TArray<FUnrealAssistantBlackboardKeyTypePropertySpec>& Right)
+	{
+		if (Left.Num() != Right.Num())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < Left.Num(); ++Index)
+		{
+			const FUnrealAssistantBlackboardKeyTypePropertySpec& LeftSpec = Left[Index];
+			const FUnrealAssistantBlackboardKeyTypePropertySpec& RightSpec = Right[Index];
+			if (!LeftSpec.PropertyName.Equals(RightSpec.PropertyName, ESearchCase::IgnoreCase) ||
+				!UnrealAssistant::Patching::AreJsonValuesEqual(LeftSpec.CanonicalValue, RightSpec.CanonicalValue))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool AreBlackboardKeyDefinitionsEquivalent(
+		const TArray<FUnrealAssistantBlackboardKeyDefinition>& Left,
+		const TArray<FUnrealAssistantBlackboardKeyDefinition>& Right)
+	{
+		if (Left.Num() != Right.Num())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < Left.Num(); ++Index)
+		{
+			const FUnrealAssistantBlackboardKeyDefinition& LeftKey = Left[Index];
+			const FUnrealAssistantBlackboardKeyDefinition& RightKey = Right[Index];
+			if (!LeftKey.Name.Equals(RightKey.Name, ESearchCase::IgnoreCase) ||
+				LeftKey.bInstanceSynced != RightKey.bInstanceSynced ||
+				!LeftKey.Description.Equals(RightKey.Description, ESearchCase::CaseSensitive) ||
+				!LeftKey.Category.Equals(RightKey.Category, ESearchCase::IgnoreCase) ||
+				!LeftKey.KeyTypeClassPath.Equals(RightKey.KeyTypeClassPath, ESearchCase::IgnoreCase) ||
+				!AreKeyTypePropertySpecsEquivalent(LeftKey.KeyTypeProperties, RightKey.KeyTypeProperties))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryResolveBlackboardKeyTypeClass(const FString& InputClassPath, UClass*& OutClass, FString& OutReason)
+	{
+		OutClass = nullptr;
+
+		FString ClassPath = InputClassPath;
+		ClassPath.TrimStartAndEndInline();
+		if (ClassPath.IsEmpty())
+		{
+			OutReason = TEXT("BlackboardData exact /keys requires key_type.class to be a non-empty class path.");
+			return false;
+		}
+
+		UClass* LoadedClass = FindObject<UClass>(nullptr, *ClassPath);
+		if (LoadedClass == nullptr)
+		{
+			LoadedClass = LoadObject<UClass>(nullptr, *ClassPath);
+		}
+
+		if (LoadedClass == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys could not load key_type.class '%s'."), *ClassPath);
+			return false;
+		}
+
+		if (!LoadedClass->IsChildOf(UBlackboardKeyType::StaticClass()))
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys key_type.class '%s' is not derived from UBlackboardKeyType."), *ClassPath);
+			return false;
+		}
+
+		if (LoadedClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys key_type.class '%s' is abstract or deprecated and cannot be instantiated."), *ClassPath);
+			return false;
+		}
+
+		OutClass = LoadedClass;
+		return true;
+	}
+
+	bool TryBuildKeyTypePropertySpecs(
+		UClass* KeyTypeClass,
+		const TSharedPtr<FJsonObject>& PropertiesObject,
+		TArray<FUnrealAssistantBlackboardKeyTypePropertySpec>& OutPropertySpecs,
+		FString& OutReason)
+	{
+		OutPropertySpecs.Reset();
+		if (KeyTypeClass == nullptr)
+		{
+			OutReason = TEXT("BlackboardData exact /keys key_type.class is null.");
+			return false;
+		}
+
+		if (!PropertiesObject.IsValid())
+		{
+			OutReason = TEXT("BlackboardData exact /keys requires key_type.properties to be an object.");
+			return false;
+		}
+
+		UBlackboardKeyType* KeyTypeTemplate = Cast<UBlackboardKeyType>(KeyTypeClass->GetDefaultObject());
+		if (KeyTypeTemplate == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys key_type.class '%s' has no valid default object."), *KeyTypeClass->GetPathName());
+			return false;
+		}
+
+		TSet<FString> SeenPropertyNames;
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& PropertyPair : PropertiesObject->Values)
+		{
+			FString PropertyName = PropertyPair.Key;
+			PropertyName.TrimStartAndEndInline();
+			if (PropertyName.IsEmpty())
+			{
+				OutReason = TEXT("BlackboardData exact /keys key_type.properties contains an empty property name.");
+				return false;
+			}
+
+			const FString PropertyKey = PropertyName.ToLower();
+			if (SeenPropertyNames.Contains(PropertyKey))
+			{
+				OutReason = FString::Printf(TEXT("BlackboardData exact /keys key_type.properties contains duplicate property '%s'."), *PropertyName);
+				return false;
+			}
+
+			FProperty* Property = nullptr;
+			FString ResolveReason;
+			if (!TryResolveObjectPropertyBinding(KeyTypeTemplate, PropertyName, Property, ResolveReason))
+			{
+				OutReason = FString::Printf(TEXT("BlackboardData exact /keys key_type property '%s' is invalid. %s"), *PropertyName, *ResolveReason);
+				return false;
+			}
+
+			TSharedPtr<FJsonValue> CanonicalValue;
+			FString CanonicalReason;
+			if (!TryCanonicalizeReflectedPropertyValue(Property, PropertyPair.Value, CanonicalValue, CanonicalReason))
+			{
+				OutReason = FString::Printf(TEXT("BlackboardData exact /keys key_type property '%s' is invalid. %s"), *PropertyName, *CanonicalReason);
+				return false;
+			}
+
+			FUnrealAssistantBlackboardKeyTypePropertySpec& PropertySpec = OutPropertySpecs.AddDefaulted_GetRef();
+			PropertySpec.PropertyName = PropertyName;
+			PropertySpec.CanonicalValue = CanonicalValue;
+			SeenPropertyNames.Add(PropertyKey);
+		}
+
+		SortKeyTypePropertySpecs(OutPropertySpecs);
+		return true;
+	}
+
+	bool TryBuildBlackboardKeyDefinitionFromObject(
+		const TSharedPtr<FJsonObject>& KeyObject,
+		const int32 EntryIndex,
+		TSet<FString>& InOutSeenKeyNames,
+		FUnrealAssistantBlackboardKeyDefinition& OutDefinition,
+		FString& OutReason)
+	{
+		OutDefinition = {};
+		if (!KeyObject.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry %d must be an object."), EntryIndex);
+			return false;
+		}
+
+		if (!KeyObject->TryGetStringField(TEXT("name"), OutDefinition.Name) || OutDefinition.Name.TrimStartAndEnd().IsEmpty())
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry %d must provide a non-empty string 'name'."), EntryIndex);
+			return false;
+		}
+		OutDefinition.Name.TrimStartAndEndInline();
+
+		const FString NameKey = OutDefinition.Name.ToLower();
+		if (InOutSeenKeyNames.Contains(NameKey))
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys cannot contain duplicate key names. '%s' appears more than once."), *OutDefinition.Name);
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* InstanceSyncedValue = KeyObject->Values.Find(TEXT("instance_synced"));
+		if (InstanceSyncedValue != nullptr)
+		{
+			if (!TryReadBoolish(*InstanceSyncedValue, OutDefinition.bInstanceSynced))
+			{
+				OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry '%s' has invalid instance_synced. Expected boolean or 0/1 number."), *OutDefinition.Name);
+				return false;
+			}
+		}
+		else
+		{
+			OutDefinition.bInstanceSynced = false;
+		}
+
+		const TSharedPtr<FJsonValue>* DescriptionValue = KeyObject->Values.Find(TEXT("description"));
+		if (DescriptionValue != nullptr)
+		{
+			if (!TryReadString(*DescriptionValue, OutDefinition.Description))
+			{
+				OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry '%s' has invalid description. Expected a string."), *OutDefinition.Name);
+				return false;
+			}
+		}
+
+		const TSharedPtr<FJsonValue>* CategoryValue = KeyObject->Values.Find(TEXT("category"));
+		if (CategoryValue != nullptr)
+		{
+			if (!TryReadString(*CategoryValue, OutDefinition.Category))
+			{
+				OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry '%s' has invalid category. Expected a string."), *OutDefinition.Name);
+				return false;
+			}
+		}
+
+		TSharedPtr<FJsonObject> KeyTypeObject;
+		if (!TryGetObjectField(KeyObject, TEXT("key_type"), KeyTypeObject) || !KeyTypeObject.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry '%s' must provide a key_type object."), *OutDefinition.Name);
+			return false;
+		}
+
+		if (!KeyTypeObject->TryGetStringField(TEXT("class"), OutDefinition.KeyTypeClassPath) || OutDefinition.KeyTypeClassPath.TrimStartAndEnd().IsEmpty())
+		{
+			OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry '%s' must provide key_type.class."), *OutDefinition.Name);
+			return false;
+		}
+		OutDefinition.KeyTypeClassPath.TrimStartAndEndInline();
+
+		if (!TryResolveBlackboardKeyTypeClass(OutDefinition.KeyTypeClassPath, OutDefinition.KeyTypeClass, OutReason))
+		{
+			return false;
+		}
+		OutDefinition.KeyTypeClassPath = OutDefinition.KeyTypeClass->GetPathName();
+
+		TSharedPtr<FJsonObject> PropertiesObject = GetPropertiesObject(KeyTypeObject);
+		if (!TryBuildKeyTypePropertySpecs(OutDefinition.KeyTypeClass, PropertiesObject, OutDefinition.KeyTypeProperties, OutReason))
+		{
+			return false;
+		}
+
+		InOutSeenKeyNames.Add(NameKey);
+		return true;
+	}
+
+	bool TryBuildBlackboardKeyDefinitionsFromValue(
+		const TSharedPtr<FJsonValue>& Value,
+		TArray<FUnrealAssistantBlackboardKeyDefinition>& OutDefinitions,
+		FString& OutReason)
+	{
+		OutDefinitions.Reset();
+		if (!Value.IsValid() || Value->Type != EJson::Array)
+		{
+			OutReason = TEXT("BlackboardData exact /keys expects an array value.");
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>& KeysArray = Value->AsArray();
+		OutDefinitions.Reserve(KeysArray.Num());
+
+		TSet<FString> SeenKeyNames;
+		for (int32 EntryIndex = 0; EntryIndex < KeysArray.Num(); ++EntryIndex)
+		{
+			const TSharedPtr<FJsonValue>& EntryValue = KeysArray[EntryIndex];
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = FString::Printf(TEXT("BlackboardData exact /keys entry %d must be an object."), EntryIndex);
+				return false;
+			}
+
+			FUnrealAssistantBlackboardKeyDefinition& Definition = OutDefinitions.AddDefaulted_GetRef();
+			if (!TryBuildBlackboardKeyDefinitionFromObject(EntryValue->AsObject(), EntryIndex, SeenKeyNames, Definition, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryReadKeyDefinitionsFromSnapshotValue(
+		const TSharedPtr<FJsonValue>& Value,
+		TArray<FUnrealAssistantBlackboardKeyDefinition>& OutDefinitions)
+	{
+		FString ParseReason;
+		return TryBuildBlackboardKeyDefinitionsFromValue(Value, OutDefinitions, ParseReason);
+	}
+
+	TSharedPtr<FJsonObject> MakeBlackboardKeyTypePropertiesObject(const TArray<FUnrealAssistantBlackboardKeyTypePropertySpec>& PropertySpecs)
+	{
+		TSharedPtr<FJsonObject> PropertiesObject = MakeShared<FJsonObject>();
+		for (const FUnrealAssistantBlackboardKeyTypePropertySpec& PropertySpec : PropertySpecs)
+		{
+			PropertiesObject->SetField(PropertySpec.PropertyName, UnrealAssistant::Patching::CloneJsonValue(PropertySpec.CanonicalValue));
+		}
+
+		return PropertiesObject;
+	}
+
+	TSharedPtr<FJsonValue> MakeBlackboardKeyTypeJsonValue(const FUnrealAssistantBlackboardKeyDefinition& Definition)
+	{
+		TSharedPtr<FJsonObject> KeyTypeObject = MakeShared<FJsonObject>();
+		KeyTypeObject->SetStringField(TEXT("class"), Definition.KeyTypeClassPath);
+		KeyTypeObject->SetObjectField(TEXT("properties"), MakeBlackboardKeyTypePropertiesObject(Definition.KeyTypeProperties));
+		return MakeShared<FJsonValueObject>(KeyTypeObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeBlackboardKeyJsonValue(const FUnrealAssistantBlackboardKeyDefinition& Definition, const int32 EntryIndex, const int32 KeyId)
+	{
+		TSharedPtr<FJsonObject> EntryObject = MakeShared<FJsonObject>();
+		EntryObject->SetNumberField(TEXT("index"), EntryIndex);
+		EntryObject->SetNumberField(TEXT("key_id"), KeyId);
+		EntryObject->SetStringField(TEXT("name"), Definition.Name);
+		EntryObject->SetBoolField(TEXT("inherited"), false);
+		EntryObject->SetBoolField(TEXT("instance_synced"), Definition.bInstanceSynced);
+#if WITH_EDITORONLY_DATA
+		EntryObject->SetStringField(TEXT("description"), Definition.Description);
+		EntryObject->SetStringField(TEXT("category"), Definition.Category);
+#endif
+		EntryObject->SetField(TEXT("key_type"), MakeBlackboardKeyTypeJsonValue(Definition));
+		return MakeShared<FJsonValueObject>(EntryObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeBlackboardKeysJsonValue(const TArray<FUnrealAssistantBlackboardKeyDefinition>& Definitions, const int32 FirstLocalKeyId)
+	{
+		TArray<TSharedPtr<FJsonValue>> KeyValues;
+		KeyValues.Reserve(Definitions.Num());
+		for (int32 EntryIndex = 0; EntryIndex < Definitions.Num(); ++EntryIndex)
+		{
+			KeyValues.Add(MakeBlackboardKeyJsonValue(Definitions[EntryIndex], EntryIndex, FirstLocalKeyId + EntryIndex));
+		}
+
+		return MakeShared<FJsonValueArray>(KeyValues);
+	}
+
 	bool TryApplyPreviewStep(
 		const TSharedPtr<FJsonObject>& PreviewSnapshot,
 		const FUnrealAssistantBlackboardPatchStep& Step,
@@ -682,6 +1148,170 @@ namespace
 				GetCurrentRouteValue(RightSnapshot, Step.Binding)))
 			{
 				return false;
+			}
+		}
+
+		return true;
+	}
+
+	void BuildStructureDiffFromSteps(
+		const TArray<FUnrealAssistantBlackboardStructureStep>& StructureSteps,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		OutChanges.Reserve(StructureSteps.Num());
+		for (const FUnrealAssistantBlackboardStructureStep& Step : StructureSteps)
+		{
+			if (Step.RouteSpec == nullptr ||
+				UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				continue;
+			}
+
+			FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+			Change.Op = TEXT("replace");
+			Change.Path = Step.RouteSpec->Path;
+			Change.Before = UnrealAssistant::Patching::CloneJsonValue(Step.OldValue);
+			Change.After = UnrealAssistant::Patching::CloneJsonValue(Step.NewValue);
+		}
+	}
+
+	bool TryGenerateStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantBlackboardStructureStep>& StructureSteps,
+		TSharedPtr<FJsonObject>& OutPreviewSnapshot,
+		FString& OutReason)
+	{
+		OutPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(BeforeSnapshot);
+		if (!OutPreviewSnapshot.IsValid())
+		{
+			OutReason = TEXT("BlackboardData preview snapshot is invalid.");
+			return false;
+		}
+
+		for (const FUnrealAssistantBlackboardStructureStep& Step : StructureSteps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				OutReason = TEXT("BlackboardData structure step is missing route metadata.");
+				return false;
+			}
+
+			OutPreviewSnapshot->SetField(Step.RouteSpec->RootField, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+		}
+
+		return true;
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& ActualSnapshot,
+		const TArray<FUnrealAssistantBlackboardStructureStep>& StructureSteps)
+	{
+		for (const FUnrealAssistantBlackboardStructureStep& Step : StructureSteps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				return false;
+			}
+
+			switch (Step.RouteSpec->Kind)
+			{
+			case EBlackboardStructureKind::Keys:
+			{
+				TArray<FUnrealAssistantBlackboardKeyDefinition> LiveDefinitions;
+				if (!TryReadKeyDefinitionsFromSnapshotValue(GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec), LiveDefinitions) ||
+					!AreBlackboardKeyDefinitionsEquivalent(Step.Keys, LiveDefinitions))
+				{
+					return false;
+				}
+				break;
+			}
+
+			default:
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantBlackboardStructureStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TSet<FString> SeenPaths;
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("BlackboardData structure route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					BlackboardDataStructurePatchHint));
+				return false;
+			}
+
+			const FString NormalizedPath = NormalizePatchPath(Operation.Path);
+			if (SeenPaths.Contains(NormalizedPath))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_REQUEST"),
+					FString::Printf(TEXT("BlackboardData exact route '%s' appears more than once in the same request."), *NormalizedPath),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					BlackboardDataStructurePatchHint));
+				return false;
+			}
+			SeenPaths.Add(NormalizedPath);
+
+			const FBlackboardStructureRouteSpec* RouteSpec = FindStructureRouteSpec(NormalizedPath);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					TEXT("BlackboardData structure routes currently support only exact /keys."),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					BlackboardDataStructurePatchHint));
+				return false;
+			}
+
+			FUnrealAssistantBlackboardStructureStep& Step = OutSteps.AddDefaulted_GetRef();
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString ParseReason;
+			if (!TryBuildBlackboardKeyDefinitionsFromValue(Operation.Value, Step.Keys, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_VALUE"),
+					ParseReason,
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					BlackboardDataStructurePatchHint));
+				return false;
+			}
+
+			const int32 FirstLocalKeyId = GetSnapshotFirstLocalKeyId(BeforeSnapshot);
+			Step.NewValue = MakeBlackboardKeysJsonValue(Step.Keys, FirstLocalKeyId);
+
+			TArray<FUnrealAssistantBlackboardKeyDefinition> CurrentDefinitions;
+			if (TryReadKeyDefinitionsFromSnapshotValue(Step.OldValue, CurrentDefinitions) &&
+				AreBlackboardKeyDefinitionsEquivalent(CurrentDefinitions, Step.Keys))
+			{
+				OutWarnings.Add(TEXT("Patch '/keys' does not change the current BlackboardData key block and was skipped."));
+				OutSteps.Pop();
+				continue;
 			}
 		}
 
@@ -799,6 +1429,122 @@ namespace
 			return false;
 		}
 
+		return true;
+	}
+
+	bool TryApplyKeyTypePropertySpecs(
+		UBlackboardKeyType* KeyType,
+		const TArray<FUnrealAssistantBlackboardKeyTypePropertySpec>& PropertySpecs,
+		FString& OutReason)
+	{
+		if (KeyType == nullptr)
+		{
+			OutReason = TEXT("Blackboard key_type object is null.");
+			return false;
+		}
+
+		KeyType->Modify();
+		for (const FUnrealAssistantBlackboardKeyTypePropertySpec& PropertySpec : PropertySpecs)
+		{
+			FProperty* LiveProperty = nullptr;
+			if (!TryResolveObjectPropertyBinding(KeyType, PropertySpec.PropertyName, LiveProperty, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Blackboard key_type property '%s' is invalid. %s"), *PropertySpec.PropertyName, *OutReason);
+				return false;
+			}
+
+			FPropertyChangedEvent PropertyChangedEvent(LiveProperty, EPropertyChangeType::ValueSet);
+			KeyType->PreEditChange(LiveProperty);
+
+			void* ValuePtr = LiveProperty->ContainerPtrToValuePtr<void>(KeyType);
+			if (!TryApplyReflectedPropertyValue(LiveProperty, ValuePtr, PropertySpec.CanonicalValue, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Unable to apply blackboard key_type property '%s'. %s"), *PropertySpec.PropertyName, *OutReason);
+				return false;
+			}
+
+			KeyType->PostEditChangeProperty(PropertyChangedEvent);
+		}
+
+		return true;
+	}
+
+	bool TryApplyStructureSteps(
+		UBlackboardData* BlackboardData,
+		const TArray<FUnrealAssistantBlackboardStructureStep>& StructureSteps,
+		FString& OutReason)
+	{
+		if (BlackboardData == nullptr)
+		{
+			OutReason = TEXT("BlackboardData is null.");
+			return false;
+		}
+
+		BlackboardData->Modify();
+		BlackboardData->PreEditChange(nullptr);
+
+		for (const FUnrealAssistantBlackboardStructureStep& Step : StructureSteps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				OutReason = TEXT("BlackboardData structure step is missing route metadata.");
+				return false;
+			}
+
+			switch (Step.RouteSpec->Kind)
+			{
+			case EBlackboardStructureKind::Keys:
+			{
+				BlackboardData->Keys.Reset(Step.Keys.Num());
+				for (const FUnrealAssistantBlackboardKeyDefinition& Definition : Step.Keys)
+				{
+					if (Definition.KeyTypeClass == nullptr)
+					{
+						OutReason = FString::Printf(TEXT("Blackboard key '%s' has no resolved key_type.class."), *Definition.Name);
+						return false;
+					}
+
+					FBlackboardEntry Entry;
+					Entry.EntryName = FName(*Definition.Name);
+					Entry.bInstanceSynced = Definition.bInstanceSynced ? 1 : 0;
+#if WITH_EDITORONLY_DATA
+					Entry.EntryDescription = Definition.Description;
+					Entry.EntryCategory = FName(*Definition.Category);
+#endif
+
+					UBlackboardKeyType* KeyType = NewObject<UBlackboardKeyType>(
+						BlackboardData,
+						Definition.KeyTypeClass,
+						NAME_None,
+						RF_Transactional);
+					if (KeyType == nullptr)
+					{
+						OutReason = FString::Printf(TEXT("Failed to instantiate blackboard key_type '%s' for key '%s'."), *Definition.KeyTypeClass->GetPathName(), *Definition.Name);
+						return false;
+					}
+
+					if (!TryApplyKeyTypePropertySpecs(KeyType, Definition.KeyTypeProperties, OutReason))
+					{
+						return false;
+					}
+
+					Entry.KeyType = KeyType;
+					BlackboardData->Keys.Add(MoveTemp(Entry));
+				}
+				break;
+			}
+
+			default:
+				OutReason = TEXT("Unsupported BlackboardData structure route kind.");
+				return false;
+			}
+		}
+
+		BlackboardData->UpdateIfHasSynchronizedKeys();
+		BlackboardData->UpdateParentKeys();
+		BlackboardData->UpdateKeyIDs();
+		BlackboardData->PostEditChange();
+		BlackboardData->MarkPackageDirty();
 		return true;
 	}
 
@@ -982,6 +1728,99 @@ namespace
 
 		return true;
 	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UBlackboardData* BlackboardData,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, BlackboardData, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantBlackboardStructureStep> StructureSteps;
+		if (!BuildStructurePatchPlan(AssetData, OutResult.BeforeSnapshot, PatchOperations, StructureSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		FString PreviewReason;
+		if (!TryGenerateStructurePreviewSnapshot(OutResult.BeforeSnapshot, StructureSteps, OutResult.AfterPreviewSnapshot, PreviewReason))
+		{
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), PreviewReason, AssetData.PackageName.ToString(), TEXT("preview"), BlackboardDataStructurePatchHint));
+			return false;
+		}
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromSteps(StructureSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("BlackboardData assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save BlackboardData assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective BlackboardData structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(BlackboardData, StructureSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), BlackboardDataStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(BlackboardData, TEXT("BlackboardData"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("BlackboardData auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, BlackboardData, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(OutResult.AfterSnapshot, StructureSteps))
+		{
+			OutResult.Warnings.Add(TEXT("Live BlackboardData structure result differs from the dry-run preview snapshot after save."));
+		}
+
+		return true;
+	}
 }
 
 bool FUnrealAssistantBlackboardDataWriter::ExecutePatch(
@@ -995,5 +1834,37 @@ bool FUnrealAssistantBlackboardDataWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasPropertyOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasPropertyOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add(MakePatchError(
+			TEXT("INVALID_REQUEST"),
+			TEXT("BlackboardData Layer 2 exact /keys requests must currently be sent separately from BlackboardData Layer 1 routes under /keys/<key>/description|category|instance_synced|key_type/properties/<field>."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			BlackboardDataStructurePatchHint));
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, BlackboardData, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, BlackboardData, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }
