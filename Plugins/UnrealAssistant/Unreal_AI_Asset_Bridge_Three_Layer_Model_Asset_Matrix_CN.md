@@ -311,8 +311,10 @@
 - 第 1 层真实内容：`WorldSettings`、GameMode 引用、重力、`WorldToMeters`、已有 Streaming Level 的普通配置字段。
 - 第 2 层真实内容：Streaming Level 集合、顺序、加载关系；如果后续扩展 Actor 放置/重排，也应归第 2 层。
 - 第 3 层真实内容：地图包底层序列化数据、BSP/Model 数据、World Partition 派生数据、构建缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/world_settings`、`/streaming_levels`，`can_patch=false`。
-- 未初始化项与原因：World 一旦开放写入，风险很高，所以必须先把“只开放 WorldSettings 与 StreamingLevel 结构，不碰地图底层包数据”这件事彻底做成代码规则。
+- 截至 `2026-03-27` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 已对齐为 `/world_settings`、`/streaming_levels`，`can_patch=true`；Layer 1 writer、exact `/streaming_levels` 的 Layer 2 structure writer、按层审计摘要与结构级回滚都已接通，真实烟测已覆盖 exact `/streaming_levels` 的完整数组替换与 Layer 1 混发拒绝。
+- 当前 Layer 1 已执行路由：`/world_settings/world_to_meters`、`/world_settings/enable_world_bounds_checks`、`/world_settings/kill_z`、`/world_settings/global_gravity_set`、`/world_settings/world_gravity_z`、`/world_settings/default_game_mode`、`/streaming_levels/<level>/properties/should_be_loaded`、`/streaming_levels/<level>/properties/should_be_visible`、`/streaming_levels/<level>/properties/should_be_visible_in_editor`、`/streaming_levels/<level>/properties/level_transform`。
+- 当前 Layer 2 已执行路由：exact `/streaming_levels`。该路由按完整 `streaming_levels` 数组替换执行，会按 `package_name` canonicalize，并在引用现有 World 资产时物化新增 `ULevelStreamingDynamic`；exact `/streaming_levels` 必须与 Layer 1 `/world_settings/...`、`/streaming_levels/<level>/properties/...` 分开发送。
+- 未初始化项与原因：Actor 放置/重排、World Partition 深层结构、地图包底层序列化数据、BSP/Model 数据与构建缓存继续严格留在 Layer 2 之外或 Layer 3 硬阻断区；`defaults` 中的 `level_count`、`streaming_level_count`、`current_level` 继续作为导出摘要自动更新，不开放独立写入。
 
 ### `PhysicsAsset`
 
@@ -461,7 +463,7 @@
 
 截至 `2026-03-27`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`BlackboardData`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`InputAction`、`InputMappingContext`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`BlackboardData`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`InputAction`、`InputMappingContext`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`World`。
 - 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
@@ -504,6 +506,8 @@
 - `StaticMesh` Layer 2：exact `/sockets`、exact `/material_slots`、exact `/collision` 已接通并完成真实烟测闭环；三条结构根分别按完整 socket 数组、完整 material slot 数组与完整 simple collision 对象替换执行，且必须与 Layer 1 `/defaults`、`/material_slots/<slot>/material`、`/sockets/<socket>/...`、`/collision/...` 分开发送。
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `SkeletalMesh` Layer 2：exact `/sockets`、exact `/material_slots` 已接通并完成真实烟测闭环；两条结构根分别按完整 mesh-owned socket 数组与完整 material slot 数组替换执行，exact `/sockets` 会按名字 canonicalize，exact `/material_slots` 保留 slot 顺序并要求 render section 覆盖唯一完整，且必须与 Layer 1 `/bounds`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/...` 分开发送。
+- `World` Layer 1：`/world_settings/world_to_meters`、`/world_settings/enable_world_bounds_checks`、`/world_settings/kill_z`、`/world_settings/global_gravity_set`、`/world_settings/world_gravity_z`、`/world_settings/default_game_mode`、`/streaming_levels/<level>/properties/should_be_loaded`、`/streaming_levels/<level>/properties/should_be_visible`、`/streaming_levels/<level>/properties/should_be_visible_in_editor`、`/streaming_levels/<level>/properties/level_transform`。
+- `World` Layer 2：exact `/streaming_levels` 已接通并完成真实烟测闭环；该结构根按完整 streaming level 数组替换执行，会按 `package_name` canonicalize、在引用现有 World 资产时物化新增 `ULevelStreamingDynamic`，并且必须与 Layer 1 `/world_settings/...`、`/streaming_levels/<level>/properties/...` 分开发送。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
 - `PhysicsAsset` Layer 2：exact `/bodies`、exact `/constraints` 已接通并完成真实烟测闭环；两条结构根分别按完整 body 数组与完整 constraint 数组替换执行，exact `/bodies` 会按 body 名 canonicalize 并强制保持 primitive count 摘要一致，exact `/constraints` 会按 `name + child_bone + parent_bone` canonicalize 并要求最终约束只引用最终 `/bodies` 内仍存在的 body，且必须与 Layer 1 `/bodies/<body>/...`、`/constraints/<constraint>/...` 分开发送。
 - `Skeleton` Layer 1：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
@@ -520,8 +524,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；主线 declaration-only 收口资产已顺延到：`World`。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData`、`InputAction`、`InputMappingContext`、`StaticMesh`、`SkeletalMesh` 与 `PhysicsAsset` 都已完成本轮正式收口，后续工作重点顺延到 `World`。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；`ControlRigBlueprint` 的 exact `/modules/references` 也因项目内缺少合法 `ModularRig` 样本而继续保留 live 补测。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`World` 已补齐最后一个主线 Layer 2 正式收口，剩余工作主要集中在 `NiagaraSystem /emitters` 这类继续明确保留 declaration-only 的复杂结构面，以及缺少合法样本的 live 补测项。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展
@@ -647,9 +651,9 @@
 当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
 - 全部目标资产都已经进入三层模型声明范围。
-- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / BlackboardData / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat / CurveLinearColor / MaterialParameterCollection / InputAction / InputMappingContext / StaticMesh / SkeletalMesh / PhysicsAsset` 等资产都已进入“部分可执行”阶段。
+- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / BlackboardData / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat / CurveLinearColor / MaterialParameterCollection / InputAction / InputMappingContext / StaticMesh / SkeletalMesh / PhysicsAsset / World` 等资产都已进入“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData`、`InputAction`、`InputMappingContext`、`StaticMesh`、`SkeletalMesh` 与 `PhysicsAsset` 都已完成正式收口，当前顺延到第八批 `World`，随后继续推进第八批世界结构面。
+- 目前主线集合型结构资产的 Layer 2 writer 已全部完成正式收口；剩余仅有 `NiagaraSystem /emitters` 等明确保留 declaration-only 的复杂结构面，以及 `StateTree /evaluators`、`ControlRigBlueprint /modules/references` 两项因缺少合法样本而保留的 live 补测。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

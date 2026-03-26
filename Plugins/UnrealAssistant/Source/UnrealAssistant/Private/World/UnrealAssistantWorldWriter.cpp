@@ -1,5 +1,7 @@
 #include "World/UnrealAssistantWorldWriter.h"
 
+#include "World/UnrealAssistantWorldStructureWriter.h"
+
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -1204,5 +1206,44 @@ bool FUnrealAssistantWorldWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (UnrealAssistant::WorldStructure::HasExactStructureRoute(Operation.Path))
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasPropertyOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasPropertyOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("World Layer 2 exact collection requests under /streaming_levels must currently be sent separately from World Layer 1 /world_settings/... and /streaming_levels/<level>/properties/... routes."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			UnrealAssistant::WorldStructure::GetStructurePatchHint()
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return UnrealAssistant::WorldStructure::ExecutePatch(
+			AssetData,
+			World,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoSave,
+			OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, World, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

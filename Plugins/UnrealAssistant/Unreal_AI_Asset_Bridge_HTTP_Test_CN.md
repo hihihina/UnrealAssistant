@@ -174,6 +174,7 @@
 | TC-061 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StaticMesh Layer 2 exact `/sockets`、exact `/material_slots`、exact `/collision` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
 | TC-062 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 SkeletalMesh Layer 2 exact `/sockets`、exact `/material_slots` 写能力闭环，并记录 preview 计数字段对齐修正与 Layer 1 路由混发拒绝 | 通过 |
 | TC-063 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 PhysicsAsset Layer 2 exact `/bodies`、exact `/constraints` 写能力闭环，并记录数组 canonicalize 约束、body/constraint 引用约束与 Layer 1 路由混发拒绝 | 通过 |
+| TC-064 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 World Layer 2 exact `/streaming_levels` 写能力闭环，并记录 smoke 基线刷新、`package_name` canonicalize 与 Layer 1 路由混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3763,3 +3764,70 @@ Invoke-RestMethod -Method Post `
 - exact `/bodies` 与 exact `/constraints` 已全部具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`PhysicsAsset` 已从“Layer 1 可执行”推进到“Layer 2 active”
 - `PhysicsAsset` 当前正式收口的 Layer 2 contract 是 exact `/bodies`、exact `/constraints`；exact `/bodies` 只复用已物化 body setup、按 body 名 canonicalize 并强制保持 primitive count 摘要一致，exact `/constraints` 只复用已物化 constraint template、按 `name + child_bone + parent_bone` canonicalize，并要求最终约束只引用最终 `/bodies` 内仍存在的 body
 - 这两条 exact Layer 2 结构根必须与 Layer 1 `/bodies/<body>/...`、`/constraints/<constraint>/...` 分开发送，混发会被显式拒绝
+
+### 5.35Y `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`World` Layer 2 exact `/streaming_levels` 写能力验证
+
+测试时间：
+
+- `2026-03-27 01:24:43 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/streaming_levels`
+
+测试目的：
+
+- 完成 `World` Layer 2 contract 的正式结构写回路由，并验证 exact `/streaming_levels` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `World` 的 Layer 2 contract 收口为“streaming level 集合可整体替换，且 exact 结构路由必须与 Layer 1 `/world_settings/...`、`/streaming_levels/<level>/properties/...` 分开发送”
+- 验证 smoke 基线刷新逻辑可稳定重建 `2` 个 streaming levels，并确认完整数组替换会同步覆盖成员集合、load/visibility flags 与 level transform
+
+执行步骤：
+
+- 编译最新插件模块后，以后台无头编辑器启动 `UnrealAssistant.CreateWorldSmoke`，先把 `/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke` 的 smoke 基线固定到 persistent world + `W_UnrealAssistantSmoke_SubA` / `W_UnrealAssistantSmoke_SubB` 两个 streaming levels
+- 使用已加载新模块的后台编辑器会话，对 `/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 Layer 2 路由激活并记录 smoke 基线
+- 对 exact `/streaming_levels` 发起结构烟测：先执行根级 `dry_run=true`，将两条 baseline streaming levels 替换为“仅保留 `W_UnrealAssistantSmoke_SubB`，同时改写其 `should_be_loaded|should_be_visible|should_be_visible_in_editor = true` 与 transform”
+- dry-run 后再次导出，确认 live 资产仍保持 `2` 个 streaming levels 的基线不变
+- 再执行正式 `apply_patch`，随后执行 `get_audit(include_snapshots=true)`，确认结构 diff 与按层摘要稳定落在 `layer_2`
+- 执行 `revert_audit` 并再次导出，确认 `SubA + SubB` 两条 streaming levels、计数字段与 baseline flags/transform 全部恢复
+- 额外补一条混发拒绝验证：在同一次 `apply_patch` 中同时提交 exact `/streaming_levels` 与 Layer 1 `/world_settings/world_to_meters`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/world_settings, /streaming_levels]`
+- `inspect_asset.declared_patch_roots = [/world_settings, /streaming_levels]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/streaming_levels]`
+- 基线导出结构抽样：`level_count = 3`、`streaming_level_count = 2`；`streaming_levels = [W_UnrealAssistantSmoke_SubA, W_UnrealAssistantSmoke_SubB]`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
+- `dry_run.result.layer_summary.layers[layer_2].changed_paths = [/streaming_levels]`
+- dry-run 后再次导出确认 live 未变：仍为 `level_count = 3`、`streaming_level_count = 2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = c1cfb4a5-4790-65f7-6036-74beb26e6fe4`
+- 正式写回后的结构抽样：`level_count = 2`、`streaming_level_count = 1`；仅保留 `W_UnrealAssistantSmoke_SubB`，且其 `should_be_loaded = true`、`should_be_visible = true`、`should_be_visible_in_editor = true`、`level_transform.location = (-120, 85, 25)`、`rotation.yaw = -5`、`scale.x = 1.05`
+- `get_audit.success = true`
+- `get_audit.result.count = 1`
+- `get_audit.result.items[0].diff.changes[*].path = [/streaming_levels]`
+- `get_audit.result.items[0].diff.changes[*].layer_id = [layer_2]`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit.success = true`
+- `revert_audit.warnings = []`
+- `revert_audit.result.audit_id = 284da612-44cb-e28e-f538-37ae10b05aa9`
+- `revert_audit.result.source_audit_id = c1cfb4a5-4790-65f7-6036-74beb26e6fe4`
+- 回滚后的再次导出结果恢复到基线：`level_count = 3`、`streaming_level_count = 2`，且 `W_UnrealAssistantSmoke_SubA` / `W_UnrealAssistantSmoke_SubB` 的 baseline flags 与 transform 全部恢复
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+- 混发拒绝信息明确要求 exact `/streaming_levels` 与 Layer 1 `/world_settings/...`、`/streaming_levels/<level>/properties/...` 分开发送
+
+结论：
+
+- exact `/streaming_levels` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`World` 已从“结构范围已定义”推进到“Layer 2 active”
+- `World` 当前正式收口的 Layer 2 contract 是 exact `/streaming_levels`；该路由按完整数组替换执行、按 `package_name` canonicalize，并在引用现有 World 资产时物化新增 `ULevelStreamingDynamic`
+- exact `/streaming_levels` 必须与 Layer 1 `/world_settings/...`、`/streaming_levels/<level>/properties/...` 分开发送，混发会被显式拒绝

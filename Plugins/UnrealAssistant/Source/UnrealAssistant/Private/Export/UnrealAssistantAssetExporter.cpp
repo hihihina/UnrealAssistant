@@ -2005,18 +2005,19 @@ namespace
 					TEXT("World now has a live layer-1 writer for persisted world_settings fields and existing streaming-level property routes.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("streaming level add/remove/update"),
-						TEXT("streaming level ordering"),
-						TEXT("streaming load relationships"),
-						TEXT("future actor placement and reorder structure")
+						TEXT("streaming level membership"),
+						TEXT("streaming level load and visibility flags"),
+						TEXT("streaming level transforms")
 					},
 					{
 						TEXT("/streaming_levels")
 					},
-					{},
-					TEXT("World structural editing remains declaration-only until the dedicated writer exists.")
+					{
+						TEXT("/streaming_levels")
+					},
+					TEXT("World Layer 2 now executes exact /streaming_levels full-array replacement over the exported streaming-level collection. exact /streaming_levels is canonicalized by package_name, newly added references are materialized as ULevelStreamingDynamic, and this exact route must be sent separately from Layer 1 routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2026,7 +2027,7 @@ namespace
 						TEXT("build caches")
 					})
 			},
-			TEXT("World now has an executable layer-1 writer for persisted world_settings fields and existing streaming-level properties while streaming-level structure remains declaration-only.")
+			TEXT("World now has executable Layer 1 property writers plus an exact Layer 2 /streaming_levels structure writer for the exported streaming-level collection.")
 		);
 	}
 

@@ -16,10 +16,14 @@
 #include "ControlRigBlueprint.h"
 #include "Curves/CurveFloat.h"
 #include "Curves/CurveLinearColor.h"
+#include "EditorLevelUtils.h"
+#include "Engine/LevelStreamingDynamic.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSocket.h"
+#include "Engine/World.h"
+#include "FileHelpers.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "LevelSequence.h"
@@ -118,6 +122,12 @@ namespace
 	constexpr const TCHAR* PhysicsAssetPackagePath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke");
 	constexpr const TCHAR* PhysicsAssetObjectPath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke.PA_UnrealAssistantSmoke");
 	constexpr const TCHAR* PhysicsAssetSourceObjectPath = TEXT("/Game/Characters/Mannequins/Rigs/PA_Mannequin.PA_Mannequin");
+	constexpr const TCHAR* WorldSmokePackagePath = TEXT("/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke");
+	constexpr const TCHAR* WorldSmokeObjectPath = TEXT("/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke.W_UnrealAssistantSmoke");
+	constexpr const TCHAR* WorldSmokeSubLevelAPackagePath = TEXT("/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke_SubA");
+	constexpr const TCHAR* WorldSmokeSubLevelAObjectPath = TEXT("/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke_SubA.W_UnrealAssistantSmoke_SubA");
+	constexpr const TCHAR* WorldSmokeSubLevelBPackagePath = TEXT("/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke_SubB");
+	constexpr const TCHAR* WorldSmokeSubLevelBObjectPath = TEXT("/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke_SubB.W_UnrealAssistantSmoke_SubB");
 	constexpr const TCHAR* SkeletonPackagePath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletonObjectPath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke.SKEL_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletonSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin");
@@ -2123,6 +2133,170 @@ namespace
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
+	UWorld* LoadOrCreateWorldSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		UWorld* World = LoadObject<UWorld>(nullptr, WorldSmokeObjectPath);
+		if (World == nullptr)
+		{
+			UWorld* NewWorld = UEditorLoadingAndSavingUtils::NewBlankMap(false);
+			if (NewWorld == nullptr)
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate a blank World smoke map."));
+				return nullptr;
+			}
+
+			if (!UEditorLoadingAndSavingUtils::SaveMap(NewWorld, WorldSmokePackagePath))
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save World smoke map '%s'."), WorldSmokePackagePath);
+				return nullptr;
+			}
+
+			bOutCreated = true;
+		}
+
+		World = UEditorLoadingAndSavingUtils::LoadMap(WorldSmokePackagePath);
+		if (World == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load World smoke asset '%s'."), WorldSmokeObjectPath);
+			return nullptr;
+		}
+
+		return World;
+	}
+
+	bool EnsureWorldSmokeSubLevelAssetExists(const TCHAR* LevelObjectPath, const TCHAR* LevelPackagePath)
+	{
+		if (LoadObject<UWorld>(nullptr, LevelObjectPath) != nullptr)
+		{
+			return true;
+		}
+
+		UWorld* NewLevelWorld = UEditorLoadingAndSavingUtils::NewBlankMap(false);
+		if (NewLevelWorld == nullptr)
+		{
+			return false;
+		}
+
+		return UEditorLoadingAndSavingUtils::SaveMap(NewLevelWorld, LevelPackagePath);
+	}
+
+	ULevelStreaming* AddWorldSmokeSubLevel(
+		UWorld* World,
+		const TCHAR* LevelPackagePath,
+		const FTransform& Transform)
+	{
+		if (World == nullptr)
+		{
+			return nullptr;
+		}
+
+		return UEditorLevelUtils::AddLevelToWorld(World, LevelPackagePath, ULevelStreamingDynamic::StaticClass(), Transform);
+	}
+
+	void ConfigureWorldSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		if (LoadOrCreateWorldSmokeAsset(bCreatedAsset) == nullptr)
+		{
+			return;
+		}
+
+		if (!EnsureWorldSmokeSubLevelAssetExists(WorldSmokeSubLevelAObjectPath, WorldSmokeSubLevelAPackagePath)
+			|| !EnsureWorldSmokeSubLevelAssetExists(WorldSmokeSubLevelBObjectPath, WorldSmokeSubLevelBPackagePath))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to materialize one or more World smoke sublevel assets."));
+			return;
+		}
+
+		UWorld* World = UEditorLoadingAndSavingUtils::LoadMap(WorldSmokePackagePath);
+		if (World == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to reload World smoke asset '%s' after preparing sublevels."), WorldSmokeObjectPath);
+			return;
+		}
+
+		TArray<ULevelStreaming*> ExistingStreamingLevels;
+		for (ULevelStreaming* StreamingLevel : World->GetStreamingLevels())
+		{
+			if (StreamingLevel != nullptr)
+			{
+				ExistingStreamingLevels.Add(StreamingLevel);
+			}
+		}
+
+		for (ULevelStreaming* StreamingLevel : ExistingStreamingLevels)
+		{
+			if (StreamingLevel == nullptr)
+			{
+				continue;
+			}
+
+			if (ULevel* LoadedLevel = StreamingLevel->GetLoadedLevel())
+			{
+				if (!UEditorLevelUtils::RemoveLevelFromWorld(LoadedLevel, false, false))
+				{
+					UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to remove existing World smoke streaming level '%s'."), *StreamingLevel->GetWorldAssetPackageName());
+					return;
+				}
+			}
+			else
+			{
+				StreamingLevel->MarkAsGarbage();
+				World->RemoveStreamingLevel(StreamingLevel);
+			}
+		}
+
+		World->RefreshStreamingLevels();
+
+		const FTransform LevelATransform(FRotator(0.0f, 15.0f, 0.0f), FVector(100.0f, 0.0f, 0.0f), FVector(1.0f, 1.0f, 1.0f));
+		const FTransform LevelBTransform(FRotator(0.0f, -30.0f, 0.0f), FVector(-240.0f, 20.0f, 0.0f), FVector(1.2f, 1.0f, 1.0f));
+
+		ULevelStreaming* StreamingLevelA = AddWorldSmokeSubLevel(World, WorldSmokeSubLevelAPackagePath, LevelATransform);
+		ULevelStreaming* StreamingLevelB = AddWorldSmokeSubLevel(World, WorldSmokeSubLevelBPackagePath, LevelBTransform);
+		if (StreamingLevelA == nullptr || StreamingLevelB == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to add one or more World smoke streaming levels to the persistent world."));
+			return;
+		}
+
+		auto ConfigureStreamingLevel = [](ULevelStreaming* StreamingLevel, bool bShouldBeLoaded, bool bShouldBeVisible, bool bShouldBeVisibleInEditor, const FTransform& Transform)
+		{
+			if (StreamingLevel == nullptr)
+			{
+				return;
+			}
+
+			StreamingLevel->Modify();
+			StreamingLevel->SetShouldBeLoaded(bShouldBeLoaded);
+			StreamingLevel->SetShouldBeVisible(bShouldBeVisible);
+#if WITH_EDITOR
+			StreamingLevel->SetShouldBeVisibleInEditor(bShouldBeVisibleInEditor);
+#endif
+			StreamingLevel->LevelTransform = Transform;
+			StreamingLevel->MarkPackageDirty();
+		};
+
+		World->Modify();
+		ConfigureStreamingLevel(StreamingLevelA, true, true, true, LevelATransform);
+		ConfigureStreamingLevel(StreamingLevelB, false, false, false, LevelBTransform);
+		World->MarkPackageDirty();
+
+		if (!UEditorLoadingAndSavingUtils::SaveMap(World, WorldSmokePackagePath))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save World smoke asset '%s'."), WorldSmokePackagePath);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("World smoke asset ready: %s (%s)"),
+			WorldSmokeObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
 	USkeleton* LoadOrCreateSkeletonSmokeAsset(bool& bOutCreated)
 	{
 		bOutCreated = false;
@@ -2654,6 +2828,11 @@ namespace
 		TEXT("UnrealAssistant.CreatePhysicsAssetSmoke"),
 		TEXT("Create or refresh a PhysicsAsset smoke asset for Layer 2 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigurePhysicsAssetSmokeAsset));
+
+	FAutoConsoleCommand CreateWorldSmokeCommand(
+		TEXT("UnrealAssistant.CreateWorldSmoke"),
+		TEXT("Create or refresh a World smoke asset for Layer 2 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureWorldSmokeAsset));
 
 	FAutoConsoleCommand CreateSkeletonSmokeCommand(
 		TEXT("UnrealAssistant.CreateSkeletonSmoke"),
