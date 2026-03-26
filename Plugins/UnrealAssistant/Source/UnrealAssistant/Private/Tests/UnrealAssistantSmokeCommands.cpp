@@ -2652,7 +2652,7 @@ namespace
 
 	FAutoConsoleCommand CreatePhysicsAssetSmokeCommand(
 		TEXT("UnrealAssistant.CreatePhysicsAssetSmoke"),
-		TEXT("Create or refresh a PhysicsAsset smoke asset for Layer 1 validation."),
+		TEXT("Create or refresh a PhysicsAsset smoke asset for Layer 2 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigurePhysicsAssetSmokeAsset));
 
 	FAutoConsoleCommand CreateSkeletonSmokeCommand(

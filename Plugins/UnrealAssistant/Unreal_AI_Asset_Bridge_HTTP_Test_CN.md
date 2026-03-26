@@ -34,6 +34,7 @@
 - 最新增补测试：`2026-03-26 16:24:18 +08:00`
 - 最新增补测试：`2026-03-26 18:08:32 +08:00`
 - 最新增补测试：`2026-03-26 19:15:01 +08:00`
+- 最新增补测试：`2026-03-27 00:35:31 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -96,6 +97,7 @@
 - InputMappingContext 已完成 Layer 2 exact `/mappings` 写能力烟测，并确认与 Layer 1 `/defaults`、`/input_mode_filter/options`、`/mappings/<mapping>/...` 混发时会被显式拒绝
 - StaticMesh 已完成 Layer 2 exact `/sockets`、exact `/material_slots`、exact `/collision` 写能力烟测，并确认与 Layer 1 `/defaults`、`/material_slots/<slot>/material`、`/sockets/<socket>/...`、`/collision/...` 混发时会被显式拒绝
 - SkeletalMesh 已完成 Layer 2 exact `/sockets`、exact `/material_slots` 写能力烟测，并确认与 Layer 1 `/bounds`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/...` 混发时会被显式拒绝
+- PhysicsAsset 已完成 Layer 2 exact `/bodies`、exact `/constraints` 写能力烟测，并确认与 Layer 1 `/bodies/<body>/...`、`/constraints/<constraint>/...` 混发时会被显式拒绝
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
 - BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
 - StateTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -171,6 +173,7 @@
 | TC-060 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 InputMappingContext Layer 2 exact `/mappings` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
 | TC-061 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StaticMesh Layer 2 exact `/sockets`、exact `/material_slots`、exact `/collision` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
 | TC-062 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 SkeletalMesh Layer 2 exact `/sockets`、exact `/material_slots` 写能力闭环，并记录 preview 计数字段对齐修正与 Layer 1 路由混发拒绝 | 通过 |
+| TC-063 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 PhysicsAsset Layer 2 exact `/bodies`、exact `/constraints` 写能力闭环，并记录数组 canonicalize 约束、body/constraint 引用约束与 Layer 1 路由混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3693,3 +3696,70 @@ Invoke-RestMethod -Method Post `
 - exact `/sockets` 与 exact `/material_slots` 已全部具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`SkeletalMesh` 已从“Layer 1 可执行”推进到“Layer 2 active”
 - `SkeletalMesh` 当前正式收口的 Layer 2 contract 是 exact `/sockets`、exact `/material_slots`；exact `/sockets` 只允许 mesh-owned sockets 并按名字 canonicalize，exact `/material_slots` 保留 slot 顺序并要求 render section 覆盖唯一完整
 - 这两条 exact Layer 2 结构根必须与 Layer 1 `/bounds`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/...` 分开发送，混发会被显式拒绝
+
+### 5.35X `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`PhysicsAsset` Layer 2 exact `/bodies`、exact `/constraints` 写能力验证
+
+测试时间：
+
+- `2026-03-27 00:35:31 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/bodies`
+- exact `/constraints`
+
+测试目的：
+
+- 完成 `PhysicsAsset` Layer 2 contract 的正式结构写回路由，并验证 exact `/bodies`、exact `/constraints` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `PhysicsAsset` 的 Layer 2 contract 收口为“body 集合与 constraint 集合可整体替换，但只复用已物化对象并保持最终引用关系自洽”
+- 验证 exact `/bodies|/constraints` 与 Layer 1 `/bodies/<body>/...`、`/constraints/<constraint>/...` 必须严格分开发送
+
+执行步骤：
+
+- 使用已加载新模块的后台编辑器会话，对 `/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 Layer 2 路由激活并记录 smoke 基线
+- 基线由 `UnrealAssistant.CreatePhysicsAssetSmoke` 预先固定为 `22` 个 bodies、`23` 个 constraints，且 `foot_l.consider_for_bounds = true`、`spine_02.disable_collision = true`
+- 在同一 `apply_patch` 请求里同时提交 exact `/bodies` 与 exact `/constraints`：先执行根级 `dry_run=true`，再执行正式 `apply_patch`
+- 本轮结构补丁会从 `/bodies` 中移除 `hand_l`，从 `/constraints` 中移除同名 `hand_l` constraint，同时把保留条目 `foot_l.consider_for_bounds` 改为 `false`、`spine_02.disable_collision` 改为 `false`
+- dry-run 后再次导出，确认 live 资产仍保持 `22 bodies / 23 constraints` 基线不变
+- 正式写回后执行 `get_audit(include_snapshots=true)`，确认 2 条结构 diff 与按层摘要都稳定落在 `layer_2`
+- 执行 `revert_audit` 并再次导出，确认 body/constraint 集合、计数字段与保留条目字段都恢复到 smoke 基线
+- 额外补一条混发拒绝验证：在同一次 `apply_patch` 中同时提交 exact `/bodies` 与 Layer 1 `/bodies/foot_l/consider_for_bounds`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/bodies, /constraints]`
+- `inspect_asset.declared_patch_roots = [/bodies, /constraints]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/bodies, /constraints]`
+- 基线导出结构抽样：`body_count = 22`、`constraint_count = 23`；`hand_l` body 与 `hand_l` constraint 都存在；`foot_l.consider_for_bounds = true`；`spine_02.disable_collision = true`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 2`
+- `dry_run.result.after_preview_snapshot.defaults.body_count = 21`
+- `dry_run.result.after_preview_snapshot.defaults.constraint_count = 22`
+- dry-run 后再次导出确认 live 未变：仍为 `22 bodies / 23 constraints`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = ed792dcd-4613-a8ce-3b29-f69f7d928d9a`
+- 正式写回后的结构抽样：`body_count = 21`、`constraint_count = 22`；`hand_l` body 与 `hand_l` constraint 都已移除；`foot_l.consider_for_bounds = false`；`spine_02.disable_collision = false`
+- `get_audit.success = true`
+- `get_audit.result.count = 1`
+- `get_audit.result.items[0].diff.changes[*].path = [/bodies, /constraints]`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit.success = true`
+- `revert_audit.warnings = []`
+- `revert_audit.result.audit_id = 1883359c-4c16-210d-3564-0f814c6ce29e`
+- `revert_audit.result.source_audit_id = ed792dcd-4613-a8ce-3b29-f69f7d928d9a`
+- 回滚后的再次导出结果恢复到基线：`22 bodies / 23 constraints`，且 `hand_l` body、`hand_l` constraint、`foot_l.consider_for_bounds = true`、`spine_02.disable_collision = true` 全部恢复
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+- 混发拒绝信息明确要求 exact `/bodies|/constraints` 与 Layer 1 `/bodies/<body>/...`、`/constraints/<constraint>/...` 分开发送
+
+结论：
+
+- exact `/bodies` 与 exact `/constraints` 已全部具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`PhysicsAsset` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `PhysicsAsset` 当前正式收口的 Layer 2 contract 是 exact `/bodies`、exact `/constraints`；exact `/bodies` 只复用已物化 body setup、按 body 名 canonicalize 并强制保持 primitive count 摘要一致，exact `/constraints` 只复用已物化 constraint template、按 `name + child_bone + parent_bone` canonicalize，并要求最终约束只引用最终 `/bodies` 内仍存在的 body
+- 这两条 exact Layer 2 结构根必须与 Layer 1 `/bodies/<body>/...`、`/constraints/<constraint>/...` 分开发送，混发会被显式拒绝

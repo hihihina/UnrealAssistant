@@ -2071,7 +2071,7 @@ namespace
 					TEXT("PhysicsAsset now has an executable Layer 1 writer for exported body and constraint fields while collection edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("body collections"),
 						TEXT("constraint collections")
@@ -2080,8 +2080,11 @@ namespace
 						TEXT("/bodies"),
 						TEXT("/constraints")
 					},
-					{},
-					TEXT("PhysicsAsset structural editing remains declaration-only.")
+					{
+						TEXT("/bodies"),
+						TEXT("/constraints")
+					},
+					TEXT("PhysicsAsset Layer 2 now executes exact /bodies and exact /constraints full-structure replacements over materialized body/constraint objects. exact /bodies is canonicalized by body name, exact /constraints is canonicalized by name+child_bone+parent_bone, and these exact routes must be sent separately from Layer 1 property routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2090,7 +2093,7 @@ namespace
 						TEXT("runtime solver caches")
 					})
 			},
-			TEXT("PhysicsAsset now has active Layer 1 routes while body and constraint collections remain declaration-only.")
+			TEXT("PhysicsAsset now has active Layer 1 routes plus executable Layer 2 exact structure writers for body and constraint collections.")
 		);
 	}
 

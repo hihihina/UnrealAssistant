@@ -6,6 +6,7 @@
 #include "Misc/PackageName.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
+#include "Physics/UnrealAssistantPhysicsAssetStructureWriter.h"
 #include "PhysicsEngine/ConstraintInstance.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
@@ -1361,6 +1362,45 @@ bool FUnrealAssistantPhysicsAssetWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (UnrealAssistant::PhysicsAssetStructure::HasExactStructureRoute(Operation.Path))
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasPropertyOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasPropertyOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("PhysicsAsset Layer 2 exact collection requests under /bodies and /constraints must currently be sent separately from PhysicsAsset Layer 1 /bodies/<body>/... and /constraints/<constraint>/... routes."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			UnrealAssistant::PhysicsAssetStructure::GetStructurePatchHint()
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return UnrealAssistant::PhysicsAssetStructure::ExecutePatch(
+			AssetData,
+			PhysicsAsset,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoSave,
+			OutResult);
+	}
+
 	return ExecutePatchInternal(
 		AssetData,
 		PhysicsAsset,
