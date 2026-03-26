@@ -2551,7 +2551,7 @@ namespace
 					TEXT("CurveLinearColor now has a live layer-1 writer for color adjustment parameters. defaults fields such as channel_count, total_key_count, has_any_data, has_alpha_keys, time_range, and key_counts remain export-driven summaries, while per-channel curve key collections stay in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("R curve key collections"),
 						TEXT("G curve key collections"),
@@ -2564,8 +2564,13 @@ namespace
 						TEXT("/curves/b"),
 						TEXT("/curves/a")
 					},
-					{},
-					TEXT("CurveLinearColor structural editing remains declaration-only.")
+					{
+						TEXT("/curves/r"),
+						TEXT("/curves/g"),
+						TEXT("/curves/b"),
+						TEXT("/curves/a")
+					},
+					TEXT("CurveLinearColor now supports exact /curves/r, /curves/g, /curves/b, and /curves/a full-array key replacement. Send exact /curves/* separately from Layer 1 /adjustments routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2573,7 +2578,7 @@ namespace
 						TEXT("derived curve cache")
 					})
 			},
-			TEXT("CurveLinearColor now has an executable layer-1 writer while per-channel curve key editing remains declaration-only.")
+			TEXT("CurveLinearColor now has an executable layer-1 writer plus exact Layer 2 /curves/* channel key writers.")
 		);
 	}
 
@@ -3201,7 +3206,11 @@ namespace
 					TEXT("/curves/a")
 				},
 				{
-					TEXT("/adjustments")
+					TEXT("/adjustments"),
+					TEXT("/curves/r"),
+					TEXT("/curves/g"),
+					TEXT("/curves/b"),
+					TEXT("/curves/a")
 				},
 				MakeCurveLinearColorThreeLayerModel());
 		}

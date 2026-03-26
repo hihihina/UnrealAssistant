@@ -406,8 +406,8 @@
 - 第 1 层真实内容：`adjust_hue`、`adjust_saturation`、`adjust_brightness`、`adjust_brightness_curve`、`adjust_vibrance`、`adjust_min_alpha`、`adjust_max_alpha`。`defaults` 里的 `channel_count`、`total_key_count`、`has_any_data`、`has_alpha_keys`、`time_range`、`key_counts` 都是导出摘要，不进入 Layer 1 writer。
 - 第 2 层真实内容：RGBA 四条曲线的 Key 集合。
 - 第 3 层真实内容：Cook 后查表缓存、派生曲线缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/adjustments`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 `adjust_hue`、`adjust_vibrance`、`adjust_min_alpha` 的 live 写入与回滚。
-- 未初始化项与原因：`curves.r/g/b/a` 仍然属于 Layer 2 declaration-only，因为曲线 Key 集合不只是字段改值，还涉及时间点、插值、切线、权重和顺序结构；`defaults` 继续作为导出摘要由真实导出自动更新，而不是伪装成 Layer 1 可写字段。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 都是 `/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`，`can_patch=true`；Layer 1 writer、exact `/curves/*` Layer 2 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。真实烟测已覆盖 `/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke` 的 exact `/curves/r` 与 exact `/curves/a`：dry-run 稳定规划出 2 条 `layer_2` diff，正式写回后 `get_audit(include_snapshots=true)` 与 `revert_audit` 都稳定闭环。
+- 未初始化项与原因：exact `/curves/r|g|b|a` 已进入正式 Layer 2 contract，但当前按“完整 key 数组替换”执行，并要求每个 key 提供 `time`、`value`、`interp_mode`、`tangent_mode`、`tangent_weight_mode`、`arrive_tangent`、`arrive_tangent_weight`、`leave_tangent`、`leave_tangent_weight`；为兼容审计回放，也接受“含 keys 的完整 channel 对象”作为同义输入。duplicate time 会被显式拒绝，且 exact `/curves/*` 不能与 Layer 1 `/adjustments/*` 在同一次 `apply_patch` 中混发。`defaults` 继续作为导出摘要由 preview/live 自动更新，而不是独立可写路由。
 
 ---
 
@@ -457,8 +457,8 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveLinearColor`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -479,6 +479,7 @@
 - `CurveFloat` Layer 1：`/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap`。
 - `CurveFloat` Layer 2：exact `/keys` 已接通并完成真实烟测闭环；当前 contract 只接受完整 key 数组替换，且必须与 Layer 1 `/defaults/*` 分开发送。
 - `CurveLinearColor` Layer 1：`/adjustments/adjust_hue`、`/adjustments/adjust_saturation`、`/adjustments/adjust_brightness`、`/adjustments/adjust_brightness_curve`、`/adjustments/adjust_vibrance`、`/adjustments/adjust_min_alpha`、`/adjustments/adjust_max_alpha`。
+- `CurveLinearColor` Layer 2：exact `/curves/r`、`/curves/g`、`/curves/b`、`/curves/a` 已接通并完成真实烟测闭环；当前 contract 以完整 key 数组替换为主，并兼容审计回放使用的完整 channel 对象；且必须与 Layer 1 `/adjustments/*` 分开发送。
 - `MaterialParameterCollection` Layer 1：`/parameters/scalar/<parameter>/default_value`、`/parameters/vector/<parameter>/default_value`。
 - `NiagaraParameterCollection` Layer 1：`/parameters/<parameter>/default_value`。
 - `NiagaraParameterCollection` Layer 2：exact `/parameters` 已接通并完成真实烟测闭环；当前 contract 只接受稳定 primitive 参数定义类型，且必须与 `Layer 1` `/parameters/<parameter>/default_value` 分开发送。
@@ -507,8 +508,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；第五批当前剩余的 Layer 2 收口资产只剩 `CurveLinearColor`。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，`AnimSequence` 已完成 exact `/notifies` 收口，`BlendSpace`、`Skeleton` 与 `CurveFloat` 也已完成正式收口，后续工作重点顺延到 `CurveLinearColor`。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；当前主线剩余的 declaration-only 收口资产顺延到第六批的 `MaterialParameterCollection`。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，`AnimSequence` 已完成 exact `/notifies` 收口，`BlendSpace`、`Skeleton`、`CurveFloat` 与 `CurveLinearColor` 也已完成正式收口，后续工作重点顺延到 `MaterialParameterCollection`。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展
@@ -634,9 +635,9 @@
 当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
 - 全部目标资产都已经进入三层模型声明范围。
-- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat` 等资产都已进入“部分可执行”阶段。
+- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat / CurveLinearColor` 等资产都已进入“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`CurveFloat` 也已完成 exact `/keys` 收口，当前第五批只剩 `CurveLinearColor`，随后再继续推进后面的输入、网格、世界类结构面。
+- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`CurveFloat` 与 `CurveLinearColor` 也已完成正式收口，当前顺延到第六批的 `MaterialParameterCollection`，随后再继续推进后面的输入、网格、世界类结构面。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

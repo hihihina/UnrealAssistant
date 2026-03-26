@@ -31,6 +31,7 @@
 - 最新增补测试：`2026-03-26 00:37:11 +08:00`
 - 最新增补测试：`2026-03-26 10:46:46 +08:00`
 - 最新增补测试：`2026-03-26 11:17:10 +08:00`
+- 最新增补测试：`2026-03-26 16:24:18 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
@@ -87,6 +88,7 @@
 - BlendSpace 已完成 Layer 2 exact `/samples` 写能力烟测，并确认它与 Layer 1 `/defaults`、`/axis_settings` 路由混发时会被显式拒绝
 - CurveFloat 已升级为 deep_structured，并完成后台模式真实联调
 - CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
+- CurveLinearColor 已完成 Layer 2 exact `/curves/r|g|b|a` 写能力烟测，并确认与 Layer 1 `/adjustments/*` 混发时会被显式拒绝
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
 - BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
 - StateTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -155,6 +157,7 @@
 | TC-053 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BlendSpace Layer 2 exact `/samples` 写能力闭环，并记录 primitive sample contract、axis 边界约束与 Layer 1 混发拒绝 | 通过 |
 | TC-054 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Skeleton Layer 2 exact `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons` 写能力闭环，并记录与 Layer 1 socket 路由的混发拒绝 | 通过 |
 | TC-055 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 CurveFloat Layer 2 exact `/keys` 写能力闭环，并记录完整 key contract、浮点精度预览对齐与 Layer 1 混发拒绝 | 通过 |
+| TC-056 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 CurveLinearColor Layer 2 exact `/curves/r|g|b|a` 写能力闭环，并记录回滚兼容、浮点语义对齐与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3231,3 +3234,63 @@ Invoke-RestMethod -Method Post `
 - `CurveFloat` 当前正式收口的 Layer 2 contract 只有 exact `/keys`；当前 contract 只接受完整 key 结构数组，duplicate time 会被显式拒绝
 - exact `/keys` 当前按完整数组替换执行，且 writer 已通过语义比对消除了 preview/live 之间仅由浮点精度扩展造成的误告警
 - exact `/keys` 必须与 `Layer 1` 的 `/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap` 分开发送，混发会被显式拒绝
+
+### 5.35Q `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`CurveLinearColor` Layer 2 exact `/curves/r|g|b|a` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/curves/r`
+- exact `/curves/a`
+
+测试目的：
+
+- 完成 `CurveLinearColor` Layer 2 contract 的正式结构写回路由，并验证 exact `/curves/*` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `CurveLinearColor` 的 Layer 2 contract 收口为“exact `/curves/r|g|b|a` 可执行，且与 Layer 1 `/adjustments/*` 严格分开发送”
+- 修复两类闭环问题：`revert_audit` 回放完整 channel 对象时的输入兼容，以及 preview/live 仅因浮点表示扩展造成的误告警
+
+执行步骤：
+
+- 扩展 `CurveLinearColor` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 `active`，并把 `supported_patch_roots` / `declared_patch_roots` 对齐为 `/adjustments`、`/curves/r`、`/curves/g`、`/curves/b`、`/curves/a`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 先对 `/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 Layer 2 路由激活并记录基线曲线
+- 对 exact `/curves/r` 与 exact `/curves/a` 发起结构烟测：先 `apply_patch(dry_run=true)`，再正式 `apply_patch`
+- 正式写回后执行 `get_audit(include_snapshots=true)`，确认审计 diff 与按层摘要稳定落在 `layer_2`
+- 执行 `revert_audit` 并再次导出，确认曲线 key 集合恢复到 smoke 基线
+- 额外补一条混发拒绝验证：在同一次 `apply_patch` 中同时提交 exact `/curves/r` 与 `Layer 1` `/adjustments/adjust_hue`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/adjustments, /curves/r, /curves/g, /curves/b, /curves/a]`
+- `inspect_asset.declared_patch_roots = [/adjustments, /curves/r, /curves/g, /curves/b, /curves/a]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/curves/r, /curves/g, /curves/b, /curves/a]`
+- 基线导出结构抽样：`curves.r.keys = [{time=0,value=0.1}, {time=0.5,value=0.8}, {time=1,value=0.4}]`，`curves.a.keys = [{time=0,value=1.0}, {time=1,value=0.9}]`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 2`
+- `dry_run.result.preview_diff.changes[*].path = [/curves/r, /curves/a]`
+- `dry_run.result.preview_diff.changes[*].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 4d3a011e-40fa-301f-e46b-dd8b3525b7b8`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit.success = true`
+- 回滚后的再次导出结果恢复到基线：`curves.r.keys[0].value = 0.1`、`curves.r.keys[1].value = 0.8`、`curves.a.keys[1].value = 0.9`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`、`errors[0].message` 明确要求 exact `/curves/*` 与 `/adjustments/*` 分开发送
+
+结论：
+
+- exact `/curves/r|g|b|a` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`CurveLinearColor` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `CurveLinearColor` 当前正式收口的 Layer 2 contract 是 exact `/curves/r|g|b|a`；当前 contract 以完整 key 数组替换为主，并兼容审计回放使用的完整 channel 对象
+- `CurveLinearColor` writer 已通过结构语义比对消除了 preview/live 仅因浮点表示扩展造成的误告警，`apply_patch.warnings` 恢复为空数组
+- exact `/curves/*` 必须与 Layer 1 `/adjustments/*` 分开发送，混发会被显式拒绝

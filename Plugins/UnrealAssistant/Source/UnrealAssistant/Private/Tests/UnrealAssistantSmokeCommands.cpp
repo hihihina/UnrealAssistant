@@ -397,6 +397,84 @@ namespace
 		CurveAsset->AdjustVibrance = 0.30f;
 		CurveAsset->AdjustMinAlpha = 0.15f;
 		CurveAsset->AdjustMaxAlpha = 0.95f;
+
+		auto ResetChannelCurve = [](FRichCurve& Curve)
+		{
+			Curve.ClearDefaultValue();
+			Curve.PreInfinityExtrap = RCCE_Constant;
+			Curve.PostInfinityExtrap = RCCE_Constant;
+		};
+
+		auto AddLinearKey = [](TArray<FRichCurveKey>& Keys, float Time, float Value)
+		{
+			FRichCurveKey& Key = Keys.AddDefaulted_GetRef();
+			Key.Time = Time;
+			Key.Value = Value;
+			Key.InterpMode = RCIM_Linear;
+			Key.TangentMode = RCTM_Auto;
+			Key.TangentWeightMode = RCTWM_WeightedNone;
+		};
+
+		{
+			FRichCurve& ChannelCurve = CurveAsset->FloatCurves[0];
+			ResetChannelCurve(ChannelCurve);
+
+			TArray<FRichCurveKey> Keys;
+			Keys.Reserve(3);
+			AddLinearKey(Keys, 0.0f, 0.10f);
+
+			FRichCurveKey& MidKey = Keys.AddDefaulted_GetRef();
+			MidKey.Time = 0.5f;
+			MidKey.Value = 0.80f;
+			MidKey.InterpMode = RCIM_Cubic;
+			MidKey.TangentMode = RCTM_User;
+			MidKey.TangentWeightMode = RCTWM_WeightedNone;
+			MidKey.ArriveTangent = 0.30f;
+			MidKey.LeaveTangent = -0.20f;
+
+			FRichCurveKey& EndKey = Keys.AddDefaulted_GetRef();
+			EndKey.Time = 1.0f;
+			EndKey.Value = 0.40f;
+			EndKey.InterpMode = RCIM_Constant;
+			EndKey.TangentMode = RCTM_Auto;
+			EndKey.TangentWeightMode = RCTWM_WeightedNone;
+
+			ChannelCurve.SetKeys(Keys);
+		}
+
+		{
+			FRichCurve& ChannelCurve = CurveAsset->FloatCurves[1];
+			ResetChannelCurve(ChannelCurve);
+
+			TArray<FRichCurveKey> Keys;
+			Keys.Reserve(2);
+			AddLinearKey(Keys, 0.0f, 0.05f);
+			AddLinearKey(Keys, 1.0f, 0.60f);
+			ChannelCurve.SetKeys(Keys);
+		}
+
+		{
+			FRichCurve& ChannelCurve = CurveAsset->FloatCurves[2];
+			ResetChannelCurve(ChannelCurve);
+
+			TArray<FRichCurveKey> Keys;
+			Keys.Reserve(2);
+			AddLinearKey(Keys, 0.0f, 0.20f);
+			AddLinearKey(Keys, 1.0f, 1.00f);
+			ChannelCurve.SetKeys(Keys);
+		}
+
+		{
+			FRichCurve& ChannelCurve = CurveAsset->FloatCurves[3];
+			ResetChannelCurve(ChannelCurve);
+
+			TArray<FRichCurveKey> Keys;
+			Keys.Reserve(2);
+			AddLinearKey(Keys, 0.0f, 1.00f);
+			AddLinearKey(Keys, 1.0f, 0.90f);
+			ChannelCurve.SetKeys(Keys);
+		}
+
 		CurveAsset->PostEditChange();
 		CurveAsset->OnCurveChanged(CurveAsset->GetCurves());
 		CurveAsset->MarkPackageDirty();
@@ -2332,7 +2410,7 @@ namespace
 
 	FAutoConsoleCommand CreateCurveLinearColorSmokeCommand(
 		TEXT("UnrealAssistant.CreateCurveLinearColorSmoke"),
-		TEXT("Create or refresh a CurveLinearColor smoke asset for Layer 1 validation."),
+		TEXT("Create or refresh a CurveLinearColor smoke asset for Layer 2 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureCurveLinearColorSmokeAsset));
 
 	FAutoConsoleCommand CreateCurveFloatSmokeCommand(
