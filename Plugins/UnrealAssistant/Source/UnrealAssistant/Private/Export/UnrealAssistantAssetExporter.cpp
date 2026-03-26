@@ -1625,7 +1625,7 @@ namespace
 					TEXT("MaterialParameterCollection now has a live layer-1 writer for existing scalar and vector parameter default values. defaults fields such as state_id, total_parameter_count, total_vector_storage, and has_valid_uniform_buffer_struct remain export-driven summaries, while parameter add/remove/rename/reorder operations stay in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("parameter definition add/remove/update"),
 						TEXT("parameter rename"),
@@ -1634,8 +1634,10 @@ namespace
 					{
 						TEXT("/parameters")
 					},
-					{},
-					TEXT("MaterialParameterCollection structural edits are waiting on a dedicated writer.")
+					{
+						TEXT("/parameters")
+					},
+					TEXT("MaterialParameterCollection now has an exact Layer 2 /parameters writer that replaces the full exported scalar/vector parameter-definition block. Do not mix exact /parameters with Layer 1 /parameters/scalar|vector/<parameter>/default_value routes in the same request.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1643,7 +1645,7 @@ namespace
 						TEXT("compiled parameter layout cache")
 					})
 			},
-			TEXT("MaterialParameterCollection now has an executable layer-1 writer while parameter-definition structural editing remains declaration-only.")
+			TEXT("MaterialParameterCollection now has executable layer-1 default_value routes plus an exact Layer 2 /parameters writer for scalar/vector parameter-definition structure edits.")
 		);
 	}
 

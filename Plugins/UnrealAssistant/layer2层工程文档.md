@@ -83,7 +83,7 @@
   当前状态：`Layer 1 active`，`Layer 2 active`；exact `/graph/comments` 已完成结构 writer、按层审计、回滚与真实烟测闭环，参数定义集合、输入输出定义集合、函数表达式图拓扑与函数调用拓扑已收口为导出只读摘要，不再作为正式 patch contract。
 - `MaterialParameterCollection`
   `Layer 2` 内容：参数定义集合增删改、重命名、顺序调整、命名结构。
-  当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
+  当前状态：`Layer 1 active`，`Layer 2 active`；exact `/parameters` 已完成结构 writer、按层审计、回滚与真实烟测闭环，且 exact `/parameters` 与 Layer 1 `/parameters/scalar|vector/<parameter>/default_value` 混发会被显式拒绝。
 
 ### Niagara 与演出家族
 
@@ -203,6 +203,7 @@
 补充更新（`2026-03-26`）：`Skeleton` 现已完成 exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies` 与 exact `/compatible_skeletons` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证这些 exact Layer 2 结构根与 `Layer 1` `/sockets/<socket>/...` 混发会被显式拒绝为 `INVALID_REQUEST`。`Skeleton` 收口后，当前执行位置从第五批 `Skeleton` 顺延到第五批 `CurveFloat`，随后继续补完其余动画编排结构资产。
 补充更新（`2026-03-26`）：`CurveFloat` 现已完成 exact `/keys` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/keys` 与 `Layer 1` `/defaults/default_value` 混发会被显式拒绝为 `INVALID_REQUEST`。同时本轮修正了 preview/live 仅因浮点精度扩展造成的误告警，`apply_patch.warnings` 已恢复为空数组。`CurveFloat` 收口后，当前执行位置从第五批 `CurveFloat` 顺延到第五批 `CurveLinearColor`。
 补充更新（`2026-03-26`）：`CurveLinearColor` 现已完成 exact `/curves/r`、`/curves/g`、`/curves/b`、`/curves/a` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/curves/*` 与 `Layer 1` `/adjustments/*` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮同时修复了 `revert_audit` 回放时对“完整 channel 对象”输入的兼容与 preview/live 假阳性告警，`apply_patch.warnings` 已恢复为空数组。`CurveLinearColor` 收口后，当前执行位置从第五批 `CurveLinearColor` 顺延到第六批 `MaterialParameterCollection`。
+补充更新（`2026-03-26`）：`MaterialParameterCollection` 现已完成 exact `/parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/parameters` 与 `Layer 1` `/parameters/scalar|vector/<parameter>/default_value` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮同时修复了 preview/live 仅因浮点表示与派生索引字段差异导致的假阳性告警，`apply_patch.warnings` 已恢复为空数组。`MaterialParameterCollection` 收口后，当前执行位置从第六批 `MaterialParameterCollection` 顺延到第七批 `BlackboardData`。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 
@@ -222,6 +223,7 @@
 补充保留说明：`Skeleton` 当前已把 exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies` 与 exact `/compatible_skeletons` 纳入正式 Layer 2 contract，且均按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateSkeletonSmoke` 固定重置到单一 socket `SmokeSocketRoot`、单一 virtual bone `VB SmokeRootPelvis`、单一 notify `UA_SkeletonSmokeNotifyBaseline` 与单一 compatible skeleton。为避免后续返工，exact `/sockets` 当前只接受 `name`、`bone_name`、`force_always_animated` 与 `relative_transform.location|rotation|scale` 的稳定结构，exact `/virtual_bones` 只接受 `name`、`source_bone`、`target_bone` 三元组，exact `/compatible_skeletons` 使用导出同形的 Skeleton 对象路径字符串并显式拒绝自引用；同时这些 exact Layer 2 根不能与 `Layer 1` `/sockets/<socket>/...` 在同一次 `apply_patch` 里混发。
 补充保留说明：`CurveFloat` 当前已把 exact `/keys` 纳入正式 Layer 2 contract，且按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateCurveFloatSmoke` 固定重置到 3 个 key、`default_value = 0.15`、`pre_infinity_extrap = RCCE_Constant`、`post_infinity_extrap = RCCE_Linear`。为避免后续返工，exact `/keys` 当前只接受 `time`、`value`、`interp_mode`、`tangent_mode`、`tangent_weight_mode`、`arrive_tangent`、`arrive_tangent_weight`、`leave_tangent`、`leave_tangent_weight` 的完整结构，duplicate time 会被显式拒绝，且不能与 `Layer 1` 的 `/defaults/*` 在同一次 `apply_patch` 里混发。
 补充保留说明：`CurveLinearColor` 当前已把 exact `/curves/r`、`/curves/g`、`/curves/b`、`/curves/a` 纳入正式 Layer 2 contract，且按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateCurveLinearColorSmoke` 固定重置到 4 通道基线 key 集合。为避免后续返工，exact `/curves/*` 当前接受“完整 key 数组”或“含 keys 的完整 channel 对象”两种同义输入形状（以兼容审计回放），duplicate time 会被显式拒绝，且不能与 `Layer 1` 的 `/adjustments/*` 在同一次 `apply_patch` 里混发。
+补充保留说明：`MaterialParameterCollection` 当前已把 exact `/parameters` 纳入正式 Layer 2 contract，并按完整 `scalar + vector` 参数定义数组替换执行；当前 contract 要求每个条目提供稳定 `name` 与 `default_value`，`id` 可沿用导出值或由 writer 自动补全，且会显式拒绝重复 `name` 或重复 `id`。为避免后续返工，exact `/parameters` 不能与 `Layer 1` `/parameters/scalar|vector/<parameter>/default_value` 在同一次 `apply_patch` 里混发。
 
 ## 这条路线的关键原则
 

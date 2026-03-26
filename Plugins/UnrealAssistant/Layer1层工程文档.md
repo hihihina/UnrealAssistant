@@ -90,13 +90,13 @@
 - 已完成编译、inspect 复查、真实 smoke 资产创建、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke` 上 `SmokeFloat.default_value` 与 `SmokeColor.default_value` 的 live 写入与回滚。
 - 本轮同时把“typed JSON 输入”和“Niagara 导出字符串预览/审计字符串回滚”对齐了：writer 现在既支持正向用数字/对象写入，也支持逆向审计补丁按导出字符串值回滚；`defaults` 里的 `namespace`、`full_namespace`、`parameter_count`、`source_material_collection`、`has_default_instance` 继续保留为只读导出摘要，真正的 Layer 1 只开放支持类型的已有参数默认值；当前 preview/live 唯一保留的差异仍是真实 apply 后 `editor_state.is_dirty` 会变成 `true`，且项目当前 auto-save 关闭，所以 save_result 会明确返回 skipped。
-- 2026-03-24 `MaterialParameterCollection` 已完成 Layer 1 收口，`/parameters/scalar/<parameter>/default_value` 与 `/parameters/vector/<parameter>/default_value` 已接入 writer，参数定义增删改、重命名与顺序调整继续保留在 Layer 2 declaration-only。
+- 2026-03-24 `MaterialParameterCollection` 已完成 Layer 1 收口；`2026-03-26` 起 exact `/parameters` 也已完成 Layer 2 收口并进入 active。
 - 已激活路由：
   `/parameters/scalar/<parameter>/default_value`
   `/parameters/vector/<parameter>/default_value`
 - 已完成编译、inspect 复查、真实 smoke 资产创建、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke` 上 `SmokeScalar.default_value` 与 `SmokeColor.default_value` 的 live 写入与回滚。
-- 本轮同时修正了三层声明与真实导出块的错位：`defaults` 中的 `state_id`、`total_parameter_count`、`total_vector_storage`、`has_valid_uniform_buffer_struct` 继续保留为只读导出摘要，真正的 Layer 1 只开放已有参数默认值；当前 preview/live 唯一保留的差异仍是真实 apply 后 `editor_state.is_dirty` 会变成 `true`，且项目当前 auto-save 关闭，所以 save_result 会明确返回 skipped。
+- 本轮同时修正了三层声明与真实导出块的错位：`defaults` 中的 `state_id`、`total_parameter_count`、`total_vector_storage`、`has_valid_uniform_buffer_struct` 继续保留为只读导出摘要，真正的 Layer 1 只开放已有参数默认值；随后 exact `/parameters` 已在 Layer 2 正式收口，并通过结构语义比对消除了 preview/live 的假阳性告警。
 - 2026-03-24 `CurveLinearColor` 已完成 Layer 1 收口；`2026-03-26` 起 exact `/curves/r|g|b|a` 也已完成 Layer 2 收口并进入 active，不再保留为 declaration-only。
 - 已激活路由：
   `/adjustments/adjust_hue`
@@ -308,7 +308,7 @@
 -  TextureRenderTarget2D：Layer 1 已完成收口，`/defaults` 与 `/sampling` 下的安全路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；当前不需要再回头重做现有 Layer 1。
 -  CurveFloat：Layer 1 已完成收口，`/defaults` 下的事件曲线标记、默认值和前后 Infinity Extrap 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；随后 exact `/keys` 也已在 Layer 2 正式收口并完成真实烟测闭环，因此不需要回头重做现有 Layer 1。
 -  CurveLinearColor：Layer 1 已完成收口，`/adjustments` 下的色彩调整参数路由已接入 writer，并已完成真实 apply/revert 烟测；随后 exact `/curves/r|g|b|a` 也已在 Layer 2 正式收口并完成真实烟测闭环，因此不需要回头重做现有 Layer 1。
--  MaterialParameterCollection：Layer 1 已完成收口，已有 scalar/vector 参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；参数定义集合的增删改、重命名与顺序调整继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  MaterialParameterCollection：Layer 1 已完成收口，已有 scalar/vector 参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；随后 exact `/parameters` 也已在 Layer 2 正式收口并完成真实烟测闭环，因此不需要回头重做现有 Layer 1。
 -  NiagaraParameterCollection：Layer 1 已完成收口，支持类型的已有参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；参数定义集合的增删改与命名结构调整继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  StaticMesh：Layer 1 已完成收口，既有 lightmap defaults、material slot material、socket tag/transform 与 BodySetup collision 配置路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合、碰撞体集合与 section/material 映射结构继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  SkeletalMesh：Layer 1 已完成收口，既有 bounds、LOD screen size、material slot material 与 mesh-owned socket 骨骼/布尔/transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合与 material slot 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。

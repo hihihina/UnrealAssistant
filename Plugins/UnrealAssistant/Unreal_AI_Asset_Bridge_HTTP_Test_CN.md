@@ -89,6 +89,7 @@
 - CurveFloat 已升级为 deep_structured，并完成后台模式真实联调
 - CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
 - CurveLinearColor 已完成 Layer 2 exact `/curves/r|g|b|a` 写能力烟测，并确认与 Layer 1 `/adjustments/*` 混发时会被显式拒绝
+- MaterialParameterCollection 已完成 Layer 2 exact `/parameters` 写能力烟测，并确认与 Layer 1 `/parameters/scalar|vector/<parameter>/default_value` 混发时会被显式拒绝
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
 - BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
 - StateTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -158,6 +159,7 @@
 | TC-054 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Skeleton Layer 2 exact `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons` 写能力闭环，并记录与 Layer 1 socket 路由的混发拒绝 | 通过 |
 | TC-055 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 CurveFloat Layer 2 exact `/keys` 写能力闭环，并记录完整 key contract、浮点精度预览对齐与 Layer 1 混发拒绝 | 通过 |
 | TC-056 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 CurveLinearColor Layer 2 exact `/curves/r|g|b|a` 写能力闭环，并记录回滚兼容、浮点语义对齐与 Layer 1 混发拒绝 | 通过 |
+| TC-057 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialParameterCollection Layer 2 exact `/parameters` 写能力闭环，并记录浮点语义对齐与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3294,3 +3296,69 @@ Invoke-RestMethod -Method Post `
 - `CurveLinearColor` 当前正式收口的 Layer 2 contract 是 exact `/curves/r|g|b|a`；当前 contract 以完整 key 数组替换为主，并兼容审计回放使用的完整 channel 对象
 - `CurveLinearColor` writer 已通过结构语义比对消除了 preview/live 仅因浮点表示扩展造成的误告警，`apply_patch.warnings` 恢复为空数组
 - exact `/curves/*` 必须与 Layer 1 `/adjustments/*` 分开发送，混发会被显式拒绝
+
+### 5.35R `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`MaterialParameterCollection` Layer 2 exact `/parameters` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/parameters`
+
+测试目的：
+
+- 完成 `MaterialParameterCollection` Layer 2 contract 的正式结构写回路由，并验证 exact `/parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `MaterialParameterCollection` 的 Layer 2 contract 收口为“exact `/parameters` 可执行，且与 Layer 1 `/parameters/scalar|vector/<parameter>/default_value` 严格分开发送”
+- 修复 preview/live 仅因浮点表示与派生索引字段差异导致的假阳性告警，恢复 `apply_patch.warnings = []`
+
+执行步骤：
+
+- 扩展 `MaterialParameterCollection` 三层模型与 writer：将 Layer 2 从 declaration-only 提升为 `active`，并把 `supported_patch_roots` / `declared_patch_roots` 对齐为 `/parameters`
+- 为 exact `/parameters` 补齐结构语义比对：按参数定义语义（`name`、`id`、`default_value`）比对 preview/live，避免浮点表示扩展与派生索引字段导致误告警
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateMaterialParameterCollectionSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 Layer 2 路由激活并记录基线参数定义
+- 对 exact `/parameters` 发起结构烟测：先执行 `apply_patch(dry_run=true)`，再执行正式 `apply_patch`
+- 正式写回后执行 `get_audit(include_snapshots=true)`，确认审计 diff 与按层摘要稳定落在 `layer_2`
+- 执行 `revert_audit` 并再次导出，确认参数定义集合恢复到 smoke 基线
+- 额外补一条混发拒绝验证：在同一次 `apply_patch` 中同时提交 exact `/parameters` 与 Layer 1 `/parameters/scalar/SmokeScalarLive/default_value`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/parameters]`
+- `inspect_asset.declared_patch_roots = [/parameters]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/parameters]`
+- 基线导出结构抽样：`scalar = [{name=SmokeScalar, default_value=0.25}]`；`vector = [{name=SmokeColor, default_value={r=0.1,g=0.2,b=0.3,a=1.0}}]`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /parameters`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = ac3bee56-44c7-1e6e-57bc-a797d263179f`
+- 正式写回后的结构抽样：`scalar = [SmokeScalarLive, SmokeScalarExtra]`；`vector = [SmokeColorLive, SmokeTint]`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /parameters`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.warnings = []`
+- `revert_audit.result.audit_id = b9f185b0-4a29-46c5-7a70-ddb50f0be6ec`
+- `revert_audit.result.source_audit_id = ac3bee56-44c7-1e6e-57bc-a797d263179f`
+- 回滚后的再次导出结果恢复到基线：`scalar = [SmokeScalar]`、`vector = [SmokeColor]`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/parameters` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`MaterialParameterCollection` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `MaterialParameterCollection` 当前正式收口的 Layer 2 contract 是 exact `/parameters`；当前 contract 按完整 `scalar + vector` 参数定义数组替换执行
+- writer 已通过结构语义比对消除了 preview/live 的假阳性告警，`apply_patch.warnings` 与 `revert_audit.warnings` 均恢复为空数组
+- exact `/parameters` 必须与 Layer 1 `/parameters/scalar|vector/<parameter>/default_value` 分开发送，混发会被显式拒绝

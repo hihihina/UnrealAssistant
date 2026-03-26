@@ -2470,7 +2470,7 @@ namespace
 
 	FAutoConsoleCommand CreateMaterialParameterCollectionSmokeCommand(
 		TEXT("UnrealAssistant.CreateMaterialParameterCollectionSmoke"),
-		TEXT("Create or refresh a MaterialParameterCollection smoke asset for Layer 1 validation."),
+		TEXT("Create or refresh a MaterialParameterCollection smoke asset for Layer 2 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureMaterialParameterCollectionSmokeAsset));
 
 	FAutoConsoleCommand CreateNiagaraParameterCollectionSmokeCommand(
