@@ -152,6 +152,7 @@
 #include "RigVMModel/RigVMGraph.h"
 #include "RigVMModel/RigVMLink.h"
 #include "RigVMModel/RigVMVariableDescription.h"
+#include "Rendering/SkeletalMeshModel.h"
 #include "Rigs/RigHierarchy.h"
 #include "Serialization/JsonWriter.h"
 #include "StateTree.h"
@@ -706,6 +707,7 @@ namespace
 	struct FUnrealAssistantSkeletalMeshLodExport
 	{
 		int32 Index = 0;
+		int32 SectionCount = 0;
 		double ScreenSize = 0.0;
 	};
 
@@ -1933,7 +1935,7 @@ namespace
 					TEXT("SkeletalMesh now has an executable Layer 1 writer for exported bounds, LOD, material-slot, and mesh-owned socket fields.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("mesh socket collections"),
 						TEXT("section material mapping collections")
@@ -1942,8 +1944,11 @@ namespace
 						TEXT("/sockets"),
 						TEXT("/material_slots")
 					},
-					{},
-					TEXT("SkeletalMesh structural edits remain declaration-only.")
+					{
+						TEXT("/sockets"),
+						TEXT("/material_slots")
+					},
+					TEXT("SkeletalMesh Layer 2 now executes exact /sockets and exact /material_slots full-structure replacements. exact /sockets is limited to mesh-owned sockets and is canonicalized by socket name, while exact /material_slots preserves slot order and carries full section-to-slot assignments.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1954,7 +1959,7 @@ namespace
 						TEXT("import source model")
 					})
 			},
-			TEXT("SkeletalMesh now has active Layer 1 routes while structural collection edits remain declaration-only.")
+			TEXT("SkeletalMesh now has active Layer 1 routes plus executable Layer 2 exact structure writers for mesh-owned sockets and material slot collections.")
 		);
 	}
 
@@ -9233,14 +9238,48 @@ namespace
 			OutSlots.Add({
 				Material.MaterialSlotName.ToString(),
 				Material.ImportedMaterialSlotName.ToString(),
-				GetStableAssetReference(Material.MaterialInterface)
+				GetStableAssetReference(Material.MaterialInterface),
+				{}
 			});
 		}
 
-		Algo::Sort(OutSlots, [](const FUnrealAssistantMeshMaterialSlotExport& Left, const FUnrealAssistantMeshMaterialSlotExport& Right)
+		const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+		if (ImportedModel != nullptr)
 		{
-			return Left.SlotName < Right.SlotName;
-		});
+			for (int32 LodIndex = 0; LodIndex < ImportedModel->LODModels.Num(); ++LodIndex)
+			{
+				const FSkeletalMeshLODModel& LodModel = ImportedModel->LODModels[LodIndex];
+				const FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(LodIndex);
+				for (int32 SectionIndex = 0; SectionIndex < LodModel.Sections.Num(); ++SectionIndex)
+				{
+					int32 MaterialIndex = LodModel.Sections[SectionIndex].MaterialIndex;
+					if (LODInfo != nullptr
+						&& LODInfo->LODMaterialMap.IsValidIndex(SectionIndex)
+						&& LODInfo->LODMaterialMap[SectionIndex] != INDEX_NONE)
+					{
+						MaterialIndex = LODInfo->LODMaterialMap[SectionIndex];
+					}
+
+					if (!OutSlots.IsValidIndex(MaterialIndex))
+					{
+						continue;
+					}
+
+					OutSlots[MaterialIndex].Sections.Add({
+						LodIndex,
+						SectionIndex
+					});
+				}
+			}
+		}
+
+		for (FUnrealAssistantMeshMaterialSlotExport& Slot : OutSlots)
+		{
+			Algo::Sort(Slot.Sections, [](const FUnrealAssistantMeshMaterialSlotExport::FSectionReference& Left, const FUnrealAssistantMeshMaterialSlotExport::FSectionReference& Right)
+			{
+				return Left.LodIndex == Right.LodIndex ? Left.SectionIndex < Right.SectionIndex : Left.LodIndex < Right.LodIndex;
+			});
+		}
 	}
 
 	void CollectStaticMeshSockets(const UStaticMesh* StaticMesh, TArray<FUnrealAssistantStaticMeshSocketExport>& OutSockets)
@@ -9387,12 +9426,16 @@ namespace
 		}
 
 		const int32 LODCount = SkeletalMesh->GetLODNum();
+		const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
 		OutLods.Reserve(LODCount);
 		for (int32 LODIndex = 0; LODIndex < LODCount; ++LODIndex)
 		{
 			const FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(LODIndex);
 			FUnrealAssistantSkeletalMeshLodExport Export;
 			Export.Index = LODIndex;
+			Export.SectionCount = ImportedModel != nullptr && ImportedModel->LODModels.IsValidIndex(LODIndex)
+				? ImportedModel->LODModels[LODIndex].Sections.Num()
+				: 0;
 			Export.ScreenSize = LODInfo != nullptr ? LODInfo->ScreenSize.GetValue() : 0.0;
 			OutLods.Add(MoveTemp(Export));
 		}
@@ -12254,7 +12297,7 @@ namespace
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			CollectSkeletalMeshMaterialSlots(SkeletalMesh, MaterialSlots);
-			for (USkeletalMeshSocket* Socket : SkeletalMesh->GetActiveSocketList())
+			for (const TObjectPtr<USkeletalMeshSocket>& Socket : SkeletalMesh->GetMeshOnlySocketList())
 			{
 				AddSkeletalSocketExport(Socket, Sockets);
 			}
@@ -12308,6 +12351,7 @@ namespace
 			{
 				Writer->WriteObjectStart();
 				Writer->WriteValue(TEXT("index"), LOD.Index);
+				Writer->WriteValue(TEXT("section_count"), LOD.SectionCount);
 				Writer->WriteValue(TEXT("screen_size"), LOD.ScreenSize);
 				Writer->WriteObjectEnd();
 			}
@@ -12320,6 +12364,15 @@ namespace
 				Writer->WriteValue(TEXT("slot_name"), Slot.SlotName);
 				Writer->WriteValue(TEXT("imported_slot_name"), Slot.ImportedSlotName);
 				Writer->WriteValue(TEXT("material"), Slot.MaterialReference);
+				Writer->WriteArrayStart(TEXT("sections"));
+				for (const FUnrealAssistantMeshMaterialSlotExport::FSectionReference& Section : Slot.Sections)
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("lod_index"), Section.LodIndex);
+					Writer->WriteValue(TEXT("section_index"), Section.SectionIndex);
+					Writer->WriteObjectEnd();
+				}
+				Writer->WriteArrayEnd();
 				Writer->WriteObjectEnd();
 			}
 			Writer->WriteArrayEnd();

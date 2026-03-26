@@ -3,6 +3,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Mesh/UnrealAssistantSkeletalMeshStructureWriter.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Materials/MaterialInterface.h"
@@ -1700,6 +1701,45 @@ bool FUnrealAssistantSkeletalMeshWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (UnrealAssistant::SkeletalMeshStructure::HasExactStructureRoute(Operation.Path))
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasPropertyOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasPropertyOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("SkeletalMesh Layer 2 exact collection requests under /sockets and /material_slots must currently be sent separately from SkeletalMesh Layer 1 /bounds, /lods/<lod>/screen_size, /material_slots/<slot>/material, and /sockets/<socket>/... routes."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			UnrealAssistant::SkeletalMeshStructure::GetStructurePatchHint()
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return UnrealAssistant::SkeletalMeshStructure::ExecutePatch(
+			AssetData,
+			SkeletalMesh,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoSave,
+			OutResult);
+	}
+
 	return ExecutePatchInternal(
 		AssetData,
 		SkeletalMesh,

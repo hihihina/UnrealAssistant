@@ -95,6 +95,7 @@
 - BlackboardData 已完成 Layer 2 exact `/keys` 写能力烟测，并确认与 Layer 1 `/keys/<key>/...` 混发时会被显式拒绝
 - InputMappingContext 已完成 Layer 2 exact `/mappings` 写能力烟测，并确认与 Layer 1 `/defaults`、`/input_mode_filter/options`、`/mappings/<mapping>/...` 混发时会被显式拒绝
 - StaticMesh 已完成 Layer 2 exact `/sockets`、exact `/material_slots`、exact `/collision` 写能力烟测，并确认与 Layer 1 `/defaults`、`/material_slots/<slot>/material`、`/sockets/<socket>/...`、`/collision/...` 混发时会被显式拒绝
+- SkeletalMesh 已完成 Layer 2 exact `/sockets`、exact `/material_slots` 写能力烟测，并确认与 Layer 1 `/bounds`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/...` 混发时会被显式拒绝
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
 - BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
 - StateTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -169,6 +170,7 @@
 | TC-059 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 InputAction Layer 2 exact `/triggers`、exact `/modifiers` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
 | TC-060 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 InputMappingContext Layer 2 exact `/mappings` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
 | TC-061 | inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 StaticMesh Layer 2 exact `/sockets`、exact `/material_slots`、exact `/collision` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
+| TC-062 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 SkeletalMesh Layer 2 exact `/sockets`、exact `/material_slots` 写能力闭环，并记录 preview 计数字段对齐修正与 Layer 1 路由混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3623,3 +3625,71 @@ Invoke-RestMethod -Method Post `
 - exact `/sockets`、exact `/material_slots` 与 exact `/collision` 已全部具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`StaticMesh` 已从“Layer 1 可执行”推进到“Layer 2 active”
 - `StaticMesh` 当前正式收口的 Layer 2 contract 是 exact `/sockets`、exact `/material_slots`、exact `/collision`；exact `/sockets` 会按名字 canonicalize，exact `/material_slots` 保留 slot 顺序并要求 render section 覆盖唯一完整，exact `/collision` 当前只覆盖稳定 simple collision 集合与共享 `BodySetup` 标志
 - 这些 exact Layer 2 结构根必须与 Layer 1 `/defaults`、`/material_slots/<slot>/material`、`/sockets/<socket>/...`、`/collision/...` 分开发送，混发会被显式拒绝
+
+### 5.35W `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`SkeletalMesh` Layer 2 exact `/sockets`、exact `/material_slots` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/sockets`
+- exact `/material_slots`
+
+测试目的：
+
+- 完成 `SkeletalMesh` Layer 2 contract 的正式结构写回路由，并验证 exact `/sockets`、exact `/material_slots` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `SkeletalMesh` 的 Layer 2 contract 收口为“mesh-owned socket 集合与 section 材质映射集合可整体替换，并与 Layer 1 路由严格分开发送”
+- 修正 `dry_run` 预览快照未同步刷新 `defaults.socket_count|material_slot_count` 导致的 preview/live 假阳性告警
+
+执行步骤：
+
+- 使用已加载新模块的后台编辑器会话，对 `/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 Layer 2 路由激活并记录 smoke 基线
+- 基线由 `UnrealAssistant.CreateSkeletalMeshSmoke` 预先固定为 2 个 material slots、2 个 mesh-owned sockets，以及 3 个 LOD 各 2 个 render section 全部归属 `SmokeSlotA` 的 section 映射
+- 在同一 `apply_patch` 请求里同时提交 exact `/sockets` 与 exact `/material_slots`：先执行根级 `dry_run=true`，再执行正式 `apply_patch`
+- dry-run 后再次导出，确认 live 资产仍保持 `SmokeSlotA -> SmokeSlotB` 与 `SmokeSocketAlt + SmokeSocketBase` 基线不变
+- 正式写回后执行 `get_audit(include_snapshots=true)`，确认 2 条结构 diff 与按层摘要都稳定落在 `layer_2`
+- 执行 `revert_audit` 并再次导出，确认 socket 集合与 material slot 顺序/section 归属都恢复到 smoke 基线
+- 额外补一条混发拒绝验证：在同一次 `apply_patch` 中同时提交 exact `/sockets` 与 Layer 1 `/bounds/positive_extension`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/bounds, /lods, /material_slots, /sockets]`
+- `inspect_asset.declared_patch_roots = [/bounds, /lods, /material_slots, /sockets]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/sockets, /material_slots]`
+- 基线导出结构抽样：`material_slot_count = 2`、`socket_count = 2`；`SmokeSlotA.sections = [[0,0],[0,1],[1,0],[1,1],[2,0],[2,1]]`，`SmokeSlotB.sections = []`
+- 基线 socket 抽样：`SmokeSocketAlt -> pelvis`、`SmokeSocketBase -> root`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 2`
+- `dry_run.result.after_preview_snapshot.defaults.socket_count = 3`
+- `dry_run.result.preview_diff.changes[*].path = [/sockets, /material_slots]`
+- `dry_run.result.preview_diff.changes[*].layer_id = [layer_2, layer_2]`
+- dry-run 后再次导出确认 live 未变：仍为 `SmokeSlotA -> SmokeSlotB`、`SmokeSocketAlt + SmokeSocketBase`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 7d9ac5cf-4680-df3e-b445-e3a871d074d0`
+- 正式写回后的结构抽样：socket 集合变为 `SmokeSocketAlt`、`SmokeSocketBase`、`SmokeSocketLive`；material slot 顺序变为 `SmokeSlotB -> SmokeSlotA`，且全部 render section 归属 `SmokeSlotB`
+- `get_audit.success = true`
+- `get_audit.result.count = 1`
+- `get_audit.result.items[0].diff.changes[*].path = [/sockets, /material_slots]`
+- `get_audit.result.items[0].diff.changes[*].layer_id = [layer_2, layer_2]`
+- `revert_audit.success = true`
+- `revert_audit.warnings = []`
+- `revert_audit.result.audit_id = 38ffee49-4e4d-4a4e-9b87-58b327fdf5c7`
+- `revert_audit.result.source_audit_id = 7d9ac5cf-4680-df3e-b445-e3a871d074d0`
+- 回滚后的再次导出结果恢复到基线：`SmokeSlotA -> SmokeSlotB`、`SmokeSocketAlt + SmokeSocketBase`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+- 混发拒绝信息明确要求 exact `/sockets|/material_slots` 与 Layer 1 `/bounds`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/...` 分开发送
+
+结论：
+
+- exact `/sockets` 与 exact `/material_slots` 已全部具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`SkeletalMesh` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `SkeletalMesh` 当前正式收口的 Layer 2 contract 是 exact `/sockets`、exact `/material_slots`；exact `/sockets` 只允许 mesh-owned sockets 并按名字 canonicalize，exact `/material_slots` 保留 slot 顺序并要求 render section 覆盖唯一完整
+- 这两条 exact Layer 2 结构根必须与 Layer 1 `/bounds`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/...` 分开发送，混发会被显式拒绝

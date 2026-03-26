@@ -46,6 +46,7 @@
 #include "PhysicsEngine/SphereElem.h"
 #include "PhysicsEngine/SphylElem.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
+#include "Rendering/SkeletalMeshModel.h"
 #include "Rigs/RigHierarchyController.h"
 #include "UnrealAssistantLog.h"
 #include "UObject/UnrealType.h"
@@ -112,6 +113,7 @@ namespace
 	constexpr const TCHAR* SkeletalMeshObjectPath = TEXT("/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke.SKM_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletalMeshSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple");
 	constexpr const TCHAR* SkeletalMeshBaseMaterialObjectPath = TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial");
+	constexpr const TCHAR* SkeletalMeshAltMaterialObjectPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
 	constexpr const TCHAR* SkeletalMeshPhysicsAssetObjectPath = TEXT("/Game/Characters/Mannequins/Rigs/PA_Mannequin.PA_Mannequin");
 	constexpr const TCHAR* PhysicsAssetPackagePath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke");
 	constexpr const TCHAR* PhysicsAssetObjectPath = TEXT("/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke.PA_UnrealAssistantSmoke");
@@ -1871,10 +1873,35 @@ namespace
 			return;
 		}
 
+		UMaterialInterface* AltMaterial = LoadObject<UMaterialInterface>(nullptr, SkeletalMeshAltMaterialObjectPath);
+		if (AltMaterial == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load SkeletalMesh smoke alt material '%s'."), SkeletalMeshAltMaterialObjectPath);
+			return;
+		}
+
 		UPhysicsAsset* PhysicsAsset = LoadObject<UPhysicsAsset>(nullptr, SkeletalMeshPhysicsAssetObjectPath);
 		if (PhysicsAsset == nullptr)
 		{
 			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load SkeletalMesh smoke physics asset '%s'."), SkeletalMeshPhysicsAssetObjectPath);
+			return;
+		}
+
+		const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+		if (ImportedModel == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("SkeletalMesh smoke asset '%s' does not expose an imported model."), SkeletalMeshObjectPath);
+			return;
+		}
+
+		auto EnsureBoneExists = [SkeletalMesh](const TCHAR* BoneName) -> bool
+		{
+			return SkeletalMesh->GetRefSkeleton().FindBoneIndex(FName(BoneName)) != INDEX_NONE;
+		};
+
+		if (!EnsureBoneExists(TEXT("root")) || !EnsureBoneExists(TEXT("pelvis")) || !EnsureBoneExists(TEXT("spine_01")))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("SkeletalMesh smoke asset '%s' is missing one of the required bones: root / pelvis / spine_01."), SkeletalMeshObjectPath);
 			return;
 		}
 
@@ -1884,38 +1911,67 @@ namespace
 		SkeletalMesh->SetNegativeBoundsExtension(FVector(4.0f, 5.0f, 6.0f));
 		SkeletalMesh->SetPhysicsAsset(PhysicsAsset);
 
-		TArray<FSkeletalMaterial> Materials = SkeletalMesh->GetMaterials();
-		if (Materials.IsEmpty())
-		{
-			Materials.Add(FSkeletalMaterial(BaseMaterial, true, false, FName(TEXT("SmokeSlot")), FName(TEXT("SmokeSlot"))));
-		}
-		else
-		{
-			Materials[0].MaterialInterface = BaseMaterial;
-		}
+		TArray<FSkeletalMaterial> Materials;
+		Materials.Add(FSkeletalMaterial(BaseMaterial, true, false, FName(TEXT("SmokeSlotA")), FName(TEXT("SmokeSlotA"))));
+		Materials.Add(FSkeletalMaterial(AltMaterial, true, false, FName(TEXT("SmokeSlotB")), FName(TEXT("SmokeSlotB"))));
 		SkeletalMesh->SetMaterials(Materials);
 
-		if (FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(0))
+		for (int32 LodIndex = 0; LodIndex < SkeletalMesh->GetLODNum(); ++LodIndex)
 		{
-			LODInfo->ScreenSize.Default = 1.0f;
+			if (!ImportedModel->LODModels.IsValidIndex(LodIndex))
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("SkeletalMesh smoke asset '%s' imported model is missing LOD %d."), SkeletalMeshObjectPath, LodIndex);
+				return;
+			}
+
+			FSkeletalMeshLODInfo* LODInfo = SkeletalMesh->GetLODInfo(LodIndex);
+			if (LODInfo == nullptr)
+			{
+				UE_LOG(LogUnrealAssistant, Error, TEXT("SkeletalMesh smoke asset '%s' is missing editable LOD info for LOD %d."), SkeletalMeshObjectPath, LodIndex);
+				return;
+			}
+
+			LODInfo->ScreenSize.Default = LodIndex == 0 ? 1.0f : FMath::Max(0.05f, 1.0f - (0.15f * LodIndex));
+			const int32 SectionCount = ImportedModel->LODModels[LodIndex].Sections.Num();
+			LODInfo->LODMaterialMap.Init(INDEX_NONE, SectionCount);
+			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
+			{
+				const int32 ImportedMaterialIndex = ImportedModel->LODModels[LodIndex].Sections[SectionIndex].MaterialIndex;
+				if (ImportedMaterialIndex != 0)
+				{
+					LODInfo->LODMaterialMap[SectionIndex] = 0;
+				}
+			}
 		}
+		SkeletalMesh->ValidateAllLodMaterialIndexes();
 
 		TArray<TObjectPtr<USkeletalMeshSocket>>& MeshSockets = SkeletalMesh->GetMeshOnlySocketList();
 		MeshSockets.Reset();
-		USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(SkeletalMesh, FName(TEXT("SmokeSocket")), RF_Transactional);
-		if (Socket == nullptr)
+
+		auto AddSmokeSocket = [SkeletalMesh, &MeshSockets](const TCHAR* SocketName, const TCHAR* BoneName, bool bForceAlwaysAnimated, const FVector& Location, const FRotator& Rotation, const FVector& Scale) -> bool
 		{
-			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate SkeletalMesh smoke socket."));
+			USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(SkeletalMesh, FName(SocketName), RF_Transactional);
+			if (Socket == nullptr)
+			{
+				return false;
+			}
+
+			Socket->SocketName = FName(SocketName);
+			Socket->BoneName = FName(BoneName);
+			Socket->bForceAlwaysAnimated = bForceAlwaysAnimated;
+			Socket->RelativeLocation = Location;
+			Socket->RelativeRotation = Rotation;
+			Socket->RelativeScale = Scale;
+			MeshSockets.Add(Socket);
+			return true;
+		};
+
+		if (!AddSmokeSocket(TEXT("SmokeSocketAlt"), TEXT("pelvis"), true, FVector(-5.0f, 15.0f, 25.0f), FRotator(0.0f, 35.0f, -10.0f), FVector(0.9f, 0.9f, 0.9f))
+			|| !AddSmokeSocket(TEXT("SmokeSocketBase"), TEXT("root"), false, FVector(10.0f, 20.0f, 30.0f), FRotator(5.0f, 10.0f, 15.0f), FVector(1.0f, 1.0f, 1.0f)))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate one or more SkeletalMesh smoke sockets."));
 			return;
 		}
-
-		Socket->SocketName = TEXT("SmokeSocket");
-		Socket->BoneName = TEXT("root");
-		Socket->bForceAlwaysAnimated = false;
-		Socket->RelativeLocation = FVector(10.0f, 20.0f, 30.0f);
-		Socket->RelativeRotation = FRotator(5.0f, 10.0f, 15.0f);
-		Socket->RelativeScale = FVector(1.0f, 1.0f, 1.0f);
-		MeshSockets.Add(Socket);
 
 		SkeletalMesh->PostEditChange();
 		SkeletalMesh->MarkPackageDirty();
@@ -2591,7 +2647,7 @@ namespace
 
 	FAutoConsoleCommand CreateSkeletalMeshSmokeCommand(
 		TEXT("UnrealAssistant.CreateSkeletalMeshSmoke"),
-		TEXT("Create or refresh a SkeletalMesh smoke asset for Layer 1 validation."),
+		TEXT("Create or refresh a SkeletalMesh smoke asset for Layer 2 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureSkeletalMeshSmokeAsset));
 
 	FAutoConsoleCommand CreatePhysicsAssetSmokeCommand(
