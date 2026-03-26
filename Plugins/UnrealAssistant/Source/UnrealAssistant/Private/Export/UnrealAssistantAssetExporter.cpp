@@ -545,6 +545,10 @@ namespace
 		double Time = 0.0;
 		double Duration = 0.0;
 		bool bHasDuration = false;
+		int32 TrackIndex = 0;
+		FString TrackName;
+		FString Kind = TEXT("named");
+		bool bWriteSupported = false;
 	};
 
 	struct FUnrealAssistantMeshMaterialSlotExport
@@ -1283,10 +1287,10 @@ namespace
 						TEXT("/root_motion/force_root_lock"),
 						TEXT("/root_motion/use_normalized_root_motion_scale")
 					},
-					TEXT("AnimSequence now has a live layer-1 writer for defaults, additive configuration, and root motion configuration. notifies, sync markers, curves, and attribute tracks remain declaration-only.")
+					TEXT("AnimSequence now has a live layer-1 writer for defaults, additive configuration, and root motion configuration. exact /notifies now executes in Layer 2 for named point notifies, while sync markers, curves, and attribute tracks remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
 						TEXT("notify and notify-state collections"),
 						TEXT("sync marker collections"),
@@ -1300,8 +1304,10 @@ namespace
 						TEXT("/curves"),
 						TEXT("/attribute_tracks")
 					},
-					{},
-					TEXT("AnimSequence structural edits remain disabled until the dedicated writer, audit snapshots, and rollback path are implemented.")
+					{
+						TEXT("/notifies")
+					},
+					TEXT("AnimSequence now has an exact Layer 2 writer for /notifies on named point notifies. notify object/state payloads, sync markers, curves, and attribute tracks remain declaration-only.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1311,7 +1317,7 @@ namespace
 						TEXT("platform-derived animation caches")
 					})
 			},
-			TEXT("AnimSequence now has an executable layer-1 writer for defaults, additive, and root motion settings while structural editing remains declaration-only.")
+			TEXT("AnimSequence now has executable layer-1 defaults/additive/root-motion routes plus an exact Layer 2 /notifies writer for named point notifies. sync markers, curves, and attribute tracks remain declaration-only.")
 		);
 	}
 
@@ -3130,7 +3136,8 @@ namespace
 				{
 					TEXT("/defaults"),
 					TEXT("/additive"),
-					TEXT("/root_motion")
+					TEXT("/root_motion"),
+					TEXT("/notifies")
 				},
 				MakeAnimSequenceThreeLayerModel());
 		}
@@ -3494,6 +3501,26 @@ namespace
 		}
 
 		return NotifyEvent.NotifyName.ToString();
+	}
+
+	FString GetNotifyKind(const FAnimNotifyEvent& NotifyEvent)
+	{
+		if (NotifyEvent.Notify != nullptr)
+		{
+			return TEXT("notify_object");
+		}
+
+		if (NotifyEvent.NotifyStateClass != nullptr)
+		{
+			return TEXT("notify_state");
+		}
+
+		if (!NotifyEvent.NotifyName.IsNone())
+		{
+			return TEXT("named");
+		}
+
+		return TEXT("unknown");
 	}
 
 	FString GetBlendModeName(EBlendMode BlendMode)
@@ -5162,6 +5189,8 @@ namespace
 		const TCHAR* FieldName,
 		const TArray<FUnrealAssistantAnimNotifyExport>& Notifies,
 		bool bIncludeDuration,
+		bool bIncludeTrackInfo,
+		bool bIncludeWriteSupport,
 		const TSharedRef<TJsonWriter<>>& Writer)
 	{
 		Writer->WriteArrayStart(FieldName);
@@ -5173,6 +5202,16 @@ namespace
 			if (bIncludeDuration && Notify.bHasDuration)
 			{
 				Writer->WriteValue(TEXT("duration"), Notify.Duration);
+			}
+			if (bIncludeTrackInfo)
+			{
+				Writer->WriteValue(TEXT("track_index"), Notify.TrackIndex);
+				Writer->WriteValue(TEXT("track_name"), Notify.TrackName);
+			}
+			if (bIncludeWriteSupport)
+			{
+				Writer->WriteValue(TEXT("kind"), Notify.Kind);
+				Writer->WriteValue(TEXT("write_supported"), Notify.bWriteSupported);
 			}
 			Writer->WriteObjectEnd();
 		}
@@ -7395,6 +7434,7 @@ namespace
 	}
 
 	void CollectAnimNotifyExports(
+		const UAnimSequenceBase* AnimSequenceBase,
 		const TArray<FAnimNotifyEvent>& SourceNotifies,
 		TArray<FUnrealAssistantAnimNotifyExport>& OutNotifies,
 		bool bIncludeDuration)
@@ -7410,17 +7450,38 @@ namespace
 				NotifyExport.Duration = NotifyEvent.GetDuration();
 				NotifyExport.bHasDuration = !FMath::IsNearlyZero(NotifyExport.Duration);
 			}
+			NotifyExport.TrackIndex = FMath::Max(NotifyEvent.TrackIndex, 0);
+			if (AnimSequenceBase != nullptr && AnimSequenceBase->AnimNotifyTracks.IsValidIndex(NotifyExport.TrackIndex))
+			{
+				NotifyExport.TrackName = AnimSequenceBase->AnimNotifyTracks[NotifyExport.TrackIndex].TrackName.ToString();
+			}
+			if (NotifyExport.TrackName.IsEmpty())
+			{
+				NotifyExport.TrackName = FString::FromInt(NotifyExport.TrackIndex + 1);
+			}
+			NotifyExport.Kind = GetNotifyKind(NotifyEvent);
+			NotifyExport.bWriteSupported = NotifyExport.Kind == TEXT("named");
 			OutNotifies.Add(MoveTemp(NotifyExport));
 		}
 
 		Algo::Sort(OutNotifies, [](const FUnrealAssistantAnimNotifyExport& Left, const FUnrealAssistantAnimNotifyExport& Right)
 		{
-			if (Left.Time == Right.Time)
+			if (!FMath::IsNearlyEqual(Left.Time, Right.Time))
 			{
-				return Left.Name < Right.Name;
+				return Left.Time < Right.Time;
 			}
 
-			return Left.Time < Right.Time;
+			if (Left.TrackIndex != Right.TrackIndex)
+			{
+				return Left.TrackIndex < Right.TrackIndex;
+			}
+
+			if (Left.Name == Right.Name)
+			{
+				return Left.Kind < Right.Kind;
+			}
+
+			return Left.Name < Right.Name;
 		});
 	}
 
@@ -10111,7 +10172,7 @@ namespace
 				return Left.StartTime < Right.StartTime;
 			});
 
-			CollectAnimNotifyExports(AnimMontage->Notifies, Notifies, false);
+			CollectAnimNotifyExports(AnimMontage, AnimMontage->Notifies, Notifies, false);
 		}
 
 		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
@@ -10145,7 +10206,7 @@ namespace
 			}
 			Writer->WriteArrayEnd();
 
-			WriteAnimNotifyArray(TEXT("notifies"), Notifies, false, Writer);
+			WriteAnimNotifyArray(TEXT("notifies"), Notifies, false, false, false, Writer);
 		}
 
 		Writer->WriteObjectEnd();
@@ -12249,7 +12310,7 @@ namespace
 				Algo::Sort(SyncMarkers);
 			}
 
-			CollectAnimNotifyExports(AnimSequence->Notifies, Notifies, true);
+			CollectAnimNotifyExports(AnimSequence, AnimSequence->Notifies, Notifies, true);
 		}
 
 		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
@@ -12310,7 +12371,7 @@ namespace
 			Writer->WriteArrayEnd();
 
 			WriteStringArrayField(TEXT("sync_markers"), SyncMarkers, Writer);
-			WriteAnimNotifyArray(TEXT("notifies"), Notifies, true, Writer);
+			WriteAnimNotifyArray(TEXT("notifies"), Notifies, true, true, true, Writer);
 		}
 
 		Writer->WriteObjectEnd();

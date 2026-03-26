@@ -1,6 +1,10 @@
 #include "Animation/UnrealAssistantAnimSequenceWriter.h"
 
+#include "Algo/Sort.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimNotifies/AnimNotify.h"
+#include "Animation/AnimNotifies/AnimNotifyState.h"
+#include "Animation/AnimTypes.h"
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -11,7 +15,8 @@
 
 namespace
 {
-	constexpr const TCHAR* AnimSequencePatchHint = TEXT("Use export_asset_json first and patch supported AnimSequence defaults, additive, or root_motion routes.");
+	constexpr const TCHAR* AnimSequencePatchHint = TEXT("Use export_asset_json first and patch supported AnimSequence defaults, additive, or root_motion routes. Send exact /notifies separately.");
+	constexpr const TCHAR* AnimSequenceStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /notifies block. Only named point notifies are currently writable, and this exact Layer 2 route must be sent separately from AnimSequence Layer 1 routes.");
 
 	enum class EAnimSequenceFieldKind : uint8
 	{
@@ -28,6 +33,11 @@ namespace
 		UseNormalizedRootMotionScale
 	};
 
+	enum class EAnimSequenceStructureKind : uint8
+	{
+		Notifies
+	};
+
 	struct FAnimSequenceRouteSpec
 	{
 		const TCHAR* Path;
@@ -36,11 +46,35 @@ namespace
 		EAnimSequenceFieldKind FieldKind;
 	};
 
+	struct FAnimSequenceStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* FieldName;
+		EAnimSequenceStructureKind Kind;
+	};
+
 	struct FUnrealAssistantAnimSequencePatchStep
 	{
 		const FAnimSequenceRouteSpec* RouteSpec = nullptr;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+	};
+
+	struct FUnrealAssistantAnimSequenceNotifySpec
+	{
+		FString Name;
+		FName NotifyName = NAME_None;
+		double Time = 0.0;
+		int32 TrackIndex = 0;
+		FString TrackName;
+	};
+
+	struct FUnrealAssistantAnimSequenceStructureStep
+	{
+		const FAnimSequenceStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FUnrealAssistantAnimSequenceNotifySpec> Notifies;
 	};
 
 	struct FDesiredAnimSequenceState
@@ -72,6 +106,10 @@ namespace
 		{ TEXT("/root_motion/use_normalized_root_motion_scale"), TEXT("root_motion"), TEXT("use_normalized_root_motion_scale"), EAnimSequenceFieldKind::UseNormalizedRootMotionScale }
 	};
 
+	const FAnimSequenceStructureRouteSpec AnimSequenceStructureRouteSpecs[] = {
+		{ TEXT("/notifies"), TEXT("notifies"), EAnimSequenceStructureKind::Notifies }
+	};
+
 	FString NormalizePatchPath(const FString& Path)
 	{
 		FString Normalized = Path;
@@ -87,6 +125,20 @@ namespace
 	{
 		const FString NormalizedPath = NormalizePatchPath(Path);
 		for (const FAnimSequenceRouteSpec& Spec : AnimSequenceRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
+	const FAnimSequenceStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FAnimSequenceStructureRouteSpec& Spec : AnimSequenceStructureRouteSpecs)
 		{
 			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
 			{
@@ -154,6 +206,67 @@ namespace
 		return MakeShared<FJsonValueNull>();
 	}
 
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(const TSharedPtr<FJsonObject>& Snapshot, const FAnimSequenceStructureRouteSpec& RouteSpec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = Snapshot->Values.Find(RouteSpec.FieldName))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
+	}
+
+	FString GetNotifyDisplayName(const FAnimNotifyEvent& NotifyEvent)
+	{
+		if (NotifyEvent.Notify != nullptr)
+		{
+			return NotifyEvent.Notify->GetNotifyName();
+		}
+
+		if (NotifyEvent.NotifyStateClass != nullptr)
+		{
+			return NotifyEvent.NotifyStateClass->GetNotifyName();
+		}
+
+		return NotifyEvent.NotifyName.ToString();
+	}
+
+	bool IsWritableNamedNotify(const FAnimNotifyEvent& NotifyEvent)
+	{
+		return NotifyEvent.Notify == nullptr
+			&& NotifyEvent.NotifyStateClass == nullptr
+			&& !NotifyEvent.NotifyName.IsNone();
+	}
+
+	TSharedPtr<FJsonValue> MakeNotifyJsonValue(const FUnrealAssistantAnimSequenceNotifySpec& Notify)
+	{
+		TSharedPtr<FJsonObject> NotifyObject = MakeShared<FJsonObject>();
+		NotifyObject->SetStringField(TEXT("name"), Notify.Name);
+		NotifyObject->SetNumberField(TEXT("time"), Notify.Time);
+		NotifyObject->SetNumberField(TEXT("track_index"), Notify.TrackIndex);
+		NotifyObject->SetStringField(TEXT("track_name"), Notify.TrackName);
+		NotifyObject->SetStringField(TEXT("kind"), TEXT("named"));
+		NotifyObject->SetBoolField(TEXT("write_supported"), true);
+		return MakeShared<FJsonValueObject>(NotifyObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeNotifiesJsonValue(const TArray<FUnrealAssistantAnimSequenceNotifySpec>& Notifies)
+	{
+		TArray<TSharedPtr<FJsonValue>> NotifyValues;
+		NotifyValues.Reserve(Notifies.Num());
+		for (const FUnrealAssistantAnimSequenceNotifySpec& Notify : Notifies)
+		{
+			NotifyValues.Add(MakeNotifyJsonValue(Notify));
+		}
+
+		return MakeShared<FJsonValueArray>(NotifyValues);
+	}
+
 	bool TryReadBool(const TSharedPtr<FJsonValue>& Value, bool& OutBool)
 	{
 		if (!Value.IsValid() || Value->Type != EJson::Boolean)
@@ -202,6 +315,247 @@ namespace
 		}
 
 		OutString = Value->AsString();
+		return true;
+	}
+
+	bool TryBuildNotifySpecsFromValue(
+		UAnimSequence* AnimSequence,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TArray<FUnrealAssistantAnimSequenceNotifySpec>& OutNotifies,
+		FString& OutReason)
+	{
+		OutNotifies.Reset();
+
+		if (AnimSequence == nullptr)
+		{
+			OutReason = TEXT("AnimSequence is null.");
+			return false;
+		}
+
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+		{
+			OutReason = TEXT("AnimSequence exact /notifies requires a JSON array value.");
+			return false;
+		}
+
+		const double PlayLength = AnimSequence->GetPlayLength();
+		const TArray<TSharedPtr<FJsonValue>>& NotifyEntries = InputValue->AsArray();
+		TMap<int32, FString> TrackNamesByIndex;
+		TMap<FString, int32> TrackIndicesByName;
+		OutNotifies.Reserve(NotifyEntries.Num());
+
+		for (int32 EntryIndex = 0; EntryIndex < NotifyEntries.Num(); ++EntryIndex)
+		{
+			const TSharedPtr<FJsonValue>& EntryValue = NotifyEntries[EntryIndex];
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies requires each array entry to be an object. Entry %d is invalid."), EntryIndex);
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> NotifyObject = EntryValue->AsObject();
+			if (!NotifyObject.IsValid())
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry %d is invalid."), EntryIndex);
+				return false;
+			}
+
+			FUnrealAssistantAnimSequenceNotifySpec& NotifySpec = OutNotifies.AddDefaulted_GetRef();
+
+			const TSharedPtr<FJsonValue>* NameValue = NotifyObject->Values.Find(TEXT("name"));
+			if (NameValue == nullptr || !TryReadString(*NameValue, NotifySpec.Name))
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry %d must provide a string 'name'."), EntryIndex);
+				return false;
+			}
+
+			NotifySpec.Name.TrimStartAndEndInline();
+			if (NotifySpec.Name.IsEmpty())
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry %d must provide a non-empty 'name'."), EntryIndex);
+				return false;
+			}
+			NotifySpec.NotifyName = FName(*NotifySpec.Name);
+
+			const TSharedPtr<FJsonValue>* TimeValue = NotifyObject->Values.Find(TEXT("time"));
+			if (TimeValue == nullptr || !TryReadNumber(*TimeValue, NotifySpec.Time))
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry '%s' must provide a finite numeric 'time'."), *NotifySpec.Name);
+				return false;
+			}
+
+			if (NotifySpec.Time < 0.0 || NotifySpec.Time > PlayLength)
+			{
+				OutReason = FString::Printf(
+					TEXT("AnimSequence exact /notifies entry '%s' has time %.6f outside the playable range [0, %.6f]."),
+					*NotifySpec.Name,
+					NotifySpec.Time,
+					PlayLength);
+				return false;
+			}
+
+			if (const TSharedPtr<FJsonValue>* DurationValue = NotifyObject->Values.Find(TEXT("duration"));
+				DurationValue != nullptr && DurationValue->IsValid() && (*DurationValue)->Type != EJson::Null)
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry '%s' cannot include 'duration'. Only named point notifies are currently writable."), *NotifySpec.Name);
+				return false;
+			}
+
+			if (const TSharedPtr<FJsonValue>* KindValue = NotifyObject->Values.Find(TEXT("kind")))
+			{
+				FString Kind;
+				if (!TryReadString(*KindValue, Kind) || !Kind.Equals(TEXT("named"), ESearchCase::IgnoreCase))
+				{
+					OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry '%s' must use kind 'named'. notify object/state payloads remain export-only."), *NotifySpec.Name);
+					return false;
+				}
+			}
+
+			if (const TSharedPtr<FJsonValue>* WriteSupportedValue = NotifyObject->Values.Find(TEXT("write_supported")))
+			{
+				bool bWriteSupported = false;
+				if (!TryReadBool(*WriteSupportedValue, bWriteSupported) || !bWriteSupported)
+				{
+					OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry '%s' is not writable. Only named point notifies are currently supported."), *NotifySpec.Name);
+					return false;
+				}
+			}
+
+			const TSharedPtr<FJsonValue>* TrackIndexValue = NotifyObject->Values.Find(TEXT("track_index"));
+			if (TrackIndexValue == nullptr || !TryReadInteger(*TrackIndexValue, NotifySpec.TrackIndex) || NotifySpec.TrackIndex < 0)
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry '%s' must provide a non-negative integer 'track_index'."), *NotifySpec.Name);
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue>* TrackNameValue = NotifyObject->Values.Find(TEXT("track_name"));
+			if (TrackNameValue == nullptr || !TryReadString(*TrackNameValue, NotifySpec.TrackName))
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry '%s' must provide a string 'track_name'."), *NotifySpec.Name);
+				return false;
+			}
+
+			NotifySpec.TrackName.TrimStartAndEndInline();
+			if (NotifySpec.TrackName.IsEmpty())
+			{
+				OutReason = FString::Printf(TEXT("AnimSequence exact /notifies entry '%s' must provide a non-empty 'track_name'."), *NotifySpec.Name);
+				return false;
+			}
+
+			if (const FString* ExistingTrackName = TrackNamesByIndex.Find(NotifySpec.TrackIndex))
+			{
+				if (!ExistingTrackName->Equals(NotifySpec.TrackName, ESearchCase::CaseSensitive))
+				{
+					OutReason = FString::Printf(
+						TEXT("AnimSequence exact /notifies entry '%s' maps track_index %d to '%s', but that track index was already declared as '%s'."),
+						*NotifySpec.Name,
+						NotifySpec.TrackIndex,
+						*NotifySpec.TrackName,
+						*(*ExistingTrackName));
+					return false;
+				}
+			}
+			else
+			{
+				TrackNamesByIndex.Add(NotifySpec.TrackIndex, NotifySpec.TrackName);
+			}
+
+			if (const int32* ExistingTrackIndex = TrackIndicesByName.Find(NotifySpec.TrackName))
+			{
+				if (*ExistingTrackIndex != NotifySpec.TrackIndex)
+				{
+					OutReason = FString::Printf(
+						TEXT("AnimSequence exact /notifies entry '%s' reuses track_name '%s' with track_index %d, but that track name was already declared as index %d."),
+						*NotifySpec.Name,
+						*NotifySpec.TrackName,
+						NotifySpec.TrackIndex,
+						*ExistingTrackIndex);
+					return false;
+				}
+			}
+			else
+			{
+				TrackIndicesByName.Add(NotifySpec.TrackName, NotifySpec.TrackIndex);
+			}
+		}
+
+		Algo::Sort(OutNotifies, [](const FUnrealAssistantAnimSequenceNotifySpec& Left, const FUnrealAssistantAnimSequenceNotifySpec& Right)
+		{
+			if (!FMath::IsNearlyEqual(Left.Time, Right.Time))
+			{
+				return Left.Time < Right.Time;
+			}
+
+			if (Left.TrackIndex != Right.TrackIndex)
+			{
+				return Left.TrackIndex < Right.TrackIndex;
+			}
+
+			return Left.Name < Right.Name;
+		});
+
+		for (int32 Index = 1; Index < OutNotifies.Num(); ++Index)
+		{
+			const FUnrealAssistantAnimSequenceNotifySpec& PreviousNotify = OutNotifies[Index - 1];
+			const FUnrealAssistantAnimSequenceNotifySpec& CurrentNotify = OutNotifies[Index];
+			if (PreviousNotify.TrackIndex == CurrentNotify.TrackIndex &&
+				FMath::IsNearlyEqual(PreviousNotify.Time, CurrentNotify.Time))
+			{
+				OutReason = FString::Printf(
+					TEXT("AnimSequence exact /notifies cannot place '%s' and '%s' at the same time on track '%s'. Overlapping point notifies on a single track are not canonical."),
+					*PreviousNotify.Name,
+					*CurrentNotify.Name,
+					*CurrentNotify.TrackName);
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryReadNotifySpecsFromSnapshotValue(
+		const TSharedPtr<FJsonValue>& InputValue,
+		TArray<FUnrealAssistantAnimSequenceNotifySpec>& OutNotifies)
+	{
+		OutNotifies.Reset();
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+		{
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>& NotifyEntries = InputValue->AsArray();
+		OutNotifies.Reserve(NotifyEntries.Num());
+		for (const TSharedPtr<FJsonValue>& EntryValue : NotifyEntries)
+		{
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> NotifyObject = EntryValue->AsObject();
+			if (!NotifyObject.IsValid())
+			{
+				return false;
+			}
+
+			FUnrealAssistantAnimSequenceNotifySpec& NotifySpec = OutNotifies.AddDefaulted_GetRef();
+			const TSharedPtr<FJsonValue>* NameValue = NotifyObject->Values.Find(TEXT("name"));
+			const TSharedPtr<FJsonValue>* TimeValue = NotifyObject->Values.Find(TEXT("time"));
+			const TSharedPtr<FJsonValue>* TrackIndexValue = NotifyObject->Values.Find(TEXT("track_index"));
+			const TSharedPtr<FJsonValue>* TrackNameValue = NotifyObject->Values.Find(TEXT("track_name"));
+			if (NameValue == nullptr ||
+				TimeValue == nullptr ||
+				TrackIndexValue == nullptr ||
+				TrackNameValue == nullptr ||
+				!TryReadString(*NameValue, NotifySpec.Name) ||
+				!TryReadNumber(*TimeValue, NotifySpec.Time) ||
+				!TryReadInteger(*TrackIndexValue, NotifySpec.TrackIndex) ||
+				!TryReadString(*TrackNameValue, NotifySpec.TrackName))
+			{
+				return false;
+			}
+		}
+
 		return true;
 	}
 
@@ -756,6 +1110,127 @@ namespace
 		return true;
 	}
 
+	bool TryGenerateStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantAnimSequenceStructureStep>& Steps,
+		TSharedPtr<FJsonObject>& OutPreviewSnapshot,
+		FString& OutReason)
+	{
+		OutPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(BeforeSnapshot);
+		for (const FUnrealAssistantAnimSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			OutPreviewSnapshot->SetField(Step.RouteSpec->FieldName, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+		}
+
+		return true;
+	}
+
+	void BuildStructureDiffFromSnapshots(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterSnapshot,
+		const TArray<FUnrealAssistantAnimSequenceStructureStep>& Steps,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		for (const FUnrealAssistantAnimSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonValue> BeforeValue = GetCurrentStructureValue(BeforeSnapshot, *Step.RouteSpec);
+			const TSharedPtr<FJsonValue> AfterValue = GetCurrentStructureValue(AfterSnapshot, *Step.RouteSpec);
+			if (UnrealAssistant::Patching::AreJsonValuesEqual(BeforeValue, AfterValue))
+			{
+				continue;
+			}
+
+			FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+			Change.Op = TEXT("replace");
+			Change.Path = Step.RouteSpec->Path;
+			Change.Before = UnrealAssistant::Patching::CloneJsonValue(BeforeValue);
+			Change.After = UnrealAssistant::Patching::CloneJsonValue(AfterValue);
+		}
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& LeftSnapshot,
+		const TSharedPtr<FJsonObject>& RightSnapshot,
+		const TArray<FUnrealAssistantAnimSequenceStructureStep>& Steps)
+	{
+		for (const FUnrealAssistantAnimSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonValue> LeftValue = GetCurrentStructureValue(LeftSnapshot, *Step.RouteSpec);
+			const TSharedPtr<FJsonValue> RightValue = GetCurrentStructureValue(RightSnapshot, *Step.RouteSpec);
+			if (Step.RouteSpec->Kind == EAnimSequenceStructureKind::Notifies)
+			{
+				TArray<FUnrealAssistantAnimSequenceNotifySpec> LeftNotifies;
+				TArray<FUnrealAssistantAnimSequenceNotifySpec> RightNotifies;
+				if (!TryReadNotifySpecsFromSnapshotValue(LeftValue, LeftNotifies) ||
+					!TryReadNotifySpecsFromSnapshotValue(RightValue, RightNotifies) ||
+					LeftNotifies.Num() != RightNotifies.Num())
+				{
+					return false;
+				}
+
+				for (int32 Index = 0; Index < LeftNotifies.Num(); ++Index)
+				{
+					const FUnrealAssistantAnimSequenceNotifySpec& LeftNotify = LeftNotifies[Index];
+					const FUnrealAssistantAnimSequenceNotifySpec& RightNotify = RightNotifies[Index];
+					if (LeftNotify.Name != RightNotify.Name ||
+						LeftNotify.TrackIndex != RightNotify.TrackIndex ||
+						LeftNotify.TrackName != RightNotify.TrackName ||
+						!FMath::IsNearlyEqual(LeftNotify.Time, RightNotify.Time))
+					{
+						return false;
+					}
+				}
+
+				continue;
+			}
+
+			if (!UnrealAssistant::Patching::AreJsonValuesEqual(LeftValue, RightValue))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool AreExistingNotifiesWritable(UAnimSequence* AnimSequence, FString& OutReason)
+	{
+		if (AnimSequence == nullptr)
+		{
+			OutReason = TEXT("AnimSequence is null.");
+			return false;
+		}
+
+		for (const FAnimNotifyEvent& NotifyEvent : AnimSequence->Notifies)
+		{
+			if (!IsWritableNamedNotify(NotifyEvent))
+			{
+				OutReason = FString::Printf(
+					TEXT("AnimSequence exact /notifies is currently blocked because existing notify '%s' uses a notify object/state payload or missing notify name that is export-only."),
+					*GetNotifyDisplayName(NotifyEvent));
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	void AddStepIfChanged(
 		TArray<FUnrealAssistantJsonPatchChange>& OutChanges,
 		const FAnimSequenceRouteSpec& Spec,
@@ -784,6 +1259,99 @@ namespace
 			{
 				return false;
 			}
+		}
+
+		return true;
+	}
+
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		UAnimSequence* AnimSequence,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantAnimSequenceStructureStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		FString ExistingNotifyReason;
+		if (!AreExistingNotifiesWritable(AnimSequence, ExistingNotifyReason))
+		{
+			OutErrors.Add(MakePatchError(
+				TEXT("PATCH_ROUTE_BLOCKED"),
+				ExistingNotifyReason,
+				AssetData.PackageName.ToString(),
+				TEXT("/notifies"),
+				AnimSequenceStructurePatchHint));
+			return false;
+		}
+
+		TSet<FString> SeenPaths;
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("AnimSequence structure route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimSequenceStructurePatchHint));
+				return false;
+			}
+
+			const FString NormalizedPath = NormalizePatchPath(Operation.Path);
+			if (SeenPaths.Contains(NormalizedPath))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_REQUEST"),
+					FString::Printf(TEXT("AnimSequence exact route '%s' appears more than once in the same request."), *NormalizedPath),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimSequenceStructurePatchHint));
+				return false;
+			}
+			SeenPaths.Add(NormalizedPath);
+
+			const FAnimSequenceStructureRouteSpec* RouteSpec = FindStructureRouteSpec(NormalizedPath);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					TEXT("AnimSequence structure routes currently support only exact /notifies."),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimSequenceStructurePatchHint));
+				return false;
+			}
+
+			FUnrealAssistantAnimSequenceStructureStep Step;
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString ParseReason;
+			if (!TryBuildNotifySpecsFromValue(AnimSequence, Operation.Value, Step.Notifies, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_VALUE"),
+					ParseReason,
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimSequenceStructurePatchHint));
+				return false;
+			}
+
+			Step.NewValue = MakeNotifiesJsonValue(Step.Notifies);
+			if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				OutWarnings.Add(TEXT("Patch '/notifies' does not change the current AnimSequence notify block and was skipped."));
+				continue;
+			}
+
+			OutSteps.Add(MoveTemp(Step));
 		}
 
 		return true;
@@ -821,7 +1389,7 @@ namespace
 					FString::Printf(TEXT("AnimSequence route '%s' is not currently writable."), *Operation.Path),
 					AssetData.PackageName.ToString(),
 					Operation.Path,
-					TEXT("Use one of the active AnimSequence /defaults, /additive, or /root_motion routes. notifies, sync_markers, curves, and attribute_tracks remain declaration-only for now.")));
+					TEXT("Use one of the active AnimSequence /defaults, /additive, or /root_motion routes, or send exact /notifies separately. sync_markers, curves, and attribute_tracks remain declaration-only for now.")));
 				return false;
 			}
 
@@ -897,6 +1465,169 @@ namespace
 		AnimSequence->bUseNormalizedRootMotionScale = DesiredState.bUseNormalizedRootMotionScale;
 		AnimSequence->PostEditChange();
 		AnimSequence->MarkPackageDirty();
+		return true;
+	}
+
+	bool TryApplyStructureSteps(UAnimSequence* AnimSequence, const TArray<FUnrealAssistantAnimSequenceStructureStep>& Steps, FString& OutReason)
+	{
+		if (AnimSequence == nullptr)
+		{
+			OutReason = TEXT("AnimSequence is null.");
+			return false;
+		}
+
+		AnimSequence->Modify();
+		AnimSequence->PreEditChange(nullptr);
+		AnimSequence->Notifies.Reset();
+
+#if WITH_EDITORONLY_DATA
+		AnimSequence->AnimNotifyTracks.Reset();
+#endif
+
+		for (const FUnrealAssistantAnimSequenceStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (Step.RouteSpec->Kind != EAnimSequenceStructureKind::Notifies)
+			{
+				OutReason = TEXT("Unsupported AnimSequence structure route kind.");
+				return false;
+			}
+
+			int32 HighestTrackIndex = 0;
+			TMap<int32, FString> TrackNamesByIndex;
+			for (const FUnrealAssistantAnimSequenceNotifySpec& DesiredNotify : Step.Notifies)
+			{
+				HighestTrackIndex = FMath::Max(HighestTrackIndex, DesiredNotify.TrackIndex);
+				TrackNamesByIndex.Add(DesiredNotify.TrackIndex, DesiredNotify.TrackName);
+			}
+
+#if WITH_EDITORONLY_DATA
+			const int32 TrackCount = FMath::Max(HighestTrackIndex + 1, 1);
+			AnimSequence->AnimNotifyTracks.Reserve(TrackCount);
+			for (int32 TrackIndex = 0; TrackIndex < TrackCount; ++TrackIndex)
+			{
+				const FString DefaultTrackName = FString::FromInt(TrackIndex + 1);
+				const FString* ExplicitTrackName = TrackNamesByIndex.Find(TrackIndex);
+				AnimSequence->AnimNotifyTracks.Add(FAnimNotifyTrack(
+					FName(ExplicitTrackName != nullptr ? *(*ExplicitTrackName) : *DefaultTrackName),
+					FLinearColor::White));
+			}
+#endif
+
+			AnimSequence->Notifies.Reserve(Step.Notifies.Num());
+			for (const FUnrealAssistantAnimSequenceNotifySpec& DesiredNotify : Step.Notifies)
+			{
+				FAnimNotifyEvent& LiveNotify = AnimSequence->Notifies.AddDefaulted_GetRef();
+				LiveNotify.NotifyName = DesiredNotify.NotifyName;
+				LiveNotify.Notify = nullptr;
+				LiveNotify.NotifyStateClass = nullptr;
+				LiveNotify.Link(AnimSequence, static_cast<float>(DesiredNotify.Time));
+				LiveNotify.TriggerTimeOffset = GetTriggerTimeOffsetForType(AnimSequence->CalculateOffsetForNotify(static_cast<float>(DesiredNotify.Time)));
+				LiveNotify.TrackIndex = DesiredNotify.TrackIndex;
+#if WITH_EDITORONLY_DATA
+				LiveNotify.Guid = FGuid::NewGuid();
+#endif
+			}
+		}
+
+#if WITH_EDITOR
+		AnimSequence->ClampNotifiesAtEndOfSequence();
+#endif
+		AnimSequence->RefreshCacheData();
+		AnimSequence->PostEditChange();
+		AnimSequence->MarkPackageDirty();
+		return true;
+	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UAnimSequence* AnimSequence,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, AnimSequence, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantAnimSequenceStructureStep> PatchSteps;
+		if (!BuildStructurePatchPlan(AssetData, AnimSequence, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		FString PreviewReason;
+		if (!TryGenerateStructurePreviewSnapshot(OutResult.BeforeSnapshot, PatchSteps, OutResult.AfterPreviewSnapshot, PreviewReason))
+		{
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), PreviewReason, AssetData.PackageName.ToString(), TEXT("preview"), AnimSequenceStructurePatchHint));
+			return false;
+		}
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromSnapshots(OutResult.BeforeSnapshot, OutResult.AfterPreviewSnapshot, PatchSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("AnimSequence assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save AnimSequence assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective AnimSequence structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(AnimSequence, PatchSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), AnimSequenceStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(AnimSequence, TEXT("AnimSequence"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("AnimSequence auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, AnimSequence, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
 		return true;
 	}
 
@@ -1018,5 +1749,38 @@ bool FUnrealAssistantAnimSequenceWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasNonStructureOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasNonStructureOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasNonStructureOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("AnimSequence Layer 2 exact /notifies requests must currently be sent separately from AnimSequence Layer 1 routes under /defaults, /additive, and /root_motion."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			AnimSequenceStructurePatchHint
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, AnimSequence, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, AnimSequence, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

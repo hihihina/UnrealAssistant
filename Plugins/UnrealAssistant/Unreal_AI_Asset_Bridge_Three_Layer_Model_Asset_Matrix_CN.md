@@ -196,8 +196,8 @@
 - 第 1 层真实内容：`defaults.rate_scale`、`defaults.interpolation`、`defaults.retarget_source`；`additive.type`、`additive.ref_pose_type`、`additive.ref_frame_index`、`additive.ref_pose_sequence`；`root_motion.enable_root_motion`、`root_motion.root_motion_root_lock`、`root_motion.force_root_lock`、`root_motion.use_normalized_root_motion_scale`。
 - 第 2 层真实内容：Notify、NotifyState、Sync Marker、Float Curve Key、Attribute Track 条目、属性条目编排。
 - 第 3 层真实内容：原始骨骼轨道、压缩轨道、导入源数据、平台派生动画缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/defaults`、`/additive`、`/root_motion`，`can_patch=true`；Layer 1 writer、审计快照、回滚 inverse patch 已接通，真实烟测已覆盖 defaults、additive、root_motion 三组安全路径。
-- 未初始化项与原因：`notifies`、`sync_markers`、`float_curves`、`attributes` 当前导出仍是轻量摘要，不具备“已有条目属性级”稳定寻址和顺序保持能力，所以继续归入 Layer 2 declaration-only；原始骨骼轨道、压缩轨道、导入源和平台缓存继续归第 3 层硬阻断。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，其中 `Layer 2 status = partial`，`supported_patch_roots = [/defaults, /additive, /root_motion, /notifies]`，`declared_patch_roots = [/defaults, /additive, /root_motion, /notifies, /sync_markers, /curves, /attribute_tracks]`，`can_patch=true`；Layer 1 writer、exact `/notifies` Layer 2 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。真实烟测已覆盖 `/Game/UnrealAssistantSmoke/AS_UnrealAssistantSmoke` 的 exact `/notifies`：基线 `notify_count = 2`，dry-run 稳定规划出 1 条 `layer_2` diff，正式写回后 notify 集合变为 `UA_SmokeNotifyLiveA / UA_SmokeNotifyLiveB / UA_SmokeNotifyLiveC` 三项，`get_audit(include_snapshots=true)` 与 `revert_audit` 都稳定闭环。
+- 未初始化项与原因：exact `/notifies` 已进入正式 Layer 2 contract，但当前只接受带 `track_index` 与 `track_name` 的 named point notify；notify object / notify state payload、`duration`、`sync_markers`、`float_curves`、`attributes` 仍保留为导出只读摘要或 declaration-only，以避免在当前阶段对对象身份、状态持续时长和结构级回滚重建做出不稳定承诺；原始骨骼轨道、压缩轨道、导入源和平台缓存继续归第 3 层硬阻断。
 
 ### `BlendSpace`
 
@@ -457,7 +457,7 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`。
 - 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
@@ -474,6 +474,7 @@
 - `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。
 - `AnimMontage` Layer 2：exact `/sections` 已接通并完成真实烟测闭环；`notifies` 保留为导出只读摘要，且 exact `/sections` 必须与 Layer 1 `/defaults/*` 分开发送。
 - `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。
+- `AnimSequence` Layer 2：exact `/notifies` 已接通并完成真实烟测闭环；当前 contract 只接受带 `track_index` 与 `track_name` 的 named point notify，且必须与 Layer 1 `/defaults`、`/additive`、`/root_motion` 分开发送。
 - `BlendSpace` Layer 1：`/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/*`、`/axis_settings/axis_y/*`。
 - `CurveFloat` Layer 1：`/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap`。
 - `CurveLinearColor` Layer 1：`/adjustments/adjust_hue`、`/adjustments/adjust_saturation`、`/adjustments/adjust_brightness`、`/adjustments/adjust_brightness_curve`、`/adjustments/adjust_vibrance`、`/adjustments/adjust_min_alpha`、`/adjustments/adjust_max_alpha`。
@@ -504,8 +505,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；第五批中的 `AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor` 仍待继续收口。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，后续工作重点顺延到 `AnimSequence` 与其后的动画编排结构面。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；第五批中的 `BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor` 仍待继续收口。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，`AnimSequence` 已完成 exact `/notifies` 收口，后续工作重点顺延到 `BlendSpace` 与其后的动画编排结构面。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展

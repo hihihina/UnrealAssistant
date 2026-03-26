@@ -148,6 +148,7 @@
 | TC-049 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Material Layer 2 exact `/graph/comments` 写能力闭环，并记录其余图拓扑块已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 | TC-050 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 2 exact `/graph/comments` 写能力闭环，并记录其余函数图结构块已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 | TC-051 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimMontage Layer 2 exact `/sections` 写能力闭环，并记录 `notifies` 已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
+| TC-052 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimSequence Layer 2 exact `/notifies` 写能力闭环，并记录 named point notify contract 与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -530,7 +531,7 @@ $export
 - `StaticMesh`：`/defaults`、`/material_slots`、`/sockets`
 - `SkeletalMesh`：`/defaults`、`/material_slots`、`/sockets`
 - `Skeleton`：`/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons`
-- `AnimSequence`：`/defaults`、`/additive`、`/root_motion`、`/notifies`、`/sync_markers`
+- `AnimSequence`：`/defaults`、`/additive`、`/root_motion`、`/notifies`
 - `BlendSpace`：`/defaults`、`/axis_settings`、`/samples`
 - `World`：`/defaults`、`/world_settings`、`/streaming_levels`
 - `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
@@ -2956,3 +2957,71 @@ Invoke-RestMethod -Method Post `
 - `AnimMontage` 当前正式收口的 Layer 2 contract 只有 exact `/sections`；`notifies` 已统一收口为导出只读摘要
 - exact `/sections` 当前按完整数组替换执行，并依赖 `UnrealAssistant.CreateAnimMontageSmoke` 将 smoke 资产 section 基线固定重置到两段 baseline section
 - exact `/sections` 必须与 `Layer 1` 的 `/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time` 分开发送，混发会被显式拒绝
+
+### 5.35M `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`AnimSequence` Layer 2 exact `/notifies` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/AS_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/notifies`
+
+测试目的：
+
+- 完成 `AnimSequence` Layer 2 contract 的第一条正式结构写回路由，并验证 exact `/notifies` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `AnimSequence` 的 Layer 2 contract 收口为“exact `/notifies` 可执行，但只接受稳定的 named point notify”，避免在当前阶段对 notify object / notify state 的对象身份、持续时长和结构级回滚重建做出不可稳定的承诺
+
+执行步骤：
+
+- 先扩展 `AnimSequence` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 partial active，exact `/notifies` 通过完整数组替换执行结构写回，并把 `supported_patch_roots` 更新为 `/defaults`、`/additive`、`/root_motion`、`/notifies`
+- 新增 `UnrealAssistant.CreateAnimSequenceSmoke`，将 `/Game/UnrealAssistantSmoke/AS_UnrealAssistantSmoke` 固定重置到单轨两项 named notify 基线：`UA_SmokeNotifyStart / UA_SmokeNotifyEnd`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateAnimSequenceSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/AS_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/defaults, /additive, /root_motion, /notifies]`、`declared_patch_roots = [/defaults, /additive, /root_motion, /notifies, /sync_markers, /curves, /attribute_tracks]`，并记录当前两项 named notify 基线
+- 对 exact `/notifies` 发起真实结构烟测：把基线中的 `UA_SmokeNotifyStart / UA_SmokeNotifyEnd` 两项整体替换为 `UA_SmokeNotifyLiveA / UA_SmokeNotifyLiveB / UA_SmokeNotifyLiveC` 三项，并额外验证 `track_index` / `track_name` 的双轨编排
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认 notify 集合与轨道编排已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/notifies` 已恢复到两项基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch(dry_run=true)` 请求里同时提交 exact `/notifies` 与 `Layer 1` 的 `/defaults/rate_scale`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /additive, /root_motion, /notifies]`
+- `inspect_asset.declared_patch_roots = [/defaults, /additive, /root_motion, /notifies, /sync_markers, /curves, /attribute_tracks]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layer_2.status = partial`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/notifies]`
+- 基线导出结果：`notify_count = 2`
+- 基线导出结构抽样：`UA_SmokeNotifyStart`、`time = 0.10000000149011612`、`track_name = UA_SmokeTrack`；`UA_SmokeNotifyEnd`、`time = 0.30000001192092896`、`track_name = UA_SmokeTrack`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /notifies`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 1b3f9e28-49bf-8b5b-af9b-6e8f97044341`
+- 正式写回后的再次导出结果：`notify_count = 3`
+- 正式写回后的结构抽样：`UA_SmokeNotifyLiveA`、`track_index = 0`、`track_name = UA_PrimaryTrack`；`UA_SmokeNotifyLiveB`、`track_index = 1`、`track_name = UA_SecondaryTrack`；`UA_SmokeNotifyLiveC`、`track_index = 0`、`track_name = UA_PrimaryTrack`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /notifies`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 1feb8193-4421-b17b-3289-b18223f1affa`
+- `revert_audit.result.source_audit_id = 1b3f9e28-49bf-8b5b-af9b-6e8f97044341`
+- 回滚后的再次导出结果：`notify_count = 2`，且恢复为 `UA_SmokeNotifyStart / UA_SmokeNotifyEnd` 基线
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/notifies` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`AnimSequence` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
+- `AnimSequence` 当前正式收口的 Layer 2 contract 只有 exact `/notifies`；当前 contract 只接受带 `track_index` 与 `track_name` 的 named point notify
+- exact `/notifies` 当前按完整数组替换执行，并依赖 `UnrealAssistant.CreateAnimSequenceSmoke` 将 smoke 资产 notify 基线固定重置到单轨两项 named notify
+- exact `/notifies` 必须与 `Layer 1` 的 `/defaults`、`/additive`、`/root_motion` 分开发送，混发会被显式拒绝
