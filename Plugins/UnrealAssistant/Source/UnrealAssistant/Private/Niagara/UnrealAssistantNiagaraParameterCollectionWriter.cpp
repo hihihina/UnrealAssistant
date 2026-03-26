@@ -7,10 +7,12 @@
 #include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
 	constexpr const TCHAR* NiagaraParameterCollectionPatchHint = TEXT("Use export_asset_json first to inspect writable NiagaraParameterCollection parameter default routes.");
+	constexpr const TCHAR* NiagaraParameterCollectionStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /parameters block. Do not mix this exact Layer 2 structure route with NiagaraParameterCollection Layer 1 default_value routes.");
 
 	enum class ENiagaraParameterCollectionValueKind : uint8
 	{
@@ -22,6 +24,18 @@ namespace
 		Vector4,
 		Color,
 		Quat
+	};
+
+	enum class ENiagaraParameterCollectionStructureKind : uint8
+	{
+		Parameters
+	};
+
+	struct FNiagaraParameterCollectionStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* RootField;
+		ENiagaraParameterCollectionStructureKind Kind;
 	};
 
 	struct FResolvedNiagaraParameterCollectionPath
@@ -43,6 +57,29 @@ namespace
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
 		TArray<uint8> NewBytes;
+	};
+
+	struct FUnrealAssistantNiagaraParameterCollectionDefinitionSpec
+	{
+		FString FriendlyName;
+		FString FullName;
+		FString TypeName;
+		ENiagaraParameterCollectionValueKind ValueKind = ENiagaraParameterCollectionValueKind::Float;
+		FNiagaraVariable Variable;
+		TArray<uint8> DefaultBytes;
+		TSharedPtr<FJsonValue> DefaultPreviewValue;
+	};
+
+	struct FUnrealAssistantNiagaraParameterCollectionStructureStep
+	{
+		const FNiagaraParameterCollectionStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FUnrealAssistantNiagaraParameterCollectionDefinitionSpec> Parameters;
+	};
+
+	const FNiagaraParameterCollectionStructureRouteSpec NiagaraParameterCollectionStructureRouteSpecs[] = {
+		{ TEXT("/parameters"), TEXT("parameters"), ENiagaraParameterCollectionStructureKind::Parameters }
 	};
 
 	FString NormalizePatchPath(const FString& Path)
@@ -73,6 +110,20 @@ namespace
 		};
 	}
 
+	const FNiagaraParameterCollectionStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FNiagaraParameterCollectionStructureRouteSpec& Spec : NiagaraParameterCollectionStructureRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
 	bool TryGetTopLevelParameterArray(const TSharedPtr<FJsonObject>& Snapshot, const TArray<TSharedPtr<FJsonValue>>*& OutArray)
 	{
 		OutArray = nullptr;
@@ -97,6 +148,23 @@ namespace
 		return DefaultInstanceObject.IsValid()
 			&& DefaultInstanceObject->TryGetArrayField(TEXT("parameters"), OutArray)
 			&& OutArray != nullptr;
+	}
+
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FNiagaraParameterCollectionStructureRouteSpec& Spec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = Snapshot->Values.Find(Spec.RootField))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
 	}
 
 	bool TryGetParameterObjectAt(
@@ -212,6 +280,73 @@ namespace
 			TEXT("Niagara parameter '%s' uses unsupported type '%s'. Layer 1 currently supports bool, float, int, Vector 2D, Vector, Vector 4, Color, and Quat."),
 			*Variable.GetName().ToString(),
 			*Type.GetNameText().ToString());
+		return false;
+	}
+
+	bool MatchesSupportedTypeName(const FString& RequestedTypeName, const FNiagaraTypeDefinition& TypeDefinition, std::initializer_list<const TCHAR*> Aliases)
+	{
+		const FString TrimmedRequestedType = RequestedTypeName.TrimStartAndEnd();
+		if (TrimmedRequestedType.IsEmpty())
+		{
+			return false;
+		}
+
+		const UStruct* TypeStruct = TypeDefinition.GetStruct();
+		if (TrimmedRequestedType.Equals(TypeDefinition.GetNameText().ToString(), ESearchCase::IgnoreCase) ||
+			(TypeStruct != nullptr && TrimmedRequestedType.Equals(TypeStruct->GetName(), ESearchCase::IgnoreCase)))
+		{
+			return true;
+		}
+
+		for (const TCHAR* Alias : Aliases)
+		{
+			if (TrimmedRequestedType.Equals(Alias, ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	bool TryResolveSupportedTypeByName(
+		const FString& RequestedTypeName,
+		FNiagaraTypeDefinition& OutTypeDefinition,
+		ENiagaraParameterCollectionValueKind& OutValueKind,
+		FString& OutCanonicalTypeName)
+	{
+		struct FSupportedTypeSpec
+		{
+			const FNiagaraTypeDefinition& (*GetDefinition)();
+			ENiagaraParameterCollectionValueKind ValueKind;
+			std::initializer_list<const TCHAR*> Aliases;
+		};
+
+		static const FSupportedTypeSpec SupportedTypes[] = {
+			{ &FNiagaraTypeDefinition::GetBoolDef, ENiagaraParameterCollectionValueKind::Bool, { TEXT("Boolean") } },
+			{ &FNiagaraTypeDefinition::GetFloatDef, ENiagaraParameterCollectionValueKind::Float, { TEXT("Float") } },
+			{ &FNiagaraTypeDefinition::GetIntDef, ENiagaraParameterCollectionValueKind::Int, { TEXT("Integer") } },
+			{ &FNiagaraTypeDefinition::GetVec2Def, ENiagaraParameterCollectionValueKind::Vector2, { TEXT("Vec2"), TEXT("Vector2"), TEXT("Vector2D"), TEXT("Vector 2") } },
+			{ &FNiagaraTypeDefinition::GetVec3Def, ENiagaraParameterCollectionValueKind::Vector3, { TEXT("Vec3"), TEXT("Vector3"), TEXT("Vector 3") } },
+			{ &FNiagaraTypeDefinition::GetVec4Def, ENiagaraParameterCollectionValueKind::Vector4, { TEXT("Vec4"), TEXT("Vector4"), TEXT("Vector 4") } },
+			{ &FNiagaraTypeDefinition::GetColorDef, ENiagaraParameterCollectionValueKind::Color, { TEXT("LinearColor"), TEXT("Color") } },
+			{ &FNiagaraTypeDefinition::GetQuatDef, ENiagaraParameterCollectionValueKind::Quat, { TEXT("Quaternion") } }
+		};
+
+		for (const FSupportedTypeSpec& SupportedType : SupportedTypes)
+		{
+			const FNiagaraTypeDefinition& CandidateType = SupportedType.GetDefinition();
+			if (!MatchesSupportedTypeName(RequestedTypeName, CandidateType, SupportedType.Aliases))
+			{
+				continue;
+			}
+
+			OutTypeDefinition = CandidateType;
+			OutValueKind = SupportedType.ValueKind;
+			OutCanonicalTypeName = CandidateType.GetNameText().ToString();
+			return true;
+		}
+
 		return false;
 	}
 
@@ -868,6 +1003,298 @@ namespace
 		return false;
 	}
 
+	TSharedPtr<FJsonValue> MakeParameterDefinitionJsonValue(const FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& Parameter)
+	{
+		TSharedPtr<FJsonObject> ParameterObject = MakeShared<FJsonObject>();
+		ParameterObject->SetStringField(TEXT("full_name"), Parameter.FullName);
+		ParameterObject->SetStringField(TEXT("friendly_name"), Parameter.FullName);
+		ParameterObject->SetStringField(TEXT("type"), Parameter.TypeName);
+		ParameterObject->SetBoolField(TEXT("write_supported"), true);
+		ParameterObject->SetField(TEXT("default_value"), UnrealAssistant::Patching::CloneJsonValue(Parameter.DefaultPreviewValue));
+		return MakeShared<FJsonValueObject>(ParameterObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeParameterStorePreviewJsonValue(const FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& Parameter)
+	{
+		TSharedPtr<FJsonObject> ParameterObject = MakeShared<FJsonObject>();
+		ParameterObject->SetStringField(TEXT("name"), Parameter.FullName);
+		ParameterObject->SetStringField(TEXT("type"), Parameter.TypeName);
+		ParameterObject->SetNumberField(TEXT("size_bytes"), Parameter.Variable.GetSizeInBytes());
+		ParameterObject->SetBoolField(TEXT("is_data_interface"), false);
+		ParameterObject->SetBoolField(TEXT("is_uobject"), false);
+		ParameterObject->SetField(TEXT("value"), UnrealAssistant::Patching::CloneJsonValue(Parameter.DefaultPreviewValue));
+		return MakeShared<FJsonValueObject>(ParameterObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeParametersJsonValue(const TArray<FUnrealAssistantNiagaraParameterCollectionDefinitionSpec>& Parameters)
+	{
+		TArray<TSharedPtr<FJsonValue>> JsonParameters;
+		JsonParameters.Reserve(Parameters.Num());
+		for (const FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& Parameter : Parameters)
+		{
+			JsonParameters.Add(MakeParameterDefinitionJsonValue(Parameter));
+		}
+
+		return MakeShared<FJsonValueArray>(JsonParameters);
+	}
+
+	TSharedPtr<FJsonValue> MakeDefaultInstanceParametersJsonValue(const TArray<FUnrealAssistantNiagaraParameterCollectionDefinitionSpec>& Parameters)
+	{
+		TArray<FUnrealAssistantNiagaraParameterCollectionDefinitionSpec> SortedParameters = Parameters;
+		Algo::Sort(SortedParameters, [](const FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& Left, const FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& Right)
+		{
+			return Left.FullName < Right.FullName;
+		});
+
+		TArray<TSharedPtr<FJsonValue>> JsonParameters;
+		JsonParameters.Reserve(SortedParameters.Num());
+		for (const FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& Parameter : SortedParameters)
+		{
+			JsonParameters.Add(MakeParameterStorePreviewJsonValue(Parameter));
+		}
+
+		return MakeShared<FJsonValueArray>(JsonParameters);
+	}
+
+	bool TryGetObjectField(const TSharedPtr<FJsonObject>& RootObject, const TCHAR* FieldName, TSharedPtr<FJsonObject>& OutObject)
+	{
+		OutObject.Reset();
+		if (!RootObject.IsValid())
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* Value = RootObject->Values.Find(FieldName);
+		if (Value == nullptr || !Value->IsValid() || (*Value)->Type != EJson::Object)
+		{
+			return false;
+		}
+
+		OutObject = (*Value)->AsObject();
+		return OutObject.IsValid();
+	}
+
+	bool TryBuildParameterDefinitionFromObject(
+		UNiagaraParameterCollection* ParameterCollection,
+		const TSharedPtr<FJsonObject>& ParameterObject,
+		FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& OutDefinition,
+		FString& OutReason)
+	{
+		OutDefinition = {};
+		OutReason.Reset();
+
+		if (ParameterCollection == nullptr)
+		{
+			OutReason = TEXT("NiagaraParameterCollection is null.");
+			return false;
+		}
+
+		if (!ParameterObject.IsValid())
+		{
+			OutReason = TEXT("NiagaraParameterCollection exact /parameters requires each array entry to be an object.");
+			return false;
+		}
+
+		if (!TryGetStringField(ParameterObject, TEXT("friendly_name"), OutDefinition.FriendlyName) || OutDefinition.FriendlyName.TrimStartAndEnd().IsEmpty())
+		{
+			OutReason = TEXT("NiagaraParameterCollection exact /parameters requires every entry to provide a non-empty string 'friendly_name'.");
+			return false;
+		}
+		OutDefinition.FriendlyName.TrimStartAndEndInline();
+		OutDefinition.FullName = ParameterCollection->ParameterNameFromFriendlyString(OutDefinition.FriendlyName).ToString();
+
+		FString RequestedFullName;
+		if (TryGetStringField(ParameterObject, TEXT("full_name"), RequestedFullName) &&
+			!RequestedFullName.TrimStartAndEnd().IsEmpty() &&
+			!RequestedFullName.Equals(OutDefinition.FullName, ESearchCase::IgnoreCase))
+		{
+			OutReason = FString::Printf(
+				TEXT("NiagaraParameterCollection exact /parameters entry '%s' provided full_name '%s', but the current collection namespace resolves it to '%s'."),
+				*OutDefinition.FriendlyName,
+				*RequestedFullName,
+				*OutDefinition.FullName);
+			return false;
+		}
+
+		FString RequestedTypeName;
+		if (!TryGetStringField(ParameterObject, TEXT("type"), RequestedTypeName) || RequestedTypeName.TrimStartAndEnd().IsEmpty())
+		{
+			OutReason = FString::Printf(TEXT("NiagaraParameterCollection exact /parameters entry '%s' must provide a non-empty string 'type'."), *OutDefinition.FriendlyName);
+			return false;
+		}
+
+		FNiagaraTypeDefinition TypeDefinition;
+		if (!TryResolveSupportedTypeByName(RequestedTypeName, TypeDefinition, OutDefinition.ValueKind, OutDefinition.TypeName))
+		{
+			OutReason = FString::Printf(
+				TEXT("NiagaraParameterCollection exact /parameters currently supports only Bool, Float, Integer, Vector 2D, Vector, Vector 4, Color, and Quat parameter definitions. Entry '%s' requested unsupported type '%s'."),
+				*OutDefinition.FriendlyName,
+				*RequestedTypeName);
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* DefaultValue = ParameterObject->Values.Find(TEXT("default_value"));
+		if (DefaultValue == nullptr || !DefaultValue->IsValid())
+		{
+			OutReason = FString::Printf(TEXT("NiagaraParameterCollection exact /parameters entry '%s' must provide 'default_value'."), *OutDefinition.FriendlyName);
+			return false;
+		}
+
+		OutDefinition.Variable = FNiagaraVariable(TypeDefinition, FName(*OutDefinition.FullName));
+
+		FResolvedNiagaraParameterCollectionPath PreviewTarget;
+		PreviewTarget.FriendlyName = OutDefinition.FriendlyName;
+		PreviewTarget.FullName = OutDefinition.FullName;
+		PreviewTarget.TypeName = OutDefinition.TypeName;
+		PreviewTarget.ValueKind = OutDefinition.ValueKind;
+		PreviewTarget.LiveVariable = OutDefinition.Variable;
+
+		if (!TryBuildPreviewValue(PreviewTarget, *DefaultValue, OutDefinition.DefaultBytes, OutDefinition.DefaultPreviewValue, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("NiagaraParameterCollection exact /parameters entry '%s' has invalid default_value. %s"), *OutDefinition.FriendlyName, *OutReason);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryParseStructureParametersValue(
+		UNiagaraParameterCollection* ParameterCollection,
+		const TSharedPtr<FJsonValue>& InputValue,
+		TArray<FUnrealAssistantNiagaraParameterCollectionDefinitionSpec>& OutParameters,
+		FString& OutReason)
+	{
+		OutParameters.Reset();
+		OutReason.Reset();
+
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+		{
+			OutReason = TEXT("NiagaraParameterCollection exact /parameters expects an array value.");
+			return false;
+		}
+
+		TSet<FString> FriendlyNames;
+		for (const TSharedPtr<FJsonValue>& EntryValue : InputValue->AsArray())
+		{
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = TEXT("NiagaraParameterCollection exact /parameters requires each array entry to be an object.");
+				return false;
+			}
+
+			FUnrealAssistantNiagaraParameterCollectionDefinitionSpec Definition;
+			if (!TryBuildParameterDefinitionFromObject(ParameterCollection, EntryValue->AsObject(), Definition, OutReason))
+			{
+				return false;
+			}
+
+			const FString FriendlyNameKey = Definition.FriendlyName.ToLower();
+			if (FriendlyNames.Contains(FriendlyNameKey))
+			{
+				OutReason = FString::Printf(TEXT("NiagaraParameterCollection exact /parameters cannot contain duplicate friendly_name entries. '%s' appears more than once."), *Definition.FriendlyName);
+				return false;
+			}
+
+			FriendlyNames.Add(FriendlyNameKey);
+			OutParameters.Add(MoveTemp(Definition));
+		}
+
+		return true;
+	}
+
+	void ApplyStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TArray<FUnrealAssistantNiagaraParameterCollectionStructureStep>& Steps)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return;
+		}
+
+		for (const FUnrealAssistantNiagaraParameterCollectionStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			Snapshot->SetField(Step.RouteSpec->RootField, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+
+			TSharedPtr<FJsonObject> DefaultsObject;
+			if (TryGetObjectField(Snapshot, TEXT("defaults"), DefaultsObject))
+			{
+				DefaultsObject->SetNumberField(TEXT("parameter_count"), Step.Parameters.Num());
+			}
+
+			TSharedPtr<FJsonObject> DefaultInstanceObject;
+			if (TryGetObjectField(Snapshot, TEXT("default_instance"), DefaultInstanceObject))
+			{
+				DefaultInstanceObject->SetField(TEXT("parameters"), MakeDefaultInstanceParametersJsonValue(Step.Parameters));
+			}
+		}
+	}
+
+	void AddStructureDiffIfRouteChanged(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterSnapshot,
+		const FNiagaraParameterCollectionStructureRouteSpec& Spec,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		const TSharedPtr<FJsonValue> BeforeValue = GetCurrentStructureValue(BeforeSnapshot, Spec);
+		const TSharedPtr<FJsonValue> AfterValue = GetCurrentStructureValue(AfterSnapshot, Spec);
+		if (UnrealAssistant::Patching::AreJsonValuesEqual(BeforeValue, AfterValue))
+		{
+			return;
+		}
+
+		FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+		Change.Op = TEXT("replace");
+		Change.Path = Spec.Path;
+		Change.Before = UnrealAssistant::Patching::CloneJsonValue(BeforeValue);
+		Change.After = UnrealAssistant::Patching::CloneJsonValue(AfterValue);
+	}
+
+	void BuildStructureDiffFromSnapshots(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterSnapshot,
+		const TArray<FUnrealAssistantNiagaraParameterCollectionStructureStep>& Steps,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		for (const FUnrealAssistantNiagaraParameterCollectionStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			AddStructureDiffIfRouteChanged(BeforeSnapshot, AfterSnapshot, *Step.RouteSpec, OutChanges);
+		}
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& ExpectedSnapshot,
+		const TSharedPtr<FJsonObject>& ActualSnapshot,
+		const TArray<FUnrealAssistantNiagaraParameterCollectionStructureStep>& Steps)
+	{
+		for (const FUnrealAssistantNiagaraParameterCollectionStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
+				GetCurrentStructureValue(ExpectedSnapshot, *Step.RouteSpec),
+				GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec)))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	bool IsDrivenBySourceMaterialCollection(
 		UNiagaraParameterCollection* ParameterCollection,
 		const FResolvedNiagaraParameterCollectionPath& Target)
@@ -880,6 +1307,85 @@ namespace
 
 		const FName ParameterName = ParameterCollection->ParameterNameFromFriendlyString(Target.FriendlyName);
 		return SourceCollection->GetParameterId(ParameterName).IsValid();
+	}
+
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		UNiagaraParameterCollection* ParameterCollection,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantNiagaraParameterCollectionStructureStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		if (ParameterCollection != nullptr && ParameterCollection->GetSourceCollection() != nullptr)
+		{
+			OutErrors.Add(MakePatchError(
+				TEXT("PATCH_ROUTE_BLOCKED"),
+				TEXT("NiagaraParameterCollection exact /parameters is currently blocked when the collection is linked to a MaterialParameterCollection source."),
+				AssetData.PackageName.ToString(),
+				TEXT("/parameters"),
+				TEXT("Patch the source MaterialParameterCollection instead, or remove the NiagaraParameterCollection source-material link before retrying exact /parameters.")));
+			return false;
+		}
+
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("NiagaraParameterCollection route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraParameterCollectionStructurePatchHint));
+				return false;
+			}
+
+			const FNiagaraParameterCollectionStructureRouteSpec* RouteSpec = FindStructureRouteSpec(Operation.Path);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					FString::Printf(TEXT("NiagaraParameterCollection route '%s' is not currently writable as an exact structure block."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraParameterCollectionStructurePatchHint));
+				return false;
+			}
+
+			FUnrealAssistantNiagaraParameterCollectionStructureStep Step;
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString ParseReason;
+			if (Step.RouteSpec->Kind == ENiagaraParameterCollectionStructureKind::Parameters &&
+				!TryParseStructureParametersValue(ParameterCollection, Operation.Value, Step.Parameters, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_VALUE"),
+					ParseReason,
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraParameterCollectionStructurePatchHint));
+				return false;
+			}
+
+			Step.NewValue = MakeParametersJsonValue(Step.Parameters);
+			if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				OutWarnings.Add(TEXT("Patch '/parameters' does not change the current NiagaraParameterCollection parameter definition block and was skipped."));
+				continue;
+			}
+
+			OutSteps.Add(MoveTemp(Step));
+		}
+
+		return true;
 	}
 
 	bool TryBuildPatchStep(
@@ -1092,6 +1598,169 @@ namespace
 		return true;
 	}
 
+	bool TryApplyStructureSteps(
+		UNiagaraParameterCollection* ParameterCollection,
+		const TArray<FUnrealAssistantNiagaraParameterCollectionStructureStep>& Steps,
+		FString& OutReason)
+	{
+		if (ParameterCollection == nullptr)
+		{
+			OutReason = TEXT("NiagaraParameterCollection is null.");
+			return false;
+		}
+
+		if (ParameterCollection->GetSourceCollection() != nullptr)
+		{
+			OutReason = TEXT("NiagaraParameterCollection exact /parameters cannot run while the collection is linked to a source MaterialParameterCollection.");
+			return false;
+		}
+
+		UNiagaraParameterCollectionInstance* DefaultInstance = ParameterCollection->GetDefaultInstance();
+		if (DefaultInstance == nullptr)
+		{
+			OutReason = TEXT("NiagaraParameterCollection is missing its default instance.");
+			return false;
+		}
+
+		ParameterCollection->Modify();
+		DefaultInstance->Modify();
+		ParameterCollection->PreEditChange(nullptr);
+
+		for (const FUnrealAssistantNiagaraParameterCollectionStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (Step.RouteSpec->Kind != ENiagaraParameterCollectionStructureKind::Parameters)
+			{
+				continue;
+			}
+
+			const TArray<FNiagaraVariable> ExistingParameters = ParameterCollection->GetParameters();
+			for (const FNiagaraVariable& ExistingParameter : ExistingParameters)
+			{
+				ParameterCollection->RemoveParameter(ExistingParameter);
+			}
+
+			for (const FUnrealAssistantNiagaraParameterCollectionDefinitionSpec& Parameter : Step.Parameters)
+			{
+				ParameterCollection->AddParameter(Parameter.Variable);
+				if (!DefaultInstance->GetParameterStore().SetParameterData(Parameter.DefaultBytes.GetData(), Parameter.Variable, false))
+				{
+					OutReason = FString::Printf(TEXT("Failed to set Niagara parameter '%s' in the default instance store."), *Parameter.FullName);
+					return false;
+				}
+			}
+		}
+
+		DefaultInstance->GetParameterStore().Tick();
+		ParameterCollection->RefreshCompileId();
+
+		for (TObjectIterator<UNiagaraParameterCollectionInstance> It; It; ++It)
+		{
+			UNiagaraParameterCollectionInstance* Instance = *It;
+			if (Instance != DefaultInstance && Instance->GetParent() == ParameterCollection)
+			{
+				Instance->SyncWithCollection();
+			}
+		}
+
+		ParameterCollection->PostEditChange();
+		ParameterCollection->MarkPackageDirty();
+		return true;
+	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UNiagaraParameterCollection* ParameterCollection,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, ParameterCollection, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantNiagaraParameterCollectionStructureStep> PatchSteps;
+		if (!BuildStructurePatchPlan(AssetData, ParameterCollection, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.AfterPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+		ApplyStructurePreviewSnapshot(OutResult.AfterPreviewSnapshot, PatchSteps);
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromSnapshots(OutResult.BeforeSnapshot, OutResult.AfterPreviewSnapshot, PatchSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("NiagaraParameterCollection assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save NiagaraParameterCollection assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective NiagaraParameterCollection structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(ParameterCollection, PatchSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), NiagaraParameterCollectionStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(ParameterCollection, TEXT("NiagaraParameterCollection"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("NiagaraParameterCollection auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, ParameterCollection, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot, PatchSteps))
+		{
+			OutResult.Warnings.Add(TEXT("Live NiagaraParameterCollection structure result differs from the dry-run preview snapshot after save."));
+		}
+
+		return true;
+	}
+
 	bool ExecutePatchInternal(
 		const FAssetData& AssetData,
 		UNiagaraParameterCollection* ParameterCollection,
@@ -1199,5 +1868,38 @@ bool FUnrealAssistantNiagaraParameterCollectionWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasNonStructureOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasNonStructureOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasNonStructureOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("NiagaraParameterCollection Layer 2 exact /parameters requests must currently be sent separately from NiagaraParameterCollection Layer 1 default_value routes under /parameters/<parameter>/default_value."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			NiagaraParameterCollectionStructurePatchHint
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, ParameterCollection, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, ParameterCollection, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

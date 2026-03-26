@@ -2815,19 +2815,21 @@ namespace
 					{
 						TEXT("/parameters/<parameter>/default_value")
 					},
-					TEXT("NiagaraParameterCollection now has a live layer-1 writer for existing default-instance parameter values on supported Niagara primitive types. defaults fields such as namespace, full_namespace, parameter_count, source_material_collection, and has_default_instance remain export-driven summaries, while parameter-definition add/remove/rename work stays in Layer 2.")
+					TEXT("NiagaraParameterCollection now has a live layer-1 writer for existing default-instance parameter values on supported Niagara primitive types. defaults fields such as namespace, full_namespace, parameter_count, source_material_collection, and has_default_instance remain export-driven summaries, while parameter-definition add/remove/rename work stays in exact Layer 2 /parameters.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("parameter definition add/remove/update"),
+						TEXT("supported primitive parameter definition add/remove/reorder"),
 						TEXT("parameter naming-structure adjustments")
 					},
 					{
 						TEXT("/parameters")
 					},
-					{},
-					TEXT("NiagaraParameterCollection structural editing remains declaration-only.")
+					{
+						TEXT("/parameters")
+					},
+					TEXT("NiagaraParameterCollection now has an exact Layer 2 /parameters writer that replaces the full exported parameter-definition array for supported primitive types. Do not mix exact /parameters with Layer 1 /parameters/<parameter>/default_value routes, and patch linked source-material collections through the source MaterialParameterCollection instead.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2835,7 +2837,7 @@ namespace
 						TEXT("parameter layout cache")
 					})
 			},
-			TEXT("NiagaraParameterCollection now has an executable layer-1 writer while parameter-definition structural editing remains declaration-only.")
+			TEXT("NiagaraParameterCollection now has executable layer-1 default_value routes plus an exact Layer 2 /parameters writer for supported primitive parameter definitions.")
 		);
 	}
 
@@ -4263,6 +4265,19 @@ namespace
 		}
 
 		Writer->WriteObjectEnd();
+	}
+
+	bool IsSupportedNiagaraParameterCollectionDefinitionType(const FNiagaraVariable& Parameter)
+	{
+		const FNiagaraTypeDefinition& Type = Parameter.GetType();
+		return Type == FNiagaraTypeDefinition::GetBoolDef()
+			|| Type == FNiagaraTypeDefinition::GetFloatDef()
+			|| Type == FNiagaraTypeDefinition::GetIntDef()
+			|| Type == FNiagaraTypeDefinition::GetVec2Def()
+			|| Type == FNiagaraTypeDefinition::GetVec3Def()
+			|| Type == FNiagaraTypeDefinition::GetVec4Def()
+			|| Type == FNiagaraTypeDefinition::GetColorDef()
+			|| Type == FNiagaraTypeDefinition::GetQuatDef();
 	}
 
 	void WriteNiagaraParameterStoreArray(const FNiagaraParameterStore& Store, const TSharedRef<TJsonWriter<>>& Writer)
@@ -13920,6 +13935,7 @@ namespace
 				Writer->WriteValue(TEXT("full_name"), Parameter.GetName().ToString());
 				Writer->WriteValue(TEXT("friendly_name"), FriendlyParameter.GetName().ToString());
 				Writer->WriteValue(TEXT("type"), Parameter.GetType().GetNameText().ToString());
+				Writer->WriteValue(TEXT("write_supported"), IsSupportedNiagaraParameterCollectionDefinitionType(Parameter));
 				if (DefaultParameterStore != nullptr)
 				{
 					if (Parameter.IsDataInterface())

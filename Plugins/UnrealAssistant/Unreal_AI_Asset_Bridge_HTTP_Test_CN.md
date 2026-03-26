@@ -29,11 +29,12 @@
 - 最新增补测试：`2026-03-25 19:02:41 +08:00`
 - 最新增补测试：`2026-03-25 20:00:46 +08:00`
 - 最新增补测试：`2026-03-26 00:37:11 +08:00`
+- 最新增补测试：`2026-03-26 10:46:46 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`26820`
+- 编辑器 PID：`9076`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -77,6 +78,7 @@
 - LevelSequence 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraEmitter 已升级为 deep_structured，并完成后台模式真实联调
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
+- NiagaraParameterCollection 已完成 Layer 2 exact `/parameters` 写能力烟测，并确认它与 Layer 1 `/parameters/<parameter>/default_value` 混发时会被显式拒绝
 - CurveFloat 已升级为 deep_structured，并完成后台模式真实联调
 - CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -139,6 +141,7 @@
 | TC-045 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 LevelSequence Layer 2 exact `/folders` 与 exact `/marked_frames` 写能力闭环，并将 `bindings`、`tracks` 调整为导出只读摘要 | 通过 |
 | TC-046 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraSystem Layer 2 exact `/user_parameters` 写能力闭环，并记录 `/emitters` 继续保持 declaration-only | 通过 |
 | TC-047 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraEmitter Layer 2 exact `/dependencies` 写能力闭环，并记录其余复杂结构块已收口为导出只读摘要 | 通过 |
+| TC-048 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraParameterCollection Layer 2 exact `/parameters` 写能力闭环，并记录 primitive-only contract、source material collection 阻断与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -2672,3 +2675,70 @@ Invoke-RestMethod -Method Post `
 - exact `/dependencies` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`NiagaraEmitter` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
 - `NiagaraEmitter` 当前正式收口的 Layer 2 contract 只有 exact `/dependencies`；`scripts`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings` 与 `versioning` 已统一改记为导出只读摘要，不再作为正式 patch root
 - exact `/dependencies` 当前按完整数组替换执行，`Self` 依赖在导出里会稳定显示为 `emitter_name = None`；同时它必须与 `Layer 1` 的 `/defaults`、`/fixed_bounds` 分开发送，混发会被显式拒绝
+
+### 5.35I `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`NiagaraParameterCollection` Layer 2 exact `/parameters` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/parameters`
+
+测试目的：
+
+- 完成 `NiagaraParameterCollection` Layer 2 contract 的第一条正式结构写回路由，并验证 exact `/parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `NiagaraParameterCollection` 的 Layer 2 contract 收口为“exact `/parameters` 可执行，但只接受稳定 primitive 参数定义类型”，避免在当前阶段对 Data Interface / UObject 参数定义和 linked source material collection 做出不可稳定重建的承诺
+
+执行步骤：
+
+- 先扩展 `NiagaraParameterCollection` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 active，exact `/parameters` 通过完整数组替换执行结构写回，并在导出结果里补充 `parameters[*].write_supported`
+- 扩展 exact `/parameters` 的解析规则，接受导出稳定别名对应的 primitive 类型：`Bool`、`Float`、`Integer`、`Vector 2D`、`Vector`、`Vector 4`、`Color`、`Quat`
+- 对 `/Game/UnrealAssistantSmoke/NPC_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/parameters]`、`declared_patch_roots = [/parameters]`，并记录当前两参数基线
+- 对 exact `/parameters` 发起真实结构烟测：把基线中的 `SmokeFloat / SmokeColor` 两项整体替换为 `SmokeIntLive / SmokeFloatLive / SmokeColorLive` 三项，验证新增、删除、重排与默认值同步写回
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认三项参数定义和默认实例值都已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/parameters` 已恢复到两参数基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch(dry_run=true)` 请求里同时提交 exact `/parameters` 与 `Layer 1` 的 `/parameters/0/default_value`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/parameters]`
+- `inspect_asset.declared_patch_roots = [/parameters]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layer_2.status = active`
+- `inspect_asset.three_layer_model.layers[layer_1].active_route_patterns = [/parameters/<parameter>/default_value]`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/parameters]`
+- 基线导出结果：`parameter_count = 2`
+- 基线导出结构抽样：`NPC.NPC_UnrealAssistantSmoke.SmokeFloat`、`type = 浮点`、`default_value = 0.25 `；`NPC.NPC_UnrealAssistantSmoke.SmokeColor`、`type = 线性颜色`、`default_value = R: 0.1 G: 0.2 B: 0.3 A: 1 `
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /parameters`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = e347aeb4-4958-0924-c564-fd9fa1117e06`
+- 正式写回后的再次导出结果：`parameter_count = 3`
+- 正式写回后的结构抽样：`NPC.NPC_UnrealAssistantSmoke.SmokeIntLive = 7 `、`NPC.NPC_UnrealAssistantSmoke.SmokeFloatLive = 1.5 `、`NPC.NPC_UnrealAssistantSmoke.SmokeColorLive = R: 0.9 G: 0.1 B: 0.4 A: 1 `
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /parameters`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 35db5ad0-4882-5ad8-a2ab-d1b5b685a36c`
+- `revert_audit.result.source_audit_id = e347aeb4-4958-0924-c564-fd9fa1117e06`
+- 回滚后的再次导出结果：`parameter_count = 2`，且恢复为 `SmokeFloat / SmokeColor` 基线
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/parameters` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`NiagaraParameterCollection` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
+- `NiagaraParameterCollection` 当前正式收口的 Layer 2 contract 只有 exact `/parameters`；Data Interface / UObject 类型参数定义仍不纳入当前结构写面
+- exact `/parameters` 当前按完整数组替换执行，只接受稳定 primitive 参数定义类型；若资产链接了 `source_material_collection`，该路由会被显式阻断并要求改走源 `MaterialParameterCollection`
+- exact `/parameters` 必须与 `Layer 1` 的 `/parameters/<parameter>/default_value` 分开发送，混发会被显式拒绝
