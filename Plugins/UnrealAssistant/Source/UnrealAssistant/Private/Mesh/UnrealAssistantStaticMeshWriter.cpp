@@ -3,6 +3,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Mesh/UnrealAssistantStaticMeshStructureWriter.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshSocket.h"
 #include "Materials/MaterialInterface.h"
@@ -1536,6 +1537,45 @@ bool FUnrealAssistantStaticMeshWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (UnrealAssistant::StaticMeshStructure::HasExactStructureRoute(Operation.Path))
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasPropertyOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasPropertyOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("StaticMesh Layer 2 exact collection requests under /sockets, /material_slots, and /collision must currently be sent separately from StaticMesh Layer 1 /defaults, /material_slots/<slot>/material, /sockets/<socket>/..., and /collision/... routes."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			UnrealAssistant::StaticMeshStructure::GetStructurePatchHint()
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return UnrealAssistant::StaticMeshStructure::ExecutePatch(
+			AssetData,
+			StaticMesh,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoSave,
+			OutResult);
+	}
+
 	return ExecutePatchInternal(
 		AssetData,
 		StaticMesh,

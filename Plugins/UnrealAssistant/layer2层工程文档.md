@@ -122,7 +122,7 @@
 
 - `StaticMesh`
   `Layer 2` 内容：Socket 集合、Section 材质映射集合、简单碰撞体集合。
-  当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
+  当前状态：`Layer 1 active`，`Layer 2 active`；exact `/sockets`、exact `/material_slots`、exact `/collision` 已完成结构 writer、按层审计、回滚与真实烟测闭环，且这些 exact Layer 2 根与 `Layer 1` `/defaults|/material_slots/<slot>/material|/sockets/<socket>/...|/collision/...` 混发会被显式拒绝。
 - `SkeletalMesh`
   `Layer 2` 内容：Mesh Socket 集合、Material Slot 集合及其结构重排。
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
@@ -207,6 +207,7 @@
 补充更新（`2026-03-26`）：`BlackboardData` 现已完成 exact `/keys` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/keys` 与 `Layer 1` `/keys/<key>/description|category|instance_synced|key_type/properties/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`BlackboardData` 收口后，当前执行位置从第七批 `BlackboardData` 顺延到第七批 `InputAction`。
 补充更新（`2026-03-26`）：`InputAction` 现已完成 exact `/triggers` 与 exact `/modifiers` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/triggers|/modifiers` 与 `Layer 1` `/defaults|/player_mappable_settings|/triggers/<trigger>/properties/<field>|/modifiers/<modifier>/properties/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`InputAction` 收口后，当前执行位置从第七批 `InputAction` 顺延到第七批 `InputMappingContext`。
 补充更新（`2026-03-26`）：`InputMappingContext` 现已完成 exact `/mappings` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/mappings` 与 `Layer 1` `/defaults|/input_mode_filter/options|/mappings/<mapping>/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用项目内真实资产 `/Game/Variant_Combat/Input/IMC_Combat` 做顺序结构烟测，确认前两条 mapping 键位可在 `W/S -> S/W -> W/S` 闭环中稳定写入并回滚。`InputMappingContext` 收口后，当前执行位置从第七批 `InputMappingContext` 顺延到第八批 `StaticMesh`。
+补充更新（`2026-03-26`）：`StaticMesh` 现已完成 exact `/sockets`、exact `/material_slots` 与 exact `/collision` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证这些 exact Layer 2 结构根与 `Layer 1` `/defaults|/material_slots/<slot>/material|/sockets/<socket>/...|/collision/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用 smoke 资产 `/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke` 做整组结构替换烟测，确认 2 个 material slots、2 个 sockets 与 `1 sphere + 1 box + 1 capsule + 1 convex` 的 simple collision 基线可稳定写成 `SmokeSocketAlt + SmokeSocketBase + SmokeSocketLive`、`SmokeSlotB -> SmokeSlotA` 顺序及完整 `/collision` 替换后再回滚。`StaticMesh` 收口后，当前执行位置从第八批 `StaticMesh` 顺延到第八批 `SkeletalMesh`。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 
@@ -229,6 +230,7 @@
 补充保留说明：`MaterialParameterCollection` 当前已把 exact `/parameters` 纳入正式 Layer 2 contract，并按完整 `scalar + vector` 参数定义数组替换执行；当前 contract 要求每个条目提供稳定 `name` 与 `default_value`，`id` 可沿用导出值或由 writer 自动补全，且会显式拒绝重复 `name` 或重复 `id`。为避免后续返工，exact `/parameters` 不能与 `Layer 1` `/parameters/scalar|vector/<parameter>/default_value` 在同一次 `apply_patch` 里混发。
 补充保留说明：`BlackboardData` 当前已把 exact `/keys` 纳入正式 Layer 2 contract，并按完整 key 数组替换执行；当前 contract 要求每个 key 条目提供稳定 `name`、`key_type.class` 与 `key_type.properties`，并显式拒绝重复 key 名。为避免后续返工，`/parent/asset_path` 继续保持 declaration-only，且 exact `/keys` 不能与 `Layer 1` `/keys/<key>/...` 在同一次 `apply_patch` 里混发。
 补充保留说明：`InputAction` 当前已把 exact `/triggers` 与 exact `/modifiers` 纳入正式 Layer 2 contract，并按完整数组替换执行；每个条目必须提供稳定 `object_class`，`properties` 可使用导出同形的属性数组（`name/value`）或对象映射。为避免后续返工，exact `/triggers|/modifiers` 不能与 Layer 1 `/defaults/*`、`/player_mappable_settings/<field>`、`/triggers/<trigger>/properties/<field>`、`/modifiers/<modifier>/properties/<field>` 在同一次 `apply_patch` 里混发。
+补充保留说明：`StaticMesh` 当前已把 exact `/sockets`、exact `/material_slots` 与 exact `/collision` 纳入正式 Layer 2 contract，并分别按完整数组或完整对象替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateStaticMeshSmoke` 固定重置到 `SmokeSlotA + SmokeSlotB` 两个材质槽、`SmokeSocketAlt + SmokeSocketBase` 两个 socket，以及 `1 sphere + 1 box + 1 capsule + 1 convex` 的 simple collision 组合。为避免后续返工，exact `/sockets` 当前只接受稳定的 `name`、`tag` 与 `relative_transform.location|rotation|scale` 结构，exact `/material_slots` 要求保持唯一 `slot_name`、显式 `sections` 覆盖并保留 slot 顺序，exact `/collision` 当前只覆盖稳定 simple collision 集合与共享 `BodySetup` 标志，不把复杂碰撞派生数据纳入写面；同时这些 exact Layer 2 根不能与 `Layer 1` `/defaults`、`/material_slots/<slot>/material`、`/sockets/<socket>/...`、`/collision/...` 在同一次 `apply_patch` 里混发。
 
 ## 这条路线的关键原则
 

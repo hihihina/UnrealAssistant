@@ -290,9 +290,9 @@
 - 第 1 层真实内容：既有 lightmap 默认值、既有材质槽材质引用、既有 socket 的 tag/transform 属性、既有 BodySetup 上的碰撞配置。
 - 第 2 层真实内容：Socket 集合、Section 材质映射集合、简单碰撞体集合。
 - 第 3 层真实内容：原始几何、LOD 顶点数据、RenderData、Nanite 数据、复杂碰撞派生数据、导入源数据。
-- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 都已对齐为 `/defaults`、`/material_slots`、`/sockets`、`/collision`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 light map resolution、material slot material、socket tag、socket location、BodySetup physical material 与 double-sided geometry 六类路径。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 都已对齐为 `/defaults`、`/material_slots`、`/sockets`、`/collision`，`can_patch=true`；Layer 1 writer、exact Layer 2 structure writer、按层审计摘要、结构回滚与真实烟测都已接通。真实烟测已覆盖 `/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke` 的 exact `/sockets`、exact `/material_slots` 与 exact `/collision`：基线 `material_slot_count = 2 / socket_count = 2 / sphere_count = 1 / box_count = 1 / capsule_count = 1 / convex_count = 1`，正式写回后集合稳定变为 `SmokeSocketAlt + SmokeSocketBase + SmokeSocketLive`、`SmokeSlotB -> SmokeSlotA` 且 `LOD0 Section0` 归属 `SmokeSlotB`，并把 `double_sided_geometry` 与四类 simple collision 参数同步改写；`get_audit(include_snapshots=true)` 与 `revert_audit` 都稳定闭环。
 - 当前 Layer 1 已执行路由：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location`、`/sockets/<socket>/relative_transform/rotation`、`/sockets/<socket>/relative_transform/scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
-- 当前仍未初始化项与原因：Socket 集合、简单碰撞体集合、Section 材质映射集合都还是 Layer 2 declaration-only；Raw geometry、RenderData、Nanite、复杂碰撞派生数据与导入源数据仍必须保持 Layer 3 硬禁写。
+- 当前 Layer 2 已执行路由：exact `/sockets`、exact `/material_slots`、exact `/collision`；三条结构根都按完整导出块替换执行，其中 exact `/sockets` 会按名字 canonicalize，exact `/material_slots` 保留 slot 顺序并要求 render section 覆盖唯一完整，exact `/collision` 只覆盖稳定 simple collision 集合与共享 BodySetup flags，且这些 exact Layer 2 根必须与 Layer 1 `/defaults`、`/material_slots/<slot>/material`、`/sockets/<socket>/...`、`/collision/...` 分开发送。
 
 ### `SkeletalMesh`
 
@@ -459,8 +459,8 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`BlackboardData`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`InputAction`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`BlackboardData`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`InputAction`、`InputMappingContext`、`StaticMesh`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`SkeletalMesh`、`PhysicsAsset`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -499,6 +499,7 @@
 - `InputMappingContext` Layer 1：`/defaults/context_description`、`/defaults/registration_tracking_mode`、`/input_mode_filter/options`、`/mappings/<mapping>/display_name|display_category|setting_behavior`、`/mappings/<mapping>/player_mappable_settings/<field>`、`/mappings/<mapping>/triggers|modifiers/<entry>/properties/<field>`。
 - `InputMappingContext` Layer 2：exact `/mappings` 已接通并完成真实烟测闭环；当前 contract 按完整 mapping 数组替换执行，且必须与 Layer 1 `/defaults`、`/input_mode_filter/options`、`/mappings/<mapping>/...` 分开发送。
 - `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
+- `StaticMesh` Layer 2：exact `/sockets`、exact `/material_slots`、exact `/collision` 已接通并完成真实烟测闭环；三条结构根分别按完整 socket 数组、完整 material slot 数组与完整 simple collision 对象替换执行，且必须与 Layer 1 `/defaults`、`/material_slots/<slot>/material`、`/sockets/<socket>/...`、`/collision/...` 分开发送。
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
 - `Skeleton` Layer 1：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
@@ -515,8 +516,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；主线 declaration-only 收口资产已顺延到第八批：`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`World`。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData`、`InputAction` 与 `InputMappingContext` 都已完成本轮正式收口，后续工作重点顺延到第八批 `StaticMesh`。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；主线 declaration-only 收口资产已顺延到第八批：`SkeletalMesh`、`PhysicsAsset`、`World`。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData`、`InputAction`、`InputMappingContext` 与 `StaticMesh` 都已完成本轮正式收口，后续工作重点顺延到第八批 `SkeletalMesh`。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展
@@ -642,9 +643,9 @@
 当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
 - 全部目标资产都已经进入三层模型声明范围。
-- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / BlackboardData / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat / CurveLinearColor / MaterialParameterCollection / InputAction / InputMappingContext` 等资产都已进入“部分可执行”阶段。
+- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / BlackboardData / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat / CurveLinearColor / MaterialParameterCollection / InputAction / InputMappingContext / StaticMesh` 等资产都已进入“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData`、`InputAction` 与 `InputMappingContext` 都已完成正式收口，当前顺延到第八批 `StaticMesh`，随后继续推进第八批网格/物理/世界类结构面。
+- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData`、`InputAction`、`InputMappingContext` 与 `StaticMesh` 都已完成正式收口，当前顺延到第八批 `SkeletalMesh`，随后继续推进第八批网格/物理/世界类结构面。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

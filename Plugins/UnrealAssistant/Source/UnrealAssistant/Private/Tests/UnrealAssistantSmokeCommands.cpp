@@ -39,8 +39,12 @@
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/BoxElem.h"
+#include "PhysicsEngine/ConvexElem.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
+#include "PhysicsEngine/SphereElem.h"
+#include "PhysicsEngine/SphylElem.h"
 #include "Protocol/UnrealAssistantProtocolModel.h"
 #include "Rigs/RigHierarchyController.h"
 #include "UnrealAssistantLog.h"
@@ -103,6 +107,7 @@ namespace
 	constexpr const TCHAR* StaticMeshObjectPath = TEXT("/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke.SM_UnrealAssistantSmoke");
 	constexpr const TCHAR* StaticMeshSourceObjectPath = TEXT("/Engine/BasicShapes/Cube.Cube");
 	constexpr const TCHAR* StaticMeshBaseMaterialObjectPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
+	constexpr const TCHAR* StaticMeshAltMaterialObjectPath = TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial");
 	constexpr const TCHAR* SkeletalMeshPackagePath = TEXT("/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletalMeshObjectPath = TEXT("/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke.SKM_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletalMeshSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple");
@@ -1645,36 +1650,80 @@ namespace
 			return;
 		}
 
+		UMaterialInterface* AltMaterial = LoadObject<UMaterialInterface>(nullptr, StaticMeshAltMaterialObjectPath);
+		if (AltMaterial == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load StaticMesh smoke alt material '%s'."), StaticMeshAltMaterialObjectPath);
+			return;
+		}
+
 		StaticMesh->Modify();
 		StaticMesh->PreEditChange(nullptr);
 		StaticMesh->SetLightMapResolution(64);
 		StaticMesh->SetLightMapCoordinateIndex(0);
 
-		TArray<FStaticMaterial> StaticMaterials = StaticMesh->GetStaticMaterials();
-		if (StaticMaterials.IsEmpty())
+		TArray<FStaticMaterial> StaticMaterials;
 		{
-			StaticMaterials.Add(FStaticMaterial(BaseMaterial, FName(TEXT("SmokeSlot")), FName(TEXT("SmokeSlot"))));
-		}
-		else
-		{
-			StaticMaterials[0].MaterialInterface = BaseMaterial;
+			FStaticMaterial& SlotA = StaticMaterials.AddDefaulted_GetRef();
+			SlotA.MaterialInterface = BaseMaterial;
+			SlotA.MaterialSlotName = FName(TEXT("SmokeSlotA"));
+#if WITH_EDITORONLY_DATA
+			SlotA.ImportedMaterialSlotName = FName(TEXT("SmokeSlotA"));
+#endif
+
+			FStaticMaterial& SlotB = StaticMaterials.AddDefaulted_GetRef();
+			SlotB.MaterialInterface = AltMaterial;
+			SlotB.MaterialSlotName = FName(TEXT("SmokeSlotB"));
+#if WITH_EDITORONLY_DATA
+			SlotB.ImportedMaterialSlotName = FName(TEXT("SmokeSlotB"));
+#endif
 		}
 		StaticMesh->SetStaticMaterials(StaticMaterials);
 
-		StaticMesh->Sockets.Reset();
-		UStaticMeshSocket* Socket = NewObject<UStaticMeshSocket>(StaticMesh, FName(TEXT("SmokeSocket")), RF_Transactional);
-		if (Socket == nullptr)
+		FMeshSectionInfoMap& SectionInfoMap = StaticMesh->GetSectionInfoMap();
+		SectionInfoMap.Clear();
+		FMeshSectionInfoMap& OriginalSectionInfoMap = StaticMesh->GetOriginalSectionInfoMap();
+		OriginalSectionInfoMap.Clear();
+		for (int32 LodIndex = 0; LodIndex < StaticMesh->GetNumLODs(); ++LodIndex)
 		{
-			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate StaticMesh smoke socket."));
+			for (int32 SectionIndex = 0; SectionIndex < StaticMesh->GetNumSections(LodIndex); ++SectionIndex)
+			{
+				FMeshSectionInfo SectionInfo = SectionInfoMap.Get(LodIndex, SectionIndex);
+				SectionInfo.MaterialIndex = 0;
+				SectionInfoMap.Set(LodIndex, SectionIndex, SectionInfo);
+				OriginalSectionInfoMap.Set(LodIndex, SectionIndex, SectionInfo);
+			}
+		}
+
+		StaticMesh->Sockets.Reset();
+		auto AddSmokeSocket = [StaticMesh](const TCHAR* SocketName, const TCHAR* Tag, const FVector& Location, const FRotator& Rotation, const FVector& Scale) -> bool
+		{
+			UStaticMeshSocket* Socket = NewObject<UStaticMeshSocket>(StaticMesh, NAME_None, RF_Transactional);
+			if (Socket == nullptr)
+			{
+				return false;
+			}
+
+			Socket->SocketName = FName(SocketName);
+			Socket->Tag = Tag;
+			Socket->RelativeLocation = Location;
+			Socket->RelativeRotation = Rotation;
+			Socket->RelativeScale = Scale;
+			StaticMesh->Sockets.Add(Socket);
+			return true;
+		};
+
+		if (!AddSmokeSocket(TEXT("SmokeSocketBase"), TEXT("BaseSmokeTag"), FVector(10.0f, 20.0f, 30.0f), FRotator(5.0f, 35.0f, 10.0f), FVector(1.0f, 1.0f, 1.0f)))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate first StaticMesh smoke socket."));
 			return;
 		}
 
-		Socket->SocketName = TEXT("SmokeSocket");
-		Socket->Tag = TEXT("BaseSmokeTag");
-		Socket->RelativeLocation = FVector(10.0f, 20.0f, 30.0f);
-		Socket->RelativeRotation = FRotator(5.0f, 35.0f, 10.0f);
-		Socket->RelativeScale = FVector(1.0f, 1.0f, 1.0f);
-		StaticMesh->Sockets.Add(Socket);
+		if (!AddSmokeSocket(TEXT("SmokeSocketAlt"), TEXT("AltSmokeTag"), FVector(-15.0f, 5.0f, 12.0f), FRotator(0.0f, -45.0f, 20.0f), FVector(1.2f, 0.8f, 1.0f)))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate second StaticMesh smoke socket."));
+			return;
+		}
 
 		if (StaticMesh->GetBodySetup() == nullptr)
 		{
@@ -1691,8 +1740,65 @@ namespace
 		BodySetup->Modify();
 		BodySetup->PhysMaterial = nullptr;
 		BodySetup->bDoubleSidedGeometry = false;
+
+		BodySetup->AggGeom.SphereElems.Reset();
+		{
+			FKSphereElem& SphereElem = BodySetup->AggGeom.SphereElems.AddDefaulted_GetRef();
+			SphereElem.Center = FVector(12.0f, 0.0f, 0.0f);
+			SphereElem.Radius = 18.0f;
+		}
+
+		BodySetup->AggGeom.BoxElems.Reset();
+		{
+			FKBoxElem& BoxElem = BodySetup->AggGeom.BoxElems.AddDefaulted_GetRef();
+			BoxElem.Center = FVector::ZeroVector;
+			BoxElem.Rotation = FRotator::ZeroRotator;
+			BoxElem.X = 30.0f;
+			BoxElem.Y = 20.0f;
+			BoxElem.Z = 15.0f;
+		}
+
+		BodySetup->AggGeom.SphylElems.Reset();
+		{
+			FKSphylElem& CapsuleElem = BodySetup->AggGeom.SphylElems.AddDefaulted_GetRef();
+			CapsuleElem.Center = FVector(-10.0f, 0.0f, 0.0f);
+			CapsuleElem.Rotation = FRotator(0.0f, 0.0f, 90.0f);
+			CapsuleElem.Radius = 8.0f;
+			CapsuleElem.Length = 24.0f;
+		}
+
+		BodySetup->AggGeom.ConvexElems.Reset();
+		{
+			FKConvexElem& ConvexElem = BodySetup->AggGeom.ConvexElems.AddDefaulted_GetRef();
+			ConvexElem.VertexData = {
+				FVector(-8.0f, -8.0f, -8.0f),
+				FVector(8.0f, -8.0f, -8.0f),
+				FVector(8.0f, 8.0f, -8.0f),
+				FVector(-8.0f, 8.0f, -8.0f),
+				FVector(-8.0f, -8.0f, 8.0f),
+				FVector(8.0f, -8.0f, 8.0f),
+				FVector(8.0f, 8.0f, 8.0f),
+				FVector(-8.0f, 8.0f, 8.0f)
+			};
+			ConvexElem.IndexData = {
+				0, 1, 2, 0, 2, 3,
+				4, 5, 6, 4, 6, 7,
+				0, 1, 5, 0, 5, 4,
+				1, 2, 6, 1, 6, 5,
+				2, 3, 7, 2, 7, 6,
+				3, 0, 4, 3, 4, 7
+			};
+			ConvexElem.SetTransform(FTransform(FRotator::ZeroRotator, FVector(0.0f, 22.0f, 0.0f), FVector(1.0f, 1.0f, 1.0f)));
+			ConvexElem.UpdateElemBox();
+		}
+
 		BodySetup->InvalidatePhysicsData();
 		BodySetup->CreatePhysicsMeshes();
+		for (FKConvexElem& ConvexElem : BodySetup->AggGeom.ConvexElems)
+		{
+			ConvexElem.UpdateElemBox();
+			ConvexElem.ComputeChaosConvexIndices(true);
+		}
 
 		StaticMesh->PostEditChange();
 		StaticMesh->MarkPackageDirty();

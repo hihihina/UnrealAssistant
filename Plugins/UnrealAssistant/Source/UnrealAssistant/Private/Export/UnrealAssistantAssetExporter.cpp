@@ -137,10 +137,14 @@
 #include "INiagaraEditorTypeUtilities.h"
 #include "NiagaraUserRedirectionParameterStore.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/BoxElem.h"
 #include "PhysicsEngine/ConstraintInstance.h"
+#include "PhysicsEngine/ConvexElem.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/PhysicsConstraintTemplate.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
+#include "PhysicsEngine/SphereElem.h"
+#include "PhysicsEngine/SphylElem.h"
 #include "PhysicalMaterials/PhysicalMaterialMask.h"
 #include "PixelFormat.h"
 #include "PlayerMappableKeySettings.h"
@@ -553,9 +557,16 @@ namespace
 
 	struct FUnrealAssistantMeshMaterialSlotExport
 	{
+		struct FSectionReference
+		{
+			int32 LodIndex = 0;
+			int32 SectionIndex = 0;
+		};
+
 		FString SlotName;
 		FString ImportedSlotName;
 		FString MaterialReference;
+		TArray<FSectionReference> Sections;
 	};
 
 	struct FUnrealAssistantScalarParameterExport
@@ -649,6 +660,47 @@ namespace
 		int32 VertexCount = 0;
 		int32 TriangleCount = 0;
 		int32 TexCoordCount = 0;
+	};
+
+	struct FUnrealAssistantStaticMeshCollisionSphereExport
+	{
+		FVector Center = FVector::ZeroVector;
+		double Radius = 0.0;
+	};
+
+	struct FUnrealAssistantStaticMeshCollisionBoxExport
+	{
+		FVector Center = FVector::ZeroVector;
+		FRotator Rotation = FRotator::ZeroRotator;
+		double X = 0.0;
+		double Y = 0.0;
+		double Z = 0.0;
+	};
+
+	struct FUnrealAssistantStaticMeshCollisionCapsuleExport
+	{
+		FVector Center = FVector::ZeroVector;
+		FRotator Rotation = FRotator::ZeroRotator;
+		double Radius = 0.0;
+		double Length = 0.0;
+	};
+
+	struct FUnrealAssistantStaticMeshCollisionConvexExport
+	{
+		FTransform Transform = FTransform::Identity;
+		TArray<FVector> VertexData;
+		TArray<int32> IndexData;
+	};
+
+	struct FUnrealAssistantStaticMeshCollisionExport
+	{
+		bool bHasBodySetup = false;
+		FString SimplePhysicalMaterial;
+		bool bDoubleSidedGeometry = false;
+		TArray<FUnrealAssistantStaticMeshCollisionSphereExport> Spheres;
+		TArray<FUnrealAssistantStaticMeshCollisionBoxExport> Boxes;
+		TArray<FUnrealAssistantStaticMeshCollisionCapsuleExport> Capsules;
+		TArray<FUnrealAssistantStaticMeshCollisionConvexExport> Convexes;
 	};
 
 	struct FUnrealAssistantSkeletalMeshLodExport
@@ -1808,7 +1860,7 @@ namespace
 					TEXT("StaticMesh now has a live layer-1 writer for existing lightmap defaults, existing material slot references, existing socket tag/transform properties, and existing BodySetup collision settings. Summary-only fields such as lod_count, material_slot_count, socket_count, nanite_enabled, bounds, collision primitive counts, and LOD statistics remain read-only export data.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("socket collections"),
 						TEXT("simple collision body collections"),
@@ -1819,8 +1871,12 @@ namespace
 						TEXT("/collision"),
 						TEXT("/material_slots")
 					},
-					{},
-					TEXT("StaticMesh structural editing for socket collections, collision primitive collections, and section/material mapping remains declaration-only.")
+					{
+						TEXT("/sockets"),
+						TEXT("/collision"),
+						TEXT("/material_slots")
+					},
+					TEXT("StaticMesh Layer 2 now executes exact /sockets, exact /collision, and exact /material_slots full-structure replacements. exact /sockets is canonicalized by socket name, exact /material_slots preserves slot order while carrying section-to-slot assignments, and exact /collision replaces stable simple collision collections plus shared BodySetup flags. These exact structure routes must be sent separately from Layer 1 property routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1832,7 +1888,7 @@ namespace
 						TEXT("import source data")
 					})
 			},
-			TEXT("StaticMesh now has an executable layer-1 writer while structural socket/collision/material-slot editing remains declaration-only.")
+			TEXT("StaticMesh now has executable Layer 1 property writers and executable Layer 2 exact structure writers for sockets, material slots, and simple collision collections.")
 		);
 	}
 
@@ -9125,14 +9181,42 @@ namespace
 			OutSlots.Add({
 				StaticMaterial.MaterialSlotName.ToString(),
 				StaticMaterial.ImportedMaterialSlotName.ToString(),
-				GetStableAssetReference(StaticMaterial.MaterialInterface)
+				GetStableAssetReference(StaticMaterial.MaterialInterface),
+				{}
 			});
 		}
 
-		Algo::Sort(OutSlots, [](const FUnrealAssistantMeshMaterialSlotExport& Left, const FUnrealAssistantMeshMaterialSlotExport& Right)
+		const FMeshSectionInfoMap& SectionInfoMap = StaticMesh->GetSectionInfoMap();
+		for (int32 LodIndex = 0; LodIndex < StaticMesh->GetNumLODs(); ++LodIndex)
 		{
-			return Left.SlotName < Right.SlotName;
-		});
+			const int32 SectionCount = StaticMesh->GetNumSections(LodIndex);
+			for (int32 SectionIndex = 0; SectionIndex < SectionCount; ++SectionIndex)
+			{
+				int32 MaterialIndex = SectionInfoMap.Get(LodIndex, SectionIndex).MaterialIndex;
+				if (!OutSlots.IsValidIndex(MaterialIndex))
+				{
+					MaterialIndex = OutSlots.IsValidIndex(SectionIndex) ? SectionIndex : 0;
+				}
+
+				if (!OutSlots.IsValidIndex(MaterialIndex))
+				{
+					continue;
+				}
+
+				OutSlots[MaterialIndex].Sections.Add({
+					LodIndex,
+					SectionIndex
+				});
+			}
+		}
+
+		for (FUnrealAssistantMeshMaterialSlotExport& Slot : OutSlots)
+		{
+			Algo::Sort(Slot.Sections, [](const FUnrealAssistantMeshMaterialSlotExport::FSectionReference& Left, const FUnrealAssistantMeshMaterialSlotExport::FSectionReference& Right)
+			{
+				return Left.LodIndex == Right.LodIndex ? Left.SectionIndex < Right.SectionIndex : Left.LodIndex < Right.LodIndex;
+			});
+		}
 	}
 
 	void CollectSkeletalMeshMaterialSlots(const USkeletalMesh* SkeletalMesh, TArray<FUnrealAssistantMeshMaterialSlotExport>& OutSlots)
@@ -9207,6 +9291,66 @@ namespace
 				StaticMesh->GetNumTriangles(LODIndex),
 				StaticMesh->GetNumTexCoords(LODIndex)
 			});
+		}
+	}
+
+	void CollectStaticMeshCollision(const UStaticMesh* StaticMesh, FUnrealAssistantStaticMeshCollisionExport& OutCollision)
+	{
+		OutCollision = {};
+		if (StaticMesh == nullptr)
+		{
+			return;
+		}
+
+		const UBodySetup* BodySetup = StaticMesh->GetBodySetup();
+		OutCollision.bHasBodySetup = BodySetup != nullptr;
+		if (BodySetup == nullptr)
+		{
+			return;
+		}
+
+		OutCollision.SimplePhysicalMaterial = GetStableAssetReference(BodySetup->PhysMaterial);
+		OutCollision.bDoubleSidedGeometry = BodySetup->bDoubleSidedGeometry;
+
+		OutCollision.Spheres.Reserve(BodySetup->AggGeom.SphereElems.Num());
+		for (const FKSphereElem& Sphere : BodySetup->AggGeom.SphereElems)
+		{
+			OutCollision.Spheres.Add({
+				Sphere.Center,
+				Sphere.Radius
+			});
+		}
+
+		OutCollision.Boxes.Reserve(BodySetup->AggGeom.BoxElems.Num());
+		for (const FKBoxElem& Box : BodySetup->AggGeom.BoxElems)
+		{
+			OutCollision.Boxes.Add({
+				Box.Center,
+				Box.Rotation,
+				Box.X,
+				Box.Y,
+				Box.Z
+			});
+		}
+
+		OutCollision.Capsules.Reserve(BodySetup->AggGeom.SphylElems.Num());
+		for (const FKSphylElem& Capsule : BodySetup->AggGeom.SphylElems)
+		{
+			OutCollision.Capsules.Add({
+				Capsule.Center,
+				Capsule.Rotation,
+				Capsule.Radius,
+				Capsule.Length
+			});
+		}
+
+		OutCollision.Convexes.Reserve(BodySetup->AggGeom.ConvexElems.Num());
+		for (const FKConvexElem& Convex : BodySetup->AggGeom.ConvexElems)
+		{
+			FUnrealAssistantStaticMeshCollisionConvexExport& Export = OutCollision.Convexes.AddDefaulted_GetRef();
+			Export.Transform = Convex.GetTransform();
+			Export.VertexData = Convex.VertexData;
+			Export.IndexData = Convex.IndexData;
 		}
 	}
 
@@ -11913,11 +12057,13 @@ namespace
 		TArray<FUnrealAssistantMeshMaterialSlotExport> MaterialSlots;
 		TArray<FUnrealAssistantStaticMeshSocketExport> Sockets;
 		TArray<FUnrealAssistantStaticMeshLodExport> Lods;
+		FUnrealAssistantStaticMeshCollisionExport Collision;
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
 			CollectStaticMeshMaterialSlots(StaticMesh, MaterialSlots);
 			CollectStaticMeshSockets(StaticMesh, Sockets);
 			CollectStaticMeshLods(StaticMesh, Lods);
+			CollectStaticMeshCollision(StaticMesh, Collision);
 		}
 
 		TSharedRef<TJsonWriter<>> Writer = BeginExportDocument(AssetData, Support, ExportMode, OutResult);
@@ -11928,8 +12074,6 @@ namespace
 
 		if (!IsMetadataOnlyMode(ExportMode))
 		{
-			const UBodySetup* BodySetup = StaticMesh->GetBodySetup();
-
 			Writer->WriteObjectStart(TEXT("defaults"));
 			Writer->WriteValue(TEXT("lod_count"), StaticMesh->GetNumLODs());
 			Writer->WriteValue(TEXT("material_slot_count"), StaticMesh->GetStaticMaterials().Num());
@@ -11962,6 +12106,15 @@ namespace
 				Writer->WriteValue(TEXT("slot_name"), Slot.SlotName);
 				Writer->WriteValue(TEXT("imported_slot_name"), Slot.ImportedSlotName);
 				Writer->WriteValue(TEXT("material"), Slot.MaterialReference);
+				Writer->WriteArrayStart(TEXT("sections"));
+				for (const FUnrealAssistantMeshMaterialSlotExport::FSectionReference& Section : Slot.Sections)
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("lod_index"), Section.LodIndex);
+					Writer->WriteValue(TEXT("section_index"), Section.SectionIndex);
+					Writer->WriteObjectEnd();
+				}
+				Writer->WriteArrayEnd();
 				Writer->WriteObjectEnd();
 			}
 			Writer->WriteArrayEnd();
@@ -11986,16 +12139,88 @@ namespace
 			Writer->WriteArrayEnd();
 
 			Writer->WriteObjectStart(TEXT("collision"));
-			Writer->WriteValue(TEXT("has_body_setup"), BodySetup != nullptr);
-			if (BodySetup != nullptr)
+			Writer->WriteValue(TEXT("has_body_setup"), Collision.bHasBodySetup);
+			Writer->WriteValue(TEXT("simple_physical_material"), Collision.SimplePhysicalMaterial);
+			Writer->WriteValue(TEXT("double_sided_geometry"), Collision.bDoubleSidedGeometry);
+			Writer->WriteValue(TEXT("sphere_count"), Collision.Spheres.Num());
+			Writer->WriteValue(TEXT("box_count"), Collision.Boxes.Num());
+			Writer->WriteValue(TEXT("capsule_count"), Collision.Capsules.Num());
+			Writer->WriteValue(TEXT("convex_count"), Collision.Convexes.Num());
+
+			Writer->WriteArrayStart(TEXT("spheres"));
+			for (const FUnrealAssistantStaticMeshCollisionSphereExport& Sphere : Collision.Spheres)
 			{
-				Writer->WriteValue(TEXT("simple_physical_material"), GetStableAssetReference(BodySetup->PhysMaterial));
-				Writer->WriteValue(TEXT("double_sided_geometry"), BodySetup->bDoubleSidedGeometry);
-				Writer->WriteValue(TEXT("sphere_count"), BodySetup->AggGeom.SphereElems.Num());
-				Writer->WriteValue(TEXT("box_count"), BodySetup->AggGeom.BoxElems.Num());
-				Writer->WriteValue(TEXT("capsule_count"), BodySetup->AggGeom.SphylElems.Num());
-				Writer->WriteValue(TEXT("convex_count"), BodySetup->AggGeom.ConvexElems.Num());
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("center"));
+				WriteVectorObject(Sphere.Center, Writer);
+				Writer->WriteValue(TEXT("radius"), Sphere.Radius);
+				Writer->WriteObjectEnd();
 			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("boxes"));
+			for (const FUnrealAssistantStaticMeshCollisionBoxExport& Box : Collision.Boxes)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("center"));
+				WriteVectorObject(Box.Center, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("rotation"));
+				WriteRotatorObject(Box.Rotation, Writer);
+				Writer->WriteValue(TEXT("x"), Box.X);
+				Writer->WriteValue(TEXT("y"), Box.Y);
+				Writer->WriteValue(TEXT("z"), Box.Z);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("capsules"));
+			for (const FUnrealAssistantStaticMeshCollisionCapsuleExport& Capsule : Collision.Capsules)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("center"));
+				WriteVectorObject(Capsule.Center, Writer);
+				Writer->WriteIdentifierPrefix(TEXT("rotation"));
+				WriteRotatorObject(Capsule.Rotation, Writer);
+				Writer->WriteValue(TEXT("radius"), Capsule.Radius);
+				Writer->WriteValue(TEXT("length"), Capsule.Length);
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
+
+			Writer->WriteArrayStart(TEXT("convexes"));
+			for (const FUnrealAssistantStaticMeshCollisionConvexExport& Convex : Collision.Convexes)
+			{
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("transform"));
+				Writer->WriteObjectStart();
+				Writer->WriteIdentifierPrefix(TEXT("location"));
+				WriteVectorObject(Convex.Transform.GetLocation(), Writer);
+				Writer->WriteIdentifierPrefix(TEXT("rotation"));
+				WriteRotatorObject(Convex.Transform.Rotator(), Writer);
+				Writer->WriteIdentifierPrefix(TEXT("scale"));
+				WriteVectorObject(Convex.Transform.GetScale3D(), Writer);
+				Writer->WriteObjectEnd();
+
+				Writer->WriteArrayStart(TEXT("vertex_data"));
+				for (const FVector& Vertex : Convex.VertexData)
+				{
+					Writer->WriteObjectStart();
+					Writer->WriteValue(TEXT("x"), Vertex.X);
+					Writer->WriteValue(TEXT("y"), Vertex.Y);
+					Writer->WriteValue(TEXT("z"), Vertex.Z);
+					Writer->WriteObjectEnd();
+				}
+				Writer->WriteArrayEnd();
+
+				Writer->WriteArrayStart(TEXT("index_data"));
+				for (const int32 Index : Convex.IndexData)
+				{
+					Writer->WriteValue(Index);
+				}
+				Writer->WriteArrayEnd();
+				Writer->WriteObjectEnd();
+			}
+			Writer->WriteArrayEnd();
 			Writer->WriteObjectEnd();
 		}
 
