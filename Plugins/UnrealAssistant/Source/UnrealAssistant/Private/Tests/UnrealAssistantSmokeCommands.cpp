@@ -3,6 +3,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimTypes.h"
+#include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "BehaviorTree/BehaviorTree.h"
@@ -69,6 +70,12 @@ namespace
 	constexpr const TCHAR* AnimMontageObjectPath = TEXT("/Game/UnrealAssistantSmoke/AM_UnrealAssistantSmoke.AM_UnrealAssistantSmoke");
 	constexpr const TCHAR* AnimMontagePrimarySourceObjectPath = TEXT("/Game/Variant_Platforming/Anims/AM_Dash.AM_Dash");
 	constexpr const TCHAR* AnimMontageFallbackSourceObjectPath = TEXT("/Game/Characters/Mannequins/Anims/Pistol/MM_Pistol_Fire_Montage.MM_Pistol_Fire_Montage");
+	constexpr const TCHAR* BlendSpacePackagePath = TEXT("/Game/UnrealAssistantSmoke/BS_UnrealAssistantSmoke");
+	constexpr const TCHAR* BlendSpaceObjectPath = TEXT("/Game/UnrealAssistantSmoke/BS_UnrealAssistantSmoke.BS_UnrealAssistantSmoke");
+	constexpr const TCHAR* BlendSpaceSourceObjectPath = TEXT("/Game/Characters/Mannequins/Anims/Unarmed/BS_Idle_Walk_Run.BS_Idle_Walk_Run");
+	constexpr const TCHAR* BlendSpaceIdleSampleObjectPath = TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle.MM_Idle");
+	constexpr const TCHAR* BlendSpaceForwardSampleObjectPath = TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Fwd.MF_Unarmed_Walk_Fwd");
+	constexpr const TCHAR* BlendSpaceBackwardSampleObjectPath = TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_Bwd.MF_Unarmed_Walk_Bwd");
 	constexpr const TCHAR* MaterialPackagePath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialObjectPath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke.M_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialPrimarySourceObjectPath = TEXT("/Game/LevelPrototyping/Materials/M_PrototypeGrid.M_PrototypeGrid");
@@ -587,6 +594,137 @@ namespace
 			Display,
 			TEXT("AnimMontage smoke asset ready: %s (%s)"),
 			AnimMontageObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	UBlendSpace* LoadOrCreateBlendSpaceSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UBlendSpace* ExistingAsset = LoadObject<UBlendSpace>(nullptr, BlendSpaceObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UBlendSpace* SourceBlendSpace = LoadObject<UBlendSpace>(nullptr, BlendSpaceSourceObjectPath);
+		if (SourceBlendSpace == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load BlendSpace smoke source asset '%s'."), BlendSpaceSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(BlendSpacePackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for BlendSpace smoke asset."), BlendSpacePackagePath);
+			return nullptr;
+		}
+
+		UBlendSpace* NewAsset = DuplicateObject<UBlendSpace>(SourceBlendSpace, Package, FName(TEXT("BS_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate BlendSpace smoke asset from '%s'."), BlendSpaceSourceObjectPath);
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureBlendSpaceSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UBlendSpace* BlendSpace = LoadOrCreateBlendSpaceSmokeAsset(bCreatedAsset);
+		if (BlendSpace == nullptr)
+		{
+			return;
+		}
+
+		UAnimSequence* IdleSequence = LoadObject<UAnimSequence>(nullptr, BlendSpaceIdleSampleObjectPath);
+		UAnimSequence* ForwardSequence = LoadObject<UAnimSequence>(nullptr, BlendSpaceForwardSampleObjectPath);
+		UAnimSequence* BackwardSequence = LoadObject<UAnimSequence>(nullptr, BlendSpaceBackwardSampleObjectPath);
+		if (IdleSequence == nullptr || ForwardSequence == nullptr || BackwardSequence == nullptr)
+		{
+			UE_LOG(
+				LogUnrealAssistant,
+				Error,
+				TEXT("BlendSpace smoke asset requires sample sequences '%s', '%s', and '%s'."),
+				BlendSpaceIdleSampleObjectPath,
+				BlendSpaceForwardSampleObjectPath,
+				BlendSpaceBackwardSampleObjectPath);
+			return;
+		}
+
+		const FBlendParameter& AxisX = BlendSpace->GetBlendParameter(0);
+		const FBlendParameter& AxisY = BlendSpace->GetBlendParameter(1);
+		if (!(AxisX.Min < AxisX.Max) || !(AxisY.Min < AxisY.Max))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("BlendSpace smoke asset '%s' does not expose valid axis bounds."), BlendSpaceObjectPath);
+			return;
+		}
+
+		const float MidX = (AxisX.Min + AxisX.Max) * 0.5f;
+
+		BlendSpace->Modify();
+		BlendSpace->PreEditChange(nullptr);
+
+		FArrayProperty* SampleDataProperty = FindFProperty<FArrayProperty>(UBlendSpace::StaticClass(), TEXT("SampleData"));
+		TArray<FBlendSample>* MutableSamples = SampleDataProperty != nullptr
+			? SampleDataProperty->ContainerPtrToValuePtr<TArray<FBlendSample>>(BlendSpace)
+			: nullptr;
+		if (MutableSamples == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("BlendSpace smoke asset '%s' does not expose mutable SampleData reflection."), BlendSpaceObjectPath);
+			return;
+		}
+
+		while (BlendSpace->GetBlendSamples().Num() > 0)
+		{
+			BlendSpace->DeleteSample(BlendSpace->GetBlendSamples().Num() - 1);
+		}
+
+		auto AddSmokeSample = [BlendSpace, MutableSamples](UAnimSequence* Sequence, const FVector& SampleValue, float RateScale) -> bool
+		{
+			const int32 NewSampleIndex = BlendSpace->AddSample(Sequence, SampleValue);
+			if (NewSampleIndex == INDEX_NONE || !MutableSamples->IsValidIndex(NewSampleIndex))
+			{
+				return false;
+			}
+
+			(*MutableSamples)[NewSampleIndex].RateScale = RateScale;
+			return true;
+		};
+
+		if (!AddSmokeSample(IdleSequence, FVector(AxisX.Min, AxisY.Min, 0.0f), 1.0f) ||
+			!AddSmokeSample(ForwardSequence, FVector(AxisX.Max, AxisY.Min, 0.0f), 1.15f) ||
+			!AddSmokeSample(BackwardSequence, FVector(MidX, AxisY.Max, 0.0f), 0.85f))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to configure BlendSpace smoke samples for '%s'."), BlendSpaceObjectPath);
+			return;
+		}
+
+#if WITH_EDITOR
+		BlendSpace->ValidateSampleData();
+		BlendSpace->ResampleData();
+#endif
+		BlendSpace->PostEditChange();
+		BlendSpace->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(BlendSpace, TEXT("BlendSpace smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save BlendSpace smoke asset '%s': %s"), BlendSpaceObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("BlendSpace smoke asset ready: %s (%s)"),
+			BlendSpaceObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -2055,6 +2193,11 @@ namespace
 		TEXT("UnrealAssistant.CreateAnimMontageSmoke"),
 		TEXT("Create or refresh an AnimMontage smoke asset for Layer 2 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureAnimMontageSmokeAsset));
+
+	FAutoConsoleCommand CreateBlendSpaceSmokeCommand(
+		TEXT("UnrealAssistant.CreateBlendSpaceSmoke"),
+		TEXT("Create or refresh a BlendSpace smoke asset for Layer 2 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureBlendSpaceSmokeAsset));
 
 	FAutoConsoleCommand CreateMaterialSmokeCommand(
 		TEXT("UnrealAssistant.CreateMaterialSmoke"),

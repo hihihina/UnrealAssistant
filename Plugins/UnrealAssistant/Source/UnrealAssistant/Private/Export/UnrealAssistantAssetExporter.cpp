@@ -1368,10 +1368,10 @@ namespace
 						TEXT("/axis_settings/axis_y/grid_num"),
 						TEXT("/axis_settings/axis_y/wrap_input")
 					},
-					TEXT("BlendSpace now has a live layer-1 writer for defaults and axis settings. sample arrangement remains declaration-only.")
+					TEXT("BlendSpace now has a live layer-1 writer for defaults and axis settings. Exact /samples is the active Layer 2 structural route.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("sample collections"),
 						TEXT("sample coordinates"),
@@ -1382,8 +1382,10 @@ namespace
 					{
 						TEXT("/samples")
 					},
-					{},
-					TEXT("BlendSpace sample topology remains declaration-only until the structural writer is implemented.")
+					{
+						TEXT("/samples")
+					},
+					TEXT("BlendSpace now supports exact /samples full-array replacement for sample animation references, coordinates, and rate scales. Send it separately from Layer 1 defaults/axis routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1392,7 +1394,7 @@ namespace
 						TEXT("import source data")
 					})
 			},
-			TEXT("BlendSpace now has an executable defaults-and-axis layer-1 writer while sample topology remains declaration-only.")
+			TEXT("BlendSpace now has executable Layer 1 defaults/axis routes plus an exact Layer 2 /samples writer.")
 		);
 	}
 
@@ -3154,7 +3156,8 @@ namespace
 				},
 				{
 					TEXT("/defaults"),
-					TEXT("/axis_settings")
+					TEXT("/axis_settings"),
+					TEXT("/samples")
 				},
 				MakeBlendSpaceThreeLayerModel());
 		}

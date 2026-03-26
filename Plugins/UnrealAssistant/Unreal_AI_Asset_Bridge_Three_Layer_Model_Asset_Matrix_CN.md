@@ -205,8 +205,8 @@
 - 第 1 层真实内容：`defaults.loop`、`defaults.allow_marker_based_sync`、`defaults.target_weight_interpolation_speed_per_sec`；`axis_settings.axis_x.name|min|max|grid_num|wrap_input`；`axis_settings.axis_y.name|min|max|grid_num|wrap_input`。
 - 第 2 层真实内容：Sample 集合、Sample 坐标、动画引用、样本增删改、样本布局关系。
 - 第 3 层真实内容：底层三角剖分缓存、派生分析缓存、导入源数据。
-- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/defaults`、`/axis_settings`，`can_patch=true`；Layer 1 writer、审计快照、回滚 inverse patch 已接通，真实烟测已覆盖 defaults 和 axis_settings 两组安全路径。
-- 未初始化项与原因：`samples` 仍然是 Layer 2 declaration-only，因为样本布局不仅是字段修改，还会影响 BlendSpace 的采样拓扑与重建缓存；导入源数据和底层分析缓存继续归第 3 层硬阻断。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，其中 `Layer 2 status = active`，`supported_patch_roots` 与 `declared_patch_roots` 都为 `/defaults`、`/axis_settings`、`/samples`，`can_patch=true`；Layer 1 writer、exact `/samples` Layer 2 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。真实烟测已覆盖 `/Game/UnrealAssistantSmoke/BS_UnrealAssistantSmoke` 的 exact `/samples`：基线 `sample_count = 3`，dry-run 稳定规划出 1 条 `layer_2` diff，正式写回后 sample 集合变为 4 项，新增 `MF_Unarmed_Walk_Left @ (-180,600)`，`get_audit(include_snapshots=true)` 与 `revert_audit` 都稳定闭环。
+- 未初始化项与原因：exact `/samples` 已进入正式 Layer 2 contract，并按完整数组替换执行；当前 contract 只接受稳定的 `animation`、`sample_value` 与 `rate_scale` 三元组，要求 `sample_value` 留在当前 `axis_settings` 边界内且 `sample_value.z = 0`，避免样本结构写回隐式改动 Layer 1 轴范围；导入源数据和底层分析缓存继续归第 3 层硬阻断。
 
 ### `Skeleton`
 

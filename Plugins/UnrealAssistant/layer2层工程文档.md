@@ -62,7 +62,7 @@
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
 - `BlendSpace`
   `Layer 2` 内容：Sample 集合、Sample 坐标、动画引用、样本增删改、样本布局关系。
-  当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
+  当前状态：`Layer 1 active`，`Layer 2 active`，exact `/samples` 已完成结构 writer、按层审计、回滚与真实烟测闭环，且 exact `/samples` 与 `Layer 1` `/defaults|/axis_settings` 混发会被显式拒绝。
 - `Skeleton`
   `Layer 2` 内容：Socket 集合、Virtual Bone 集合、Notify 定义集合、Compatible Skeleton 集合。
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
@@ -199,6 +199,7 @@
 补充更新（`2026-03-26`）：`MaterialFunction` 现已完成 exact `/graph/comments` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/graph/comments` 与 `Layer 1` `/defaults/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`MaterialFunction` 收口后，当前执行位置从第四批 `MaterialFunction` 顺延到第五批 `AnimMontage`，随后继续补完其余动画编排结构资产。
 补充更新（`2026-03-26`）：`AnimMontage` 现已完成 exact `/sections` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/sections` 与 `Layer 1` `/defaults/rate_scale` 混发会被显式拒绝为 `INVALID_REQUEST`。`AnimMontage` 收口后，当前执行位置从第五批 `AnimMontage` 顺延到第五批 `AnimSequence`，随后继续补完其余动画编排结构资产。
 补充更新（`2026-03-26`）：`AnimSequence` 现已完成 exact `/notifies` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/notifies` 与 `Layer 1` `/defaults/rate_scale` 混发会被显式拒绝为 `INVALID_REQUEST`。`AnimSequence` 收口后，当前执行位置从第五批 `AnimSequence` 顺延到第五批 `BlendSpace`，随后继续补完其余动画编排结构资产。
+补充更新（`2026-03-26`）：`BlendSpace` 现已完成 exact `/samples` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/samples` 与 `Layer 1` `/defaults/loop` 混发会被显式拒绝为 `INVALID_REQUEST`。`BlendSpace` 收口后，当前执行位置从第五批 `BlendSpace` 顺延到第五批 `Skeleton`，随后继续补完其余动画编排结构资产。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 
@@ -214,6 +215,7 @@
 补充保留说明：`MaterialFunction` 当前已把 exact `/graph/comments` 纳入正式 Layer 2 contract，且按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateMaterialFunctionSmoke` 固定重置到单一 comment。为避免后续返工，参数定义集合、输入输出定义集合、函数表达式图拓扑与函数调用拓扑本轮统一保留为导出只读摘要，不再作为正式 patch root；同时 exact `/graph/comments` 不能与 `Layer 1` 的 `/defaults`、`/interface/inputs|outputs/<entry>/properties/<field>`、`/graph/expressions/<expression>/properties/<field>` 在同一次 `apply_patch` 里混发。
 补充保留说明：`AnimMontage` 当前已把 exact `/sections` 纳入正式 Layer 2 contract，且按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateAnimMontageSmoke` 固定重置到两段 section：`UA_SmokeStart -> UA_SmokeLoop`。为避免后续返工，`notifies` 继续保留为导出只读摘要，不再作为正式 patch root；同时 exact `/sections` 不能与 `Layer 1` 的 `/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time` 在同一次 `apply_patch` 里混发。
 补充保留说明：`AnimSequence` 当前已把 exact `/notifies` 纳入正式 Layer 2 contract，且按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateAnimSequenceSmoke` 固定重置到单轨两项 named notify：`UA_SmokeNotifyStart / UA_SmokeNotifyEnd`。为避免后续返工，exact `/notifies` 目前只接受带 `track_index` 与 `track_name` 的 named point notify；notify object、notify state、`duration`、`sync_markers`、`float_curves` 与 `attributes` 本轮统一保留为导出只读摘要或 declaration-only，不纳入正式 patch root；同时 exact `/notifies` 不能与 `Layer 1` 的 `/defaults`、`/additive`、`/root_motion` 在同一次 `apply_patch` 里混发。
+补充保留说明：`BlendSpace` 当前已把 exact `/samples` 纳入正式 Layer 2 contract，且按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateBlendSpaceSmoke` 固定重置到三角基线样本：`MM_Idle @ (-180,0)`、`MF_Unarmed_Walk_Fwd @ (180,0)`、`MF_Unarmed_Walk_Bwd @ (0,600)`。为避免后续返工，exact `/samples` 当前只接受稳定的 `animation`、`sample_value` 与 `rate_scale` 三元组；`sample_value` 必须留在当前 `axis_settings` 边界内，`sample_value.z` 必须保持 `0`，且 exact `/samples` 不能与 `Layer 1` 的 `/defaults`、`/axis_settings` 在同一次 `apply_patch` 里混发。
 
 ## 这条路线的关键原则
 

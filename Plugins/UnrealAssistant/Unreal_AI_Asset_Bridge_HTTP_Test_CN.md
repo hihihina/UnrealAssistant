@@ -82,6 +82,9 @@
 - NiagaraParameterCollection 已完成 Layer 2 exact `/parameters` 写能力烟测，并确认它与 Layer 1 `/parameters/<parameter>/default_value` 混发时会被显式拒绝
 - Material 已完成 Layer 2 exact `/graph/comments` 写能力烟测，并确认它与 Layer 1 `/defaults`、`/usage`、`/graph` 路由混发时会被显式拒绝
 - MaterialFunction 已完成 Layer 2 exact `/graph/comments` 写能力烟测，并确认它与 Layer 1 `/defaults`、`/interface`、`/graph` 路由混发时会被显式拒绝
+- AnimMontage 已完成 Layer 2 exact `/sections` 写能力烟测，并确认它与 Layer 1 `/defaults/*` 路由混发时会被显式拒绝
+- AnimSequence 已完成 Layer 2 exact `/notifies` 写能力烟测，并确认它与 Layer 1 `/defaults`、`/additive`、`/root_motion` 路由混发时会被显式拒绝
+- BlendSpace 已完成 Layer 2 exact `/samples` 写能力烟测，并确认它与 Layer 1 `/defaults`、`/axis_settings` 路由混发时会被显式拒绝
 - CurveFloat 已升级为 deep_structured，并完成后台模式真实联调
 - CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -149,6 +152,7 @@
 | TC-050 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 2 exact `/graph/comments` 写能力闭环，并记录其余函数图结构块已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 | TC-051 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimMontage Layer 2 exact `/sections` 写能力闭环，并记录 `notifies` 已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 | TC-052 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimSequence Layer 2 exact `/notifies` 写能力闭环，并记录 named point notify contract 与 Layer 1 混发拒绝 | 通过 |
+| TC-053 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BlendSpace Layer 2 exact `/samples` 写能力闭环，并记录 primitive sample contract、axis 边界约束与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3025,3 +3029,71 @@ Invoke-RestMethod -Method Post `
 - `AnimSequence` 当前正式收口的 Layer 2 contract 只有 exact `/notifies`；当前 contract 只接受带 `track_index` 与 `track_name` 的 named point notify
 - exact `/notifies` 当前按完整数组替换执行，并依赖 `UnrealAssistant.CreateAnimSequenceSmoke` 将 smoke 资产 notify 基线固定重置到单轨两项 named notify
 - exact `/notifies` 必须与 `Layer 1` 的 `/defaults`、`/additive`、`/root_motion` 分开发送，混发会被显式拒绝
+
+### 5.35N `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`BlendSpace` Layer 2 exact `/samples` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/BS_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/samples`
+
+测试目的：
+
+- 完成 `BlendSpace` Layer 2 contract 的第一条正式结构写回路由，并验证 exact `/samples` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `BlendSpace` 的 Layer 2 contract 收口为“exact `/samples` 可执行，但只接受稳定的 `animation`、`sample_value`、`rate_scale` 三元组”，避免在当前阶段对轴范围联动、底层采样缓存和派生三角剖分重建做出不可稳定的承诺
+
+执行步骤：
+
+- 先扩展 `BlendSpace` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 `active`，exact `/samples` 通过完整数组替换执行结构写回，并把 `supported_patch_roots` / `declared_patch_roots` 更新为 `/defaults`、`/axis_settings`、`/samples`
+- 新增 `UnrealAssistant.CreateBlendSpaceSmoke`，将 `/Game/UnrealAssistantSmoke/BS_UnrealAssistantSmoke` 固定重置到三角基线样本：`MM_Idle @ (-180,0)`、`MF_Unarmed_Walk_Fwd @ (180,0)`、`MF_Unarmed_Walk_Bwd @ (0,600)`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateBlendSpaceSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/BS_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/defaults, /axis_settings, /samples]`、`declared_patch_roots = [/defaults, /axis_settings, /samples]`，并记录当前 3 项 sample 基线
+- 对 exact `/samples` 发起真实结构烟测：把基线中的 3 个样本整体替换为 4 个样本，保留原三角布局并新增 `MF_Unarmed_Walk_Left @ (-180,600,0)`，同时调整 4 个样本的 `rate_scale`
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认 sample 集合已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/samples` 已恢复到 3 项基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch(dry_run=true)` 请求里同时提交 exact `/samples` 与 `Layer 1` 的 `/defaults/loop`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /axis_settings, /samples]`
+- `inspect_asset.declared_patch_roots = [/defaults, /axis_settings, /samples]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layer_2.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/samples]`
+- 基线导出结果：`sample_count = 3`
+- 基线导出结构抽样：`MM_Idle @ (-180,0,0), rate_scale = 1.0`；`MF_Unarmed_Walk_Fwd @ (180,0,0), rate_scale = 1.15`；`MF_Unarmed_Walk_Bwd @ (0,600,0), rate_scale = 0.85`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /samples`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 99188f53-4e0d-ea47-bf36-0bbe876c9486`
+- 正式写回后的再次导出结果：`sample_count = 4`
+- 正式写回后的结构抽样：`MM_Idle @ (-180,0,0), rate_scale = 0.95`；`MF_Unarmed_Walk_Fwd @ (180,0,0), rate_scale = 1.05`；`MF_Unarmed_Walk_Bwd @ (0,600,0), rate_scale = 0.9`；`MF_Unarmed_Walk_Left @ (-180,600,0), rate_scale = 1.2`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /samples`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 4e1976fa-4d78-4ff4-99fe-5abbd9887dd3`
+- `revert_audit.result.source_audit_id = 99188f53-4e0d-ea47-bf36-0bbe876c9486`
+- 回滚后的再次导出结果：`sample_count = 3`，且恢复为 `MM_Idle / MF_Unarmed_Walk_Fwd / MF_Unarmed_Walk_Bwd` 基线
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/samples` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`BlendSpace` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `BlendSpace` 当前正式收口的 Layer 2 contract 只有 exact `/samples`；当前 contract 只接受稳定的 `animation`、`sample_value`、`rate_scale` 三元组
+- exact `/samples` 当前按完整数组替换执行，并要求 `sample_value` 留在当前 `axis_settings` 边界内、`sample_value.z = 0`
+- exact `/samples` 必须与 `Layer 1` 的 `/defaults`、`/axis_settings` 分开发送，混发会被显式拒绝
