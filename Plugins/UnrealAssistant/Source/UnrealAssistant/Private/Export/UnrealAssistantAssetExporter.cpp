@@ -2375,21 +2375,19 @@ namespace
 					TEXT("InputMappingContext now has a live layer-1 writer for defaults, existing mapping setting_behavior, local player_mappable fields and direct display aliases, plus existing trigger/modifier properties. query_override remains declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("mapping add/remove/update"),
 						TEXT("key mapping relations"),
 						TEXT("mapping ordering structure")
 					},
 					{
-						TEXT("/mappings"),
-						TEXT("/mappings/<mapping>/key"),
-						TEXT("/mappings/<mapping>/action"),
-						TEXT("/mappings/<mapping>/triggers"),
-						TEXT("/mappings/<mapping>/modifiers")
+						TEXT("/mappings")
 					},
-					{},
-					TEXT("InputMappingContext structural editing remains declaration-only.")
+					{
+						TEXT("/mappings")
+					},
+					TEXT("InputMappingContext Layer 2 now executes exact /mappings full-array replacement. This exact structure route must be sent separately from Layer 1 /defaults, /input_mode_filter/options, and /mappings/<mapping>/... property routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2398,7 +2396,7 @@ namespace
 						TEXT("transient mapping flags like should_be_ignored")
 					})
 			},
-			TEXT("InputMappingContext now has executable defaults and existing mapping layer-1 routes while query_override and mapping structure edits remain declaration-only.")
+			TEXT("InputMappingContext now has executable Layer 1 routes plus an executable exact /mappings Layer 2 structure writer. query_override remains declaration-only.")
 		);
 	}
 

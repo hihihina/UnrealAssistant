@@ -116,7 +116,7 @@
   当前状态：`Layer 1 active`，`Layer 2 active`；exact `/triggers` 与 exact `/modifiers` 已完成结构 writer、按层审计、回滚与真实烟测闭环，且与 Layer 1 路由混发会被显式拒绝。
 - `InputMappingContext`
   `Layer 2` 内容：Mapping 集合增删改、按键映射关系、顺序结构。
-  当前状态：读取与分层声明已清楚，当前仍缺正式结构 writer。
+  当前状态：`Layer 1 active`，`Layer 2 active`；exact `/mappings` 已完成结构 writer、按层审计、回滚与真实烟测闭环，且 exact `/mappings` 与 Layer 1 `/defaults|/input_mode_filter/options|/mappings/<mapping>/...` 混发会被显式拒绝。
 
 ### 网格、世界与物理家族
 
@@ -206,6 +206,7 @@
 补充更新（`2026-03-26`）：`MaterialParameterCollection` 现已完成 exact `/parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/parameters` 与 `Layer 1` `/parameters/scalar|vector/<parameter>/default_value` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮同时修复了 preview/live 仅因浮点表示与派生索引字段差异导致的假阳性告警，`apply_patch.warnings` 已恢复为空数组。`MaterialParameterCollection` 收口后，当前执行位置从第六批 `MaterialParameterCollection` 顺延到第七批 `BlackboardData`。
 补充更新（`2026-03-26`）：`BlackboardData` 现已完成 exact `/keys` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/keys` 与 `Layer 1` `/keys/<key>/description|category|instance_synced|key_type/properties/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`BlackboardData` 收口后，当前执行位置从第七批 `BlackboardData` 顺延到第七批 `InputAction`。
 补充更新（`2026-03-26`）：`InputAction` 现已完成 exact `/triggers` 与 exact `/modifiers` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/triggers|/modifiers` 与 `Layer 1` `/defaults|/player_mappable_settings|/triggers/<trigger>/properties/<field>|/modifiers/<modifier>/properties/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`InputAction` 收口后，当前执行位置从第七批 `InputAction` 顺延到第七批 `InputMappingContext`。
+补充更新（`2026-03-26`）：`InputMappingContext` 现已完成 exact `/mappings` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/mappings` 与 `Layer 1` `/defaults|/input_mode_filter/options|/mappings/<mapping>/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用项目内真实资产 `/Game/Variant_Combat/Input/IMC_Combat` 做顺序结构烟测，确认前两条 mapping 键位可在 `W/S -> S/W -> W/S` 闭环中稳定写入并回滚。`InputMappingContext` 收口后，当前执行位置从第七批 `InputMappingContext` 顺延到第八批 `StaticMesh`。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 

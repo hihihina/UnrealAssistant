@@ -33,11 +33,12 @@
 - 最新增补测试：`2026-03-26 11:17:10 +08:00`
 - 最新增补测试：`2026-03-26 16:24:18 +08:00`
 - 最新增补测试：`2026-03-26 18:08:32 +08:00`
+- 最新增补测试：`2026-03-26 19:15:01 +08:00`
 - 宿主项目：`Pluging_Test_Project`
 - Unreal Editor：`5.6.1-44394996+++UE5+Release-5.6`
 - 编辑器进程：`UnrealEditor.exe`
 - 编辑器路径：`F:\ue5\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe`
-- 编辑器 PID：`32492`
+- 编辑器 PID：`12912`
 - HTTP 地址：`http://127.0.0.1:31337`
 - 鉴权方式：未启用 Token
 - 后台烟测启动参数：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
@@ -92,6 +93,7 @@
 - CurveLinearColor 已完成 Layer 2 exact `/curves/r|g|b|a` 写能力烟测，并确认与 Layer 1 `/adjustments/*` 混发时会被显式拒绝
 - MaterialParameterCollection 已完成 Layer 2 exact `/parameters` 写能力烟测，并确认与 Layer 1 `/parameters/scalar|vector/<parameter>/default_value` 混发时会被显式拒绝
 - BlackboardData 已完成 Layer 2 exact `/keys` 写能力烟测，并确认与 Layer 1 `/keys/<key>/...` 混发时会被显式拒绝
+- InputMappingContext 已完成 Layer 2 exact `/mappings` 写能力烟测，并确认与 Layer 1 `/defaults`、`/input_mode_filter/options`、`/mappings/<mapping>/...` 混发时会被显式拒绝
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
 - BlackboardData 已升级为 deep_structured，并完成后台模式真实联调
 - StateTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -164,6 +166,7 @@
 | TC-057 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialParameterCollection Layer 2 exact `/parameters` 写能力闭环，并记录浮点语义对齐与 Layer 1 混发拒绝 | 通过 |
 | TC-058 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BlackboardData Layer 2 exact `/keys` 写能力闭环，并记录 `/parent/asset_path` declaration-only 与 Layer 1 混发拒绝 | 通过 |
 | TC-059 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 InputAction Layer 2 exact `/triggers`、exact `/modifiers` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
+| TC-060 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 InputMappingContext Layer 2 exact `/mappings` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3487,3 +3490,66 @@ Invoke-RestMethod -Method Post `
 - exact `/triggers` 与 exact `/modifiers` 都已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`InputAction` 已从“Layer 1 可执行”推进到“Layer 2 active”
 - `InputAction` 当前正式收口的 Layer 2 contract 是 exact `/triggers|/modifiers`，按完整数组替换执行
 - exact `/triggers|/modifiers` 必须与 Layer 1 `/defaults/*`、`/player_mappable_settings/<field>`、`/triggers/<trigger>/properties/<field>`、`/modifiers/<modifier>/properties/<field>` 分开发送，混发会被显式拒绝
+
+### 5.35U `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`InputMappingContext` Layer 2 exact `/mappings` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/Variant_Combat/Input/IMC_Combat`
+
+测试写入路径：
+
+- exact `/mappings`
+
+测试目的：
+
+- 完成 `InputMappingContext` Layer 2 contract 的正式结构写回路由，并验证 exact `/mappings` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `InputMappingContext` 的 Layer 2 contract 收口为“exact `/mappings` 可执行，且与 Layer 1 `/defaults`、`/input_mode_filter/options`、`/mappings/<mapping>/...` 严格分开发送”
+
+执行步骤：
+
+- 扩展 `InputMappingContext` 三层模型与 writer：将 Layer 2 从 declaration-only 提升为 `active`，并把 active route 收口为 exact `/mappings`
+- 在 smoke 前已完成 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -NoHotReloadFromIDE` 编译校验
+- 使用已加载新模块的后台编辑器会话，对 `/Game/Variant_Combat/Input/IMC_Combat` 执行 `inspect_asset` 与 `export_asset_json`，确认 Layer 2 路由激活并记录基线 mapping 顺序
+- 对 exact `/mappings` 发起结构烟测：交换前两条 mapping 的顺序，先执行 `apply_patch(dry_run=true)`，再执行正式 `apply_patch`
+- dry-run 后再次导出，确认 live 资产仍保持基线顺序
+- 正式写回后执行 `get_audit(include_snapshots=true)`，确认审计 diff 与按层摘要稳定落在 `layer_2`
+- 执行 `revert_audit` 并再次导出，确认 mapping 顺序恢复到基线
+- 额外补一条混发拒绝验证：在同一次 `apply_patch` 中同时提交 exact `/mappings` 与 Layer 1 `/defaults/context_description`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /input_mode_filter, /mappings]`
+- `inspect_asset.declared_patch_roots = [/defaults, /input_mode_filter, /mappings]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/mappings]`
+- 基线导出结构抽样：`mappings[0].key.name = W`，`mappings[1].key.name = S`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /mappings`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- dry-run 后再次导出确认 live 未变：`mappings[0].key.name = W`，`mappings[1].key.name = S`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = d7950738-4b3d-04c7-368c-9986666cfdb0`
+- 正式写回后的顺序抽样：`mappings[0].key.name = S`，`mappings[1].key.name = W`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].layer_summary.layers[layer_2].changed_paths = [/mappings]`
+- `revert_audit.success = true`
+- `revert_audit.warnings = []`
+- `revert_audit.result.audit_id = 2eeeca0e-4f17-bb6c-16f0-b9bd1b03b528`
+- 回滚后的再次导出结果恢复到基线：`mappings[0].key.name = W`，`mappings[1].key.name = S`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+- 混发拒绝信息明确要求 exact `/mappings` 与 Layer 1 `/defaults`、`/input_mode_filter/options`、`/mappings/<mapping>/...` 分开发送
+
+结论：
+
+- exact `/mappings` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`InputMappingContext` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `InputMappingContext` 当前正式收口的 Layer 2 contract 是 exact `/mappings`，按完整 mapping 数组替换执行
+- exact `/mappings` 必须与 Layer 1 `/defaults`、`/input_mode_filter/options`、`/mappings/<mapping>/...` 分开发送，混发会被显式拒绝
