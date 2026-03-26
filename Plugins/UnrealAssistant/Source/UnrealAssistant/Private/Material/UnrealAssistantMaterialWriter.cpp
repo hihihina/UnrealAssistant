@@ -7,14 +7,17 @@
 #include "JsonObjectConverter.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionComment.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
 #include "UObject/SoftObjectPath.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 
 namespace
 {
-	constexpr const TCHAR* MaterialPatchHint = TEXT("Use export_asset_json first and patch active Material Layer 1 routes under /defaults, /usage, /graph/root_inputs/*/constant, or /graph/expressions/*/properties/*.");
+	constexpr const TCHAR* MaterialPatchHint = TEXT("Use export_asset_json first and patch active Material routes under /defaults, /usage, /graph/root_inputs/*/constant, /graph/expressions/*/properties/*, or exact /graph/comments.");
+	constexpr const TCHAR* MaterialStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /graph/comments block. Do not mix this exact Layer 2 structure route with Material Layer 1 routes.");
 
 	enum class EMaterialTargetKind : uint8
 	{
@@ -31,12 +34,25 @@ namespace
 		Vector2
 	};
 
+	enum class EMaterialStructureKind : uint8
+	{
+		GraphComments
+	};
+
 	struct FMaterialPropertyRouteSpec
 	{
 		const TCHAR* Path;
 		const TCHAR* SnapshotObjectPath;
 		const TCHAR* SnapshotFieldName;
 		const TCHAR* PropertyName;
+	};
+
+	struct FMaterialStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* SnapshotObjectPath;
+		const TCHAR* SnapshotFieldName;
+		EMaterialStructureKind Kind;
 	};
 
 	struct FMaterialRootInputSpec
@@ -64,6 +80,33 @@ namespace
 		FResolvedMaterialBinding Binding;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+	};
+
+	struct FUnrealAssistantMaterialCommentSpec
+	{
+		FString StableId;
+		FGuid Guid;
+		FString ObjectName;
+		FString ObjectPath;
+		FString Text;
+		int32 EditorX = 0;
+		int32 EditorY = 0;
+		int32 SizeX = 400;
+		int32 SizeY = 100;
+		FLinearColor Color = FLinearColor::White;
+		int32 FontSize = 18;
+		bool bShowBubbleWhenZoomed = false;
+		bool bColorBubble = false;
+		bool bGroupMode = true;
+		UMaterialExpressionComment* ExistingComment = nullptr;
+	};
+
+	struct FMaterialStructurePatchStep
+	{
+		const FMaterialStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FUnrealAssistantMaterialCommentSpec> Comments;
 	};
 
 	const FMaterialPropertyRouteSpec MaterialPropertyRouteSpecs[] = {
@@ -117,6 +160,10 @@ namespace
 		{ TEXT("/usage/used_with_volumetric_cloud"), TEXT("usage"), TEXT("used_with_volumetric_cloud"), TEXT("bUsedWithVolumetricCloud") },
 		{ TEXT("/usage/used_with_heterogeneous_volumes"), TEXT("usage"), TEXT("used_with_heterogeneous_volumes"), TEXT("bUsedWithHeterogeneousVolumes") },
 		{ TEXT("/usage/used_with_neural_networks"), TEXT("usage"), TEXT("used_with_neural_networks"), TEXT("bUsedWithNeuralNetworks") }
+	};
+
+	const FMaterialStructureRouteSpec MaterialStructureRouteSpecs[] = {
+		{ TEXT("/graph/comments"), TEXT("graph"), TEXT("comments"), EMaterialStructureKind::GraphComments }
 	};
 
 	const FMaterialRootInputSpec MaterialRootInputSpecs[] = {
@@ -178,6 +225,20 @@ namespace
 		return { Code, Message, AssetPath, PatchPath, Hint };
 	}
 
+	const FMaterialStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FMaterialStructureRouteSpec& Spec : MaterialStructureRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
 	bool TryReadString(const TSharedPtr<FJsonValue>& Value, FString& OutString)
 	{
 		if (!Value.IsValid() || Value->Type != EJson::String)
@@ -233,6 +294,26 @@ namespace
 
 		return false;
 	}
+
+	bool TryReadInt32Value(const TSharedPtr<FJsonValue>& Value, int32& OutInt32)
+	{
+		double Number = 0.0;
+		if (!TryReadNumber(Value, Number))
+		{
+			return false;
+		}
+
+		const double Rounded = FMath::RoundToDouble(Number);
+		if (!FMath::IsNearlyEqual(Number, Rounded) || Rounded < static_cast<double>(MIN_int32) || Rounded > static_cast<double>(MAX_int32))
+		{
+			return false;
+		}
+
+		OutInt32 = static_cast<int32>(Rounded);
+		return true;
+	}
+
+	bool TryReadLinearColorValue(const TSharedPtr<FJsonValue>& Value, FLinearColor& OutColor, FString& OutReason);
 
 	bool TryExtractReferencePath(const TSharedPtr<FJsonValue>& Value, FString& OutPath, bool& bExplicitNull, FString& OutReason)
 	{
@@ -1029,6 +1110,32 @@ namespace
 		return TryGetSnapshotArray(Snapshot, TEXT("graph"), TEXT("expressions"), OutArray);
 	}
 
+	bool TryGetCommentsArray(const TSharedPtr<FJsonObject>& Snapshot, const TArray<TSharedPtr<FJsonValue>>*& OutArray)
+	{
+		return TryGetSnapshotArray(Snapshot, TEXT("graph"), TEXT("comments"), OutArray);
+	}
+
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(const TSharedPtr<FJsonObject>& Snapshot, const FMaterialStructureRouteSpec& Spec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		TSharedPtr<FJsonObject> ContainerObject;
+		if (!TryGetTargetObject(Snapshot, Spec.SnapshotObjectPath, ContainerObject))
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = ContainerObject->Values.Find(Spec.SnapshotFieldName))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
+	}
+
 	bool TryGetArrayObjectAt(const TArray<TSharedPtr<FJsonValue>>* Array, const int32 ArrayIndex, TSharedPtr<FJsonObject>& OutObject)
 	{
 		OutObject.Reset();
@@ -1156,6 +1263,407 @@ namespace
 			const FString RightId = Right != nullptr && Right->MaterialExpressionGuid.IsValid() ? Right->MaterialExpressionGuid.ToString(EGuidFormats::DigitsWithHyphensLower) : (Right != nullptr ? Right->GetPathName() : FString());
 			return LeftId < RightId;
 		});
+	}
+
+	FString GetMaterialCommentStableId(const UMaterialExpressionComment* Comment)
+	{
+		if (Comment == nullptr)
+		{
+			return FString();
+		}
+
+		return Comment->MaterialExpressionGuid.IsValid()
+			? Comment->MaterialExpressionGuid.ToString(EGuidFormats::DigitsWithHyphensLower)
+			: Comment->GetPathName();
+	}
+
+	void CollectMaterialComments(UMaterial* Material, TArray<UMaterialExpressionComment*>& OutComments, TMap<FString, UMaterialExpressionComment*>& OutCommentMap)
+	{
+		OutComments.Reset();
+		OutCommentMap.Reset();
+
+		const UMaterialEditorOnlyData* MaterialEditorData = Material != nullptr ? Material->GetEditorOnlyData() : nullptr;
+		if (MaterialEditorData == nullptr)
+		{
+			return;
+		}
+
+		for (const TObjectPtr<UMaterialExpressionComment>& Comment : MaterialEditorData->ExpressionCollection.EditorComments)
+		{
+			if (Comment == nullptr)
+			{
+				continue;
+			}
+
+			const FString StableId = GetMaterialCommentStableId(Comment);
+			OutComments.Add(Comment);
+			OutCommentMap.Add(StableId, Comment);
+		}
+
+		Algo::Sort(OutComments, [](const UMaterialExpressionComment* Left, const UMaterialExpressionComment* Right)
+		{
+			return GetMaterialCommentStableId(Left) < GetMaterialCommentStableId(Right);
+		});
+	}
+
+	bool TryGetStringField(const TSharedPtr<FJsonObject>& Object, const TCHAR* FieldName, FString& OutValue)
+	{
+		OutValue.Reset();
+		if (!Object.IsValid())
+		{
+			return false;
+		}
+
+		return Object->TryGetStringField(FieldName, OutValue);
+	}
+
+	bool TryGetInt32Field(const TSharedPtr<FJsonObject>& Object, const TCHAR* FieldName, int32& OutValue)
+	{
+		OutValue = 0;
+		if (!Object.IsValid())
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* Value = Object->Values.Find(FieldName);
+		return Value != nullptr && TryReadInt32Value(*Value, OutValue);
+	}
+
+	bool TryGetBoolField(const TSharedPtr<FJsonObject>& Object, const TCHAR* FieldName, bool& OutValue)
+	{
+		OutValue = false;
+		if (!Object.IsValid())
+		{
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* Value = Object->Values.Find(FieldName);
+		return Value != nullptr && TryReadBool(*Value, OutValue);
+	}
+
+	bool TryParseMaterialCommentGuid(const FString& Input, FGuid& OutGuid)
+	{
+		OutGuid.Invalidate();
+		const FString Trimmed = Input.TrimStartAndEnd();
+		return !Trimmed.IsEmpty() && FGuid::Parse(Trimmed, OutGuid);
+	}
+
+	TSharedPtr<FJsonValue> MakeMaterialCommentJsonValue(const FUnrealAssistantMaterialCommentSpec& Comment)
+	{
+		TSharedPtr<FJsonObject> CommentObject = MakeShared<FJsonObject>();
+		CommentObject->SetStringField(TEXT("id"), Comment.StableId);
+		CommentObject->SetStringField(TEXT("object_name"), Comment.ObjectName);
+		CommentObject->SetStringField(TEXT("object_path"), Comment.ObjectPath);
+		CommentObject->SetStringField(TEXT("guid"), Comment.Guid.IsValid() ? Comment.Guid.ToString(EGuidFormats::DigitsWithHyphensLower) : FString());
+		CommentObject->SetStringField(TEXT("text"), Comment.Text);
+		CommentObject->SetNumberField(TEXT("editor_x"), Comment.EditorX);
+		CommentObject->SetNumberField(TEXT("editor_y"), Comment.EditorY);
+		CommentObject->SetNumberField(TEXT("size_x"), Comment.SizeX);
+		CommentObject->SetNumberField(TEXT("size_y"), Comment.SizeY);
+		TSharedPtr<FJsonObject> ColorObject = MakeShared<FJsonObject>();
+		ColorObject->SetNumberField(TEXT("r"), Comment.Color.R);
+		ColorObject->SetNumberField(TEXT("g"), Comment.Color.G);
+		ColorObject->SetNumberField(TEXT("b"), Comment.Color.B);
+		ColorObject->SetNumberField(TEXT("a"), Comment.Color.A);
+		CommentObject->SetObjectField(TEXT("color"), ColorObject);
+		CommentObject->SetNumberField(TEXT("font_size"), Comment.FontSize);
+		CommentObject->SetBoolField(TEXT("show_bubble_when_zoomed"), Comment.bShowBubbleWhenZoomed);
+		CommentObject->SetBoolField(TEXT("color_bubble"), Comment.bColorBubble);
+		CommentObject->SetBoolField(TEXT("group_mode"), Comment.bGroupMode);
+		return MakeShared<FJsonValueObject>(CommentObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeMaterialCommentsJsonValue(const TArray<FUnrealAssistantMaterialCommentSpec>& Comments)
+	{
+		TArray<FUnrealAssistantMaterialCommentSpec> SortedComments = Comments;
+		Algo::Sort(SortedComments, [](const FUnrealAssistantMaterialCommentSpec& Left, const FUnrealAssistantMaterialCommentSpec& Right)
+		{
+			return Left.StableId < Right.StableId;
+		});
+
+		TArray<TSharedPtr<FJsonValue>> JsonComments;
+		JsonComments.Reserve(SortedComments.Num());
+		for (const FUnrealAssistantMaterialCommentSpec& Comment : SortedComments)
+		{
+			JsonComments.Add(MakeMaterialCommentJsonValue(Comment));
+		}
+
+		return MakeShared<FJsonValueArray>(JsonComments);
+	}
+
+	bool TryBuildMaterialCommentSpec(
+		UMaterial* Material,
+		const TSharedPtr<FJsonObject>& CommentObject,
+		const TMap<FString, UMaterialExpressionComment*>& ExistingCommentsById,
+		TSet<FString>& SeenStableIds,
+		FUnrealAssistantMaterialCommentSpec& OutSpec,
+		FString& OutReason)
+	{
+		OutSpec = {};
+		OutReason.Reset();
+
+		if (Material == nullptr)
+		{
+			OutReason = TEXT("Material is null.");
+			return false;
+		}
+
+		if (!CommentObject.IsValid())
+		{
+			OutReason = TEXT("Material exact /graph/comments requires each array entry to be an object.");
+			return false;
+		}
+
+		FString RequestedGuidString;
+		FString RequestedIdString;
+		const bool bHasGuid = TryGetStringField(CommentObject, TEXT("guid"), RequestedGuidString) && !RequestedGuidString.TrimStartAndEnd().IsEmpty();
+		const bool bHasId = TryGetStringField(CommentObject, TEXT("id"), RequestedIdString) && !RequestedIdString.TrimStartAndEnd().IsEmpty();
+
+		FGuid RequestedGuid;
+		const bool bGuidParsed = bHasGuid && TryParseMaterialCommentGuid(RequestedGuidString, RequestedGuid);
+		if (bHasGuid && !bGuidParsed)
+		{
+			OutReason = TEXT("Material exact /graph/comments entries must provide a valid GUID string when the optional 'guid' field is present.");
+			return false;
+		}
+
+		FGuid RequestedIdGuid;
+		const bool bIdParsedAsGuid = bHasId && TryParseMaterialCommentGuid(RequestedIdString, RequestedIdGuid);
+		if (bGuidParsed && bIdParsedAsGuid && RequestedGuid != RequestedIdGuid)
+		{
+			OutReason = TEXT("Material exact /graph/comments entry provided conflicting 'id' and 'guid' values.");
+			return false;
+		}
+
+		FString ExistingLookupKey;
+		if (bGuidParsed)
+		{
+			ExistingLookupKey = RequestedGuid.ToString(EGuidFormats::DigitsWithHyphensLower);
+		}
+		else if (bHasId)
+		{
+			ExistingLookupKey = RequestedIdString.TrimStartAndEnd();
+		}
+
+		if (!TryGetStringField(CommentObject, TEXT("text"), OutSpec.Text))
+		{
+			OutReason = TEXT("Material exact /graph/comments requires each entry to provide a string 'text'.");
+			return false;
+		}
+
+		if (!TryGetInt32Field(CommentObject, TEXT("editor_x"), OutSpec.EditorX) ||
+			!TryGetInt32Field(CommentObject, TEXT("editor_y"), OutSpec.EditorY) ||
+			!TryGetInt32Field(CommentObject, TEXT("size_x"), OutSpec.SizeX) ||
+			!TryGetInt32Field(CommentObject, TEXT("size_y"), OutSpec.SizeY))
+		{
+			OutReason = TEXT("Material exact /graph/comments requires integer editor_x, editor_y, size_x, and size_y fields.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* ColorValue = CommentObject->Values.Find(TEXT("color"));
+		if (ColorValue == nullptr || !TryReadLinearColorValue(*ColorValue, OutSpec.Color, OutReason))
+		{
+			OutReason = TEXT("Material exact /graph/comments requires a valid 'color' object with numeric r/g/b/a fields.");
+			return false;
+		}
+
+		if (!TryGetInt32Field(CommentObject, TEXT("font_size"), OutSpec.FontSize))
+		{
+			OutReason = TEXT("Material exact /graph/comments requires an integer 'font_size' field.");
+			return false;
+		}
+
+		if (!TryGetBoolField(CommentObject, TEXT("show_bubble_when_zoomed"), OutSpec.bShowBubbleWhenZoomed) ||
+			!TryGetBoolField(CommentObject, TEXT("color_bubble"), OutSpec.bColorBubble) ||
+			!TryGetBoolField(CommentObject, TEXT("group_mode"), OutSpec.bGroupMode))
+		{
+			OutReason = TEXT("Material exact /graph/comments requires boolean show_bubble_when_zoomed, color_bubble, and group_mode fields.");
+			return false;
+		}
+
+		if (!ExistingLookupKey.IsEmpty())
+		{
+			if (UMaterialExpressionComment* const* ExistingComment = ExistingCommentsById.Find(ExistingLookupKey))
+			{
+				OutSpec.ExistingComment = *ExistingComment;
+				OutSpec.Guid = OutSpec.ExistingComment->MaterialExpressionGuid;
+				OutSpec.StableId = GetMaterialCommentStableId(OutSpec.ExistingComment);
+				OutSpec.ObjectName = OutSpec.ExistingComment->GetName();
+				OutSpec.ObjectPath = OutSpec.ExistingComment->GetPathName();
+			}
+		}
+
+		if (!OutSpec.ExistingComment)
+		{
+			OutSpec.Guid = bGuidParsed ? RequestedGuid : (bIdParsedAsGuid ? RequestedIdGuid : FGuid::NewGuid());
+			OutSpec.StableId = OutSpec.Guid.ToString(EGuidFormats::DigitsWithHyphensLower);
+			const FString BaseName = FString::Printf(TEXT("MaterialExpressionComment_UA_%s"), *OutSpec.Guid.ToString(EGuidFormats::Digits).Left(8));
+			const FName UniqueName = MakeUniqueObjectName(Material, UMaterialExpressionComment::StaticClass(), FName(*BaseName));
+			OutSpec.ObjectName = UniqueName.ToString();
+			OutSpec.ObjectPath = FString::Printf(TEXT("%s:%s"), *Material->GetPathName(), *OutSpec.ObjectName);
+		}
+
+		if (SeenStableIds.Contains(OutSpec.StableId))
+		{
+			OutReason = FString::Printf(TEXT("Material exact /graph/comments cannot contain duplicate comment identities. '%s' appears more than once."), *OutSpec.StableId);
+			return false;
+		}
+
+		SeenStableIds.Add(OutSpec.StableId);
+		return true;
+	}
+
+	bool TryParseMaterialCommentsValue(
+		UMaterial* Material,
+		const TSharedPtr<FJsonValue>& InputValue,
+		const TMap<FString, UMaterialExpressionComment*>& ExistingCommentsById,
+		TArray<FUnrealAssistantMaterialCommentSpec>& OutComments,
+		FString& OutReason)
+	{
+		OutComments.Reset();
+		OutReason.Reset();
+
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+		{
+			OutReason = TEXT("Material exact /graph/comments expects an array value.");
+			return false;
+		}
+
+		TSet<FString> SeenStableIds;
+		for (const TSharedPtr<FJsonValue>& EntryValue : InputValue->AsArray())
+		{
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = TEXT("Material exact /graph/comments requires each array entry to be an object.");
+				return false;
+			}
+
+			FUnrealAssistantMaterialCommentSpec Spec;
+			if (!TryBuildMaterialCommentSpec(Material, EntryValue->AsObject(), ExistingCommentsById, SeenStableIds, Spec, OutReason))
+			{
+				return false;
+			}
+
+			OutComments.Add(MoveTemp(Spec));
+		}
+
+		Algo::Sort(OutComments, [](const FUnrealAssistantMaterialCommentSpec& Left, const FUnrealAssistantMaterialCommentSpec& Right)
+		{
+			return Left.StableId < Right.StableId;
+		});
+		return true;
+	}
+
+	bool AreMaterialCommentValuesEquivalent(const TSharedPtr<FJsonValue>& LeftValue, const TSharedPtr<FJsonValue>& RightValue)
+	{
+		if (!LeftValue.IsValid() || !RightValue.IsValid() || LeftValue->Type != EJson::Array || RightValue->Type != EJson::Array)
+		{
+			return UnrealAssistant::Patching::AreJsonValuesEqual(LeftValue, RightValue);
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>& LeftComments = LeftValue->AsArray();
+		const TArray<TSharedPtr<FJsonValue>>& RightComments = RightValue->AsArray();
+		if (LeftComments.Num() != RightComments.Num())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < LeftComments.Num(); ++Index)
+		{
+			if (!LeftComments[Index].IsValid() || !RightComments[Index].IsValid() || LeftComments[Index]->Type != EJson::Object || RightComments[Index]->Type != EJson::Object)
+			{
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> LeftObject = LeftComments[Index]->AsObject();
+			const TSharedPtr<FJsonObject> RightObject = RightComments[Index]->AsObject();
+			if (!LeftObject.IsValid() || !RightObject.IsValid())
+			{
+				return false;
+			}
+
+			FString LeftId;
+			FString RightId;
+			FString LeftGuid;
+			FString RightGuid;
+			FString LeftText;
+			FString RightText;
+			int32 LeftEditorX = 0;
+			int32 RightEditorX = 0;
+			int32 LeftEditorY = 0;
+			int32 RightEditorY = 0;
+			int32 LeftSizeX = 0;
+			int32 RightSizeX = 0;
+			int32 LeftSizeY = 0;
+			int32 RightSizeY = 0;
+			int32 LeftFontSize = 0;
+			int32 RightFontSize = 0;
+			bool bLeftShowBubble = false;
+			bool bRightShowBubble = false;
+			bool bLeftColorBubble = false;
+			bool bRightColorBubble = false;
+			bool bLeftGroupMode = false;
+			bool bRightGroupMode = false;
+			FLinearColor LeftColor = FLinearColor::White;
+			FLinearColor RightColor = FLinearColor::White;
+			FString UnusedReason;
+
+			if (!TryGetStringField(LeftObject, TEXT("id"), LeftId) ||
+				!TryGetStringField(RightObject, TEXT("id"), RightId) ||
+				!TryGetStringField(LeftObject, TEXT("guid"), LeftGuid) ||
+				!TryGetStringField(RightObject, TEXT("guid"), RightGuid) ||
+				!TryGetStringField(LeftObject, TEXT("text"), LeftText) ||
+				!TryGetStringField(RightObject, TEXT("text"), RightText) ||
+				!TryGetInt32Field(LeftObject, TEXT("editor_x"), LeftEditorX) ||
+				!TryGetInt32Field(RightObject, TEXT("editor_x"), RightEditorX) ||
+				!TryGetInt32Field(LeftObject, TEXT("editor_y"), LeftEditorY) ||
+				!TryGetInt32Field(RightObject, TEXT("editor_y"), RightEditorY) ||
+				!TryGetInt32Field(LeftObject, TEXT("size_x"), LeftSizeX) ||
+				!TryGetInt32Field(RightObject, TEXT("size_x"), RightSizeX) ||
+				!TryGetInt32Field(LeftObject, TEXT("size_y"), LeftSizeY) ||
+				!TryGetInt32Field(RightObject, TEXT("size_y"), RightSizeY) ||
+				!TryGetInt32Field(LeftObject, TEXT("font_size"), LeftFontSize) ||
+				!TryGetInt32Field(RightObject, TEXT("font_size"), RightFontSize) ||
+				!TryGetBoolField(LeftObject, TEXT("show_bubble_when_zoomed"), bLeftShowBubble) ||
+				!TryGetBoolField(RightObject, TEXT("show_bubble_when_zoomed"), bRightShowBubble) ||
+				!TryGetBoolField(LeftObject, TEXT("color_bubble"), bLeftColorBubble) ||
+				!TryGetBoolField(RightObject, TEXT("color_bubble"), bRightColorBubble) ||
+				!TryGetBoolField(LeftObject, TEXT("group_mode"), bLeftGroupMode) ||
+				!TryGetBoolField(RightObject, TEXT("group_mode"), bRightGroupMode))
+			{
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue>* LeftColorValue = LeftObject->Values.Find(TEXT("color"));
+			const TSharedPtr<FJsonValue>* RightColorValue = RightObject->Values.Find(TEXT("color"));
+			if (LeftColorValue == nullptr || RightColorValue == nullptr ||
+				!TryReadLinearColorValue(*LeftColorValue, LeftColor, UnusedReason) ||
+				!TryReadLinearColorValue(*RightColorValue, RightColor, UnusedReason))
+			{
+				return false;
+			}
+
+			if (LeftId != RightId ||
+				LeftGuid != RightGuid ||
+				LeftText != RightText ||
+				LeftEditorX != RightEditorX ||
+				LeftEditorY != RightEditorY ||
+				LeftSizeX != RightSizeX ||
+				LeftSizeY != RightSizeY ||
+				LeftFontSize != RightFontSize ||
+				bLeftShowBubble != bRightShowBubble ||
+				bLeftColorBubble != bRightColorBubble ||
+				bLeftGroupMode != bRightGroupMode ||
+				!FMath::IsNearlyEqual(LeftColor.R, RightColor.R) ||
+				!FMath::IsNearlyEqual(LeftColor.G, RightColor.G) ||
+				!FMath::IsNearlyEqual(LeftColor.B, RightColor.B) ||
+				!FMath::IsNearlyEqual(LeftColor.A, RightColor.A))
+			{
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	bool TryResolveRootInputBinding(const TSharedPtr<FJsonObject>& BeforeSnapshot, const FString& Path, FResolvedMaterialBinding& OutBinding, FString& OutReason)
@@ -1686,6 +2194,319 @@ namespace
 		return true;
 	}
 
+	void ApplyStructurePreviewSnapshot(const TSharedPtr<FJsonObject>& Snapshot, const TArray<FMaterialStructurePatchStep>& Steps)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return;
+		}
+
+		for (const FMaterialStructurePatchStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			TSharedPtr<FJsonObject> ContainerObject;
+			if (TryGetTargetObject(Snapshot, Step.RouteSpec->SnapshotObjectPath, ContainerObject))
+			{
+				ContainerObject->SetField(Step.RouteSpec->SnapshotFieldName, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+			}
+
+			TSharedPtr<FJsonObject> MetadataObject;
+			if (TryGetTargetObject(Snapshot, TEXT("metadata"), MetadataObject))
+			{
+				MetadataObject->SetNumberField(TEXT("comment_count"), Step.Comments.Num());
+			}
+		}
+	}
+
+	void BuildStructureDiffFromPatchSteps(const TArray<FMaterialStructurePatchStep>& Steps, TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		for (const FMaterialStructurePatchStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr || UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				continue;
+			}
+
+			FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+			Change.Op = TEXT("replace");
+			Change.Path = Step.RouteSpec->Path;
+			Change.Before = UnrealAssistant::Patching::CloneJsonValue(Step.OldValue);
+			Change.After = UnrealAssistant::Patching::CloneJsonValue(Step.NewValue);
+		}
+	}
+
+	bool DoStructureRouteValuesMatch(const TArray<FMaterialStructurePatchStep>& Steps, const TSharedPtr<FJsonObject>& LeftSnapshot, const TSharedPtr<FJsonObject>& RightSnapshot)
+	{
+		for (const FMaterialStructurePatchStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonValue> LeftValue = GetCurrentStructureValue(LeftSnapshot, *Step.RouteSpec);
+			const TSharedPtr<FJsonValue> RightValue = GetCurrentStructureValue(RightSnapshot, *Step.RouteSpec);
+			if (Step.RouteSpec->Kind == EMaterialStructureKind::GraphComments)
+			{
+				if (!AreMaterialCommentValuesEquivalent(LeftValue, RightValue))
+				{
+					return false;
+				}
+			}
+			else if (!UnrealAssistant::Patching::AreJsonValuesEqual(LeftValue, RightValue))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		UMaterial* Material,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FMaterialStructurePatchStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TArray<UMaterialExpressionComment*> ExistingComments;
+		TMap<FString, UMaterialExpressionComment*> ExistingCommentsById;
+		CollectMaterialComments(Material, ExistingComments, ExistingCommentsById);
+
+		TSet<FString> SeenPaths;
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INVALID_PATCH_OPERATION"), FString::Printf(TEXT("Material structure route '%s' only supports replace."), *Operation.Path), AssetData.PackageName.ToString(), Operation.Path, MaterialStructurePatchHint));
+				return false;
+			}
+
+			const FString NormalizedPath = NormalizePatchPath(Operation.Path);
+			if (SeenPaths.Contains(NormalizedPath))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INVALID_REQUEST"), FString::Printf(TEXT("Material exact route '%s' appears more than once in the same request."), *NormalizedPath), AssetData.PackageName.ToString(), Operation.Path, MaterialStructurePatchHint));
+				return false;
+			}
+			SeenPaths.Add(NormalizedPath);
+
+			const FMaterialStructureRouteSpec* RouteSpec = FindStructureRouteSpec(NormalizedPath);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(TEXT("INVALID_PATCH_PATH"), TEXT("Material structure routes currently support only exact /graph/comments."), AssetData.PackageName.ToString(), Operation.Path, MaterialStructurePatchHint));
+				return false;
+			}
+
+			FMaterialStructurePatchStep Step;
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString ParseReason;
+			if (!TryParseMaterialCommentsValue(Material, Operation.Value, ExistingCommentsById, Step.Comments, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INVALID_PATCH_VALUE"), ParseReason, AssetData.PackageName.ToString(), Operation.Path, MaterialStructurePatchHint));
+				return false;
+			}
+
+			Step.NewValue = MakeMaterialCommentsJsonValue(Step.Comments);
+			if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				OutWarnings.Add(TEXT("Patch '/graph/comments' does not change the current Material comment block and was skipped."));
+				continue;
+			}
+
+			OutSteps.Add(MoveTemp(Step));
+		}
+
+		return true;
+	}
+
+	bool TryApplyStructureSteps(UMaterial* Material, const TArray<FMaterialStructurePatchStep>& Steps, FString& OutReason)
+	{
+		if (Material == nullptr)
+		{
+			OutReason = TEXT("Material is null.");
+			return false;
+		}
+
+		UMaterialEditorOnlyData* MaterialEditorData = Material->GetEditorOnlyData();
+		if (MaterialEditorData == nullptr)
+		{
+			OutReason = TEXT("Material is missing editor-only data.");
+			return false;
+		}
+
+		Material->Modify();
+		MaterialEditorData->Modify();
+		Material->PreEditChange(nullptr);
+
+		for (const FMaterialStructurePatchStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (Step.RouteSpec->Kind != EMaterialStructureKind::GraphComments)
+			{
+				OutReason = TEXT("Unsupported Material structure route kind.");
+				return false;
+			}
+
+			TArray<UMaterialExpressionComment*> LiveComments;
+			TMap<FString, UMaterialExpressionComment*> LiveCommentsById;
+			CollectMaterialComments(Material, LiveComments, LiveCommentsById);
+
+			TArray<TObjectPtr<UMaterialExpressionComment>> FinalComments;
+			FinalComments.Reserve(Step.Comments.Num());
+			for (const FUnrealAssistantMaterialCommentSpec& PlannedComment : Step.Comments)
+			{
+				UMaterialExpressionComment* Comment = PlannedComment.ExistingComment;
+				if (Comment == nullptr)
+				{
+					if (UMaterialExpressionComment* const* ExistingComment = LiveCommentsById.Find(PlannedComment.StableId))
+					{
+						Comment = *ExistingComment;
+					}
+				}
+
+				if (Comment == nullptr)
+				{
+					Comment = NewObject<UMaterialExpressionComment>(Material, FName(*PlannedComment.ObjectName), RF_Transactional);
+				}
+
+				if (Comment == nullptr)
+				{
+					OutReason = TEXT("Failed to allocate a Material comment expression.");
+					return false;
+				}
+
+				Comment->Modify();
+				Comment->Material = Material;
+				Comment->Function = nullptr;
+				Comment->SubgraphExpression = nullptr;
+				Comment->MaterialExpressionGuid = PlannedComment.Guid;
+				Comment->Text = PlannedComment.Text;
+				Comment->MaterialExpressionEditorX = PlannedComment.EditorX;
+				Comment->MaterialExpressionEditorY = PlannedComment.EditorY;
+				Comment->SizeX = PlannedComment.SizeX;
+				Comment->SizeY = PlannedComment.SizeY;
+				Comment->CommentColor = PlannedComment.Color;
+				Comment->FontSize = PlannedComment.FontSize;
+				Comment->bCommentBubbleVisible_InDetailsPanel = PlannedComment.bShowBubbleWhenZoomed;
+				Comment->bColorCommentBubble = PlannedComment.bColorBubble;
+				Comment->bGroupMode = PlannedComment.bGroupMode;
+				FinalComments.Add(Comment);
+			}
+
+			Material->GetExpressionCollection().EditorComments = MoveTemp(FinalComments);
+		}
+
+		Material->PostEditChange();
+		Material->MarkPackageDirty();
+		return true;
+	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UMaterial* Material,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, Material, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FMaterialStructurePatchStep> PatchSteps;
+		if (!BuildStructurePatchPlan(AssetData, Material, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.AfterPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+		ApplyStructurePreviewSnapshot(OutResult.AfterPreviewSnapshot, PatchSteps);
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromPatchSteps(PatchSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Material assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save Material assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective Material structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(Material, PatchSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), MaterialStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(Material, TEXT("Material"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Material auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, Material, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(PatchSteps, OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot))
+		{
+			OutResult.Warnings.Add(TEXT("Live Material structure result differs from the dry-run preview snapshot after save."));
+		}
+
+		return true;
+	}
+
 	bool ExecutePatchInternal(const FAssetData& AssetData, UMaterial* Material, const TArray<FUnrealAssistantPatchOperation>& PatchOperations, bool bDryRun, const FString& RequestId, bool bAutoSave, FUnrealAssistantAssetPatchResult& OutResult)
 	{
 		OutResult = {};
@@ -1776,5 +2597,38 @@ namespace
 bool FUnrealAssistantMaterialWriter::ExecutePatch(const FAssetData& AssetData, UMaterial* Material, const TArray<FUnrealAssistantPatchOperation>& PatchOperations, bool bDryRun, const FString& RequestId, bool bAutoCompile, bool bAutoSave, FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasNonStructureOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasNonStructureOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasNonStructureOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("Material Layer 2 exact /graph/comments requests must currently be sent separately from Material Layer 1 /defaults, /usage, /graph/root_inputs/<input>/constant, and /graph/expressions/<expression>/properties/<field> routes."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			MaterialStructurePatchHint
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, Material, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, Material, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

@@ -19,6 +19,7 @@
 #include "Kismet2/KismetEditorUtilities.h"
 #include "LevelSequence.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialFunction.h"
@@ -61,6 +62,7 @@ namespace
 	constexpr const TCHAR* MaterialObjectPath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke.M_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialPrimarySourceObjectPath = TEXT("/Game/LevelPrototyping/Materials/M_PrototypeGrid.M_PrototypeGrid");
 	constexpr const TCHAR* MaterialFallbackSourceObjectPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
+	const FGuid MaterialSmokeBaselineCommentGuid(0x59f6c4c8, 0x6c7d4d5c, 0x8de70fbe, 0x9a6c2f41);
 	constexpr const TCHAR* MaterialFunctionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialFunctionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke.MF_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialFunctionPrimarySourceObjectPath = TEXT("/Engine/Functions/Engine_MaterialFunctions02/Utility/MakeFloat2.MakeFloat2");
@@ -453,6 +455,49 @@ namespace
 		Material->bUsedWithStaticMesh = 0u;
 		MaterialEditorData->Metallic.UseConstant = 1u;
 		MaterialEditorData->Metallic.Constant = 0.15f;
+
+		FMaterialExpressionCollection& ExpressionCollection = Material->GetExpressionCollection();
+		UMaterialExpressionComment* BaselineComment = nullptr;
+		for (const TObjectPtr<UMaterialExpressionComment>& ExistingComment : ExpressionCollection.EditorComments)
+		{
+			if (ExistingComment != nullptr)
+			{
+				BaselineComment = ExistingComment;
+				break;
+			}
+		}
+
+		if (BaselineComment == nullptr)
+		{
+			BaselineComment = NewObject<UMaterialExpressionComment>(Material, NAME_None, RF_Transactional);
+		}
+
+		if (BaselineComment == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate baseline Material comment for smoke asset '%s'."), MaterialObjectPath);
+			return;
+		}
+
+		BaselineComment->Modify();
+		BaselineComment->Material = Material;
+		BaselineComment->Function = nullptr;
+		BaselineComment->SubgraphExpression = nullptr;
+		BaselineComment->MaterialExpressionGuid = MaterialSmokeBaselineCommentGuid;
+		BaselineComment->Text = TEXT("UA Material Comment Baseline");
+		BaselineComment->MaterialExpressionEditorX = -960;
+		BaselineComment->MaterialExpressionEditorY = -640;
+		BaselineComment->SizeX = 960;
+		BaselineComment->SizeY = 384;
+		BaselineComment->CommentColor = FLinearColor(0.85f, 0.2f, 0.1f, 1.0f);
+		BaselineComment->FontSize = 18;
+		BaselineComment->bCommentBubbleVisible_InDetailsPanel = false;
+		BaselineComment->bColorCommentBubble = false;
+		BaselineComment->bGroupMode = true;
+
+		TArray<TObjectPtr<UMaterialExpressionComment>> ResetComments;
+		ResetComments.Add(BaselineComment);
+		ExpressionCollection.EditorComments = MoveTemp(ResetComments);
+
 		Material->PostEditChange();
 		Material->MarkPackageDirty();
 

@@ -1483,22 +1483,17 @@ namespace
 					TEXT("Material now has a live layer-1 writer for safe defaults, usage flags, constant-capable root inputs, and existing reflected expression properties. Parameter collections and graph topology remain outside layer 1.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("expression node add/remove/update"),
-						TEXT("graph links"),
-						TEXT("comment blocks"),
-						TEXT("function-call topology"),
-						TEXT("parameter node collections")
+						TEXT("comment blocks")
 					},
 					{
-						TEXT("/graph/expressions"),
-						TEXT("/graph/links"),
-						TEXT("/graph/comments"),
-						TEXT("/parameters")
+						TEXT("/graph/comments")
 					},
-					{},
-					TEXT("Material graph-structure editing remains declaration-only until the structural writer and rollback flow are implemented.")
+					{
+						TEXT("/graph/comments")
+					},
+					TEXT("Material now has an exact Layer 2 /graph/comments writer that replaces the full exported comment block. Expression topology, graph links, function-call topology, and parameter-node collections remain export-only summaries and must not be treated as active patch routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1508,7 +1503,7 @@ namespace
 						TEXT("platform-derived resources")
 					})
 			},
-			TEXT("Material now has executable layer-1 defaults, usage, root-input constant, and expression-property routes while structural graph editing remains declaration-only.")
+			TEXT("Material now has executable layer-1 defaults, usage, root-input constant, and expression-property routes plus an exact Layer 2 /graph/comments writer.")
 		);
 	}
 
@@ -3016,7 +3011,6 @@ namespace
 				{
 					TEXT("/defaults"),
 					TEXT("/usage"),
-					TEXT("/parameters"),
 					TEXT("/graph")
 				},
 				{
