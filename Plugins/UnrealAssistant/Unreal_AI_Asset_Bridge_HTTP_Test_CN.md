@@ -137,6 +137,7 @@
 | TC-043 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 修正 exact `/states` 归层误判并验证 StateTree Layer 2 exact `/states` 写能力闭环 | 通过 |
 | TC-044 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 ControlRigBlueprint Layer 2 exact `/hierarchy/elements` 写能力闭环，并记录 exact `/modules/references` 因缺少合法 `ModularRig` 样本而保留 live 补测；`/graphs/model_graphs` 改为导出只读摘要 | 通过 |
 | TC-045 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 LevelSequence Layer 2 exact `/folders` 与 exact `/marked_frames` 写能力闭环，并将 `bindings`、`tracks` 调整为导出只读摘要 | 通过 |
+| TC-046 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraSystem Layer 2 exact `/user_parameters` 写能力闭环，并记录 `/emitters` 继续保持 declaration-only | 通过 |
 
 ## 5. 详细测试记录
 
@@ -879,6 +880,7 @@ revert 结果：
 - `BlackboardData` 深度结构化导出
 - `StateTree` 深度结构化导出
 - `NiagaraSystem` Layer 1 写能力闭环
+- `NiagaraSystem` Layer 2 exact `/user_parameters` 写能力闭环
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
 
@@ -2543,3 +2545,63 @@ Invoke-RestMethod -Method Post `
 
 - exact `/folders` 与 exact `/marked_frames` 已同时具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`LevelSequence` 的 Layer 2 contract 已进入真实可执行状态
 - `bindings` 与 `tracks` 继续保留为深度导出只读摘要，不进入当前 patch contract；当前原因不是“读不到”，而是对象身份与轨道重建规则还不够 canonical
+
+### 5.35G `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`NiagaraSystem` Layer 2 exact `/user_parameters` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/user_parameters`
+
+测试目的：
+
+- 完成 `NiagaraSystem` Layer 2 contract 的第一条正式结构写回路由，并验证 exact `/user_parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `NiagaraSystem` 的 Layer 2 contract 收口为“exact `/user_parameters` 可执行、`/emitters` 继续 declaration-only”，避免在当前导出粒度下过早承诺 Emitter Handle 身份与系统结构关系重建
+
+执行步骤：
+
+- 先扩展 `NiagaraSystem` 导出与 writer：导出阶段把 exposed user parameter 名称统一重定向到 canonical `User.*`，并追加 `type_name`、`value_format`、`write_supported`，writer 侧则把 exact `/user_parameters` 定义为“完整数组替换”的结构路由
+- 将 `UnrealAssistant.CreateNiagaraSystemSmoke` 的基线刷新逻辑补齐为“清空现有 exposed user parameters，只保留 `User.SmokeFloat = 0.25`”，并在基线刷新后主动请求 Niagara compile，确保每次 live 烟测都回到稳定初始态
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateNiagaraSystemSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/defaults, /fixed_bounds, /user_parameters]`，且 `declared_patch_roots` 仍然保留 `/emitters`
+- 对 exact `/user_parameters` 发起真实结构烟测：把基线里的 `User.SmokeFloat = 0.250000` 更新为 `0.750000`，同时新增 `User.SecondaryFloat = 1.500000`；请求里复用导出的 canonical `type_name = NiagaraFloat`
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认两个 exposed user parameters 已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/user_parameters` 已恢复到单参数基线
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /fixed_bounds, /user_parameters]`
+- `inspect_asset.declared_patch_roots = [/defaults, /fixed_bounds, /emitters, /user_parameters]`
+- `inspect_asset.three_layer_model.layer_2.status = partial`
+- 基线导出结果：`user_parameter_count = 1`、`name = User.SmokeFloat`、`type_name = NiagaraFloat`、`value_format = niagara_pin_default`、`write_supported = true`、`value = 0.250000`
+- `dry_run.success = true`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /user_parameters`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.result.audit_id = 1e8bab77-4524-0e67-6739-acb10052c62d`
+- 正式写回后的再次导出结果：`user_parameter_count = 2`
+- 正式写回后的结构抽样：`User.SecondaryFloat = 1.500000`、`User.SmokeFloat = 0.750000`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /user_parameters`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 4d90fd5b-4aeb-7b0e-b837-bbba0ad52bba`
+- `revert_audit.result.source_audit_id = 1e8bab77-4524-0e67-6739-acb10052c62d`
+- 回滚后的再次导出结果：`user_parameter_count = 1`、`User.SmokeFloat = 0.250000`
+
+结论：
+
+- exact `/user_parameters` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`NiagaraSystem` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
+- `NiagaraSystem` 当前正式收口的 Layer 2 contract 只有 exact `/user_parameters`；`/emitters` 继续保持 declaration-only，不在本轮误记为通过
+- 为避免后续返工，exact `/user_parameters` 目前要求复用导出的 canonical `type_name`，并只对稳定的 pin-default-capable exposed parameter 类型开放新增/改值；rename-like 变更按 remove+add 处理，且当前不能与 `Layer 1` 的 `/defaults`、`/fixed_bounds` 在同一次 `apply_patch` 中混发

@@ -133,6 +133,8 @@
 #include "NiagaraScriptSourceBase.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraSystem.h"
+#include "NiagaraEditorModule.h"
+#include "INiagaraEditorTypeUtilities.h"
 #include "NiagaraUserRedirectionParameterStore.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/ConstraintInstance.h"
@@ -689,6 +691,9 @@ namespace
 	{
 		FString Name;
 		FString Type;
+		FString TypeName;
+		FString ValueFormat;
+		bool bWriteSupported = false;
 		FString Value;
 	};
 
@@ -2691,10 +2696,10 @@ namespace
 						TEXT("/fixed_bounds/box/max/y"),
 						TEXT("/fixed_bounds/box/max/z")
 					},
-					TEXT("NiagaraSystem now has a live layer-1 writer for stable defaults and fixed_bounds routes. emitters and user_parameters remain declaration-only.")
+					TEXT("NiagaraSystem now has a live layer-1 writer for stable defaults and fixed_bounds routes. exact /user_parameters now executes in Layer 2, while emitters remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
 						TEXT("emitter handle collections"),
 						TEXT("existing exposed parameter collections"),
@@ -2704,8 +2709,10 @@ namespace
 						TEXT("/emitters"),
 						TEXT("/user_parameters")
 					},
-					{},
-					TEXT("NiagaraSystem structural editing remains declaration-only.")
+					{
+						TEXT("/user_parameters")
+					},
+					TEXT("NiagaraSystem now has an exact Layer 2 writer for /user_parameters on stable pin-default-capable exposed parameter types. emitters remain declaration-only, and rename-like parameter replacements are treated as remove+add without reference preservation.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2714,7 +2721,7 @@ namespace
 						TEXT("runtime rapid-iteration cache")
 					})
 			},
-			TEXT("NiagaraSystem now has executable layer-1 defaults and fixed_bounds routes while emitters and user_parameters remain declaration-only.")
+			TEXT("NiagaraSystem now has executable layer-1 defaults and fixed_bounds routes plus an exact Layer 2 /user_parameters writer. emitters remain declaration-only.")
 		);
 	}
 
@@ -3445,7 +3452,8 @@ namespace
 				},
 				{
 					TEXT("/defaults"),
-					TEXT("/fixed_bounds")
+					TEXT("/fixed_bounds"),
+					TEXT("/user_parameters")
 				},
 				MakeNiagaraSystemThreeLayerModel());
 		}
@@ -9304,19 +9312,39 @@ namespace
 
 	void CollectNiagaraUserParameters(const FNiagaraUserRedirectionParameterStore& ParameterStore, TArray<FUnrealAssistantNiagaraParameterExport>& OutParameters)
 	{
+		FNiagaraEditorModule& NiagaraEditorModule = FNiagaraEditorModule::Get();
+
 		TArray<FNiagaraVariable> Parameters;
 		ParameterStore.GetUserParameters(Parameters);
 
 		OutParameters.Reserve(Parameters.Num());
 		for (const FNiagaraVariable& Parameter : Parameters)
 		{
-			FUnrealAssistantNiagaraParameterExport Export;
-			Export.Name = Parameter.GetName().ToString();
-			Export.Type = Parameter.GetType().GetNameText().ToString();
+			FNiagaraVariable CanonicalParameter = Parameter;
+			ParameterStore.RedirectUserVariable(CanonicalParameter);
 
-			if (const uint8* ValuePtr = ParameterStore.GetParameterData(Parameter))
+			FUnrealAssistantNiagaraParameterExport Export;
+			Export.Name = CanonicalParameter.GetName().ToString();
+			Export.Type = CanonicalParameter.GetType().GetNameText().ToString();
+			Export.TypeName = CanonicalParameter.GetType().GetName();
+			Export.ValueFormat = TEXT("display_text");
+
+			if (const uint8* ValuePtr = ParameterStore.GetParameterData(CanonicalParameter))
 			{
-				Export.Value = Parameter.GetType().ToString(ValuePtr);
+				FNiagaraVariable ParameterWithValue = CanonicalParameter;
+				ParameterWithValue.SetData(ValuePtr);
+
+				const TSharedPtr<INiagaraEditorTypeUtilities, ESPMode::ThreadSafe> TypeUtilities = NiagaraEditorModule.GetTypeUtilities(CanonicalParameter.GetType());
+				if (TypeUtilities.IsValid() && TypeUtilities->CanHandlePinDefaults())
+				{
+					Export.Value = TypeUtilities->GetPinDefaultStringFromValue(ParameterWithValue);
+					Export.ValueFormat = TEXT("niagara_pin_default");
+					Export.bWriteSupported = true;
+				}
+				else
+				{
+					Export.Value = Parameter.GetType().ToString(ValuePtr);
+				}
 			}
 
 			OutParameters.Add(MoveTemp(Export));
@@ -13554,6 +13582,9 @@ namespace
 				Writer->WriteObjectStart();
 				Writer->WriteValue(TEXT("name"), Parameter.Name);
 				Writer->WriteValue(TEXT("type"), Parameter.Type);
+				Writer->WriteValue(TEXT("type_name"), Parameter.TypeName);
+				Writer->WriteValue(TEXT("value_format"), Parameter.ValueFormat);
+				Writer->WriteValue(TEXT("write_supported"), Parameter.bWriteSupported);
 				Writer->WriteValue(TEXT("value"), Parameter.Value);
 				Writer->WriteObjectEnd();
 			}

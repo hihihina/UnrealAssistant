@@ -33,6 +33,7 @@ public class UnrealAssistant : ModuleRules
 				"MovieScene",
 				"MovieSceneTracks",
 				"Niagara",
+				"NiagaraEditor",
 				"PhysicsCore",
 				"PropertyBindingUtils",
 				"PropertyBindingUtilsEditor",

@@ -26,7 +26,9 @@
 #include "Materials/MaterialInterface.h"
 #include "MovieScene.h"
 #include "NiagaraEmitter.h"
+#include "NiagaraTypes.h"
 #include "NiagaraSystem.h"
+#include "NiagaraUserRedirectionParameterStore.h"
 #include "NiagaraParameterCollection.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -779,8 +781,23 @@ namespace
 			return;
 		}
 
+		TArray<FNiagaraVariable> CurrentUserParameters;
+		NiagaraSystem->GetExposedParameters().GetUserParameters(CurrentUserParameters);
+		for (FNiagaraVariable CurrentUserParameter : CurrentUserParameters)
+		{
+			NiagaraSystem->GetExposedParameters().RedirectUserVariable(CurrentUserParameter);
+			NiagaraSystem->HandleVariableRemoved(CurrentUserParameter, false);
+		}
+
+		FNiagaraVariable SmokeFloatParameter(FNiagaraTypeDefinition::GetFloatDef(), FName(TEXT("User.SmokeFloat")));
+		FNiagaraUserRedirectionParameterStore::MakeUserVariable(SmokeFloatParameter);
+		SmokeFloatParameter.SetValue<float>(0.25f);
+		NiagaraSystem->GetExposedParameters().AddParameter(SmokeFloatParameter);
+		NiagaraSystem->GetExposedParameters().SetParameterData(SmokeFloatParameter.GetData(), SmokeFloatParameter, true);
+
 		NiagaraSystem->bFixedBounds = false;
 		NiagaraSystem->SetFixedBounds(FBox(FVector(-10.0f, -20.0f, -30.0f), FVector(40.0f, 50.0f, 60.0f)));
+		NiagaraSystem->RequestCompile(false);
 		NiagaraSystem->PostEditChange();
 		NiagaraSystem->MarkPackageDirty();
 
