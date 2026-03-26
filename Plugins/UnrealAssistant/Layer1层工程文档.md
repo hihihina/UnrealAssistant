@@ -109,7 +109,7 @@
 - 已完成编译、inspect 复查、真实 smoke 资产创建、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke` 上 `adjust_hue`、`adjust_vibrance`、`adjust_min_alpha` 的 live 写入与回滚。
 - 本轮同时修正了三层声明与真实导出块的错位：`defaults` 中的 `channel_count`、`total_key_count`、`has_any_data`、`has_alpha_keys`、`time_range`、`key_counts` 继续保留为只读导出摘要，真正的 Layer 1 只开放 `/adjustments`；当前 preview/live 唯一保留的差异仍是真实 apply 后 `editor_state.is_dirty` 会变成 `true`。
-- 2026-03-24 `CurveFloat` 已完成 Layer 1 收口，`keys` 结构编辑继续保留在 Layer 2 declaration-only。
+- 2026-03-24 `CurveFloat` 已完成 Layer 1 收口；`2026-03-26` 起 exact `/keys` 也已完成 Layer 2 收口，不再保留为 declaration-only。
 - 已激活路由：
   `/defaults/is_event_curve`
   `/defaults/default_value`
@@ -306,7 +306,7 @@
 -  MaterialInstance bde9b2d：Layer 1 已可写，且没有独立 Layer 2，后续主要是补边角和增强审计。
 -  Texture2D 2ffaa34：Layer 1 已可写，且没有独立 Layer 2，属于比较完整的属性型闭环。
 -  TextureRenderTarget2D：Layer 1 已完成收口，`/defaults` 与 `/sampling` 下的安全路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；当前不需要再回头重做现有 Layer 1。
--  CurveFloat：Layer 1 已完成收口，`/defaults` 下的事件曲线标记、默认值和前后 Infinity Extrap 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；后续只需要继续做 `keys` 的 Layer 2 结构 writer，而不是回头重做现有 Layer 1。
+-  CurveFloat：Layer 1 已完成收口，`/defaults` 下的事件曲线标记、默认值和前后 Infinity Extrap 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；随后 exact `/keys` 也已在 Layer 2 正式收口并完成真实烟测闭环，因此不需要回头重做现有 Layer 1。
 -  CurveLinearColor：Layer 1 已完成收口，`/adjustments` 下的色彩调整参数路由已接入 writer，并已完成真实 apply/revert 烟测；`/curves/r|g|b|a` 继续作为 Layer 2 结构块保留，不需要回头重做现有 Layer 1。
 -  MaterialParameterCollection：Layer 1 已完成收口，已有 scalar/vector 参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；参数定义集合的增删改、重命名与顺序调整继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  NiagaraParameterCollection：Layer 1 已完成收口，支持类型的已有参数默认值路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；参数定义集合的增删改与命名结构调整继续留在 Layer 2，不需要回头重做现有 Layer 1。

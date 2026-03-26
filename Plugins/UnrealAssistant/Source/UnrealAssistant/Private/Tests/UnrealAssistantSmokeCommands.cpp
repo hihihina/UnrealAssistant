@@ -14,6 +14,7 @@
 #include "BehaviorTree/Decorators/BTDecorator_Cooldown.h"
 #include "BehaviorTree/Tasks/BTTask_Wait.h"
 #include "ControlRigBlueprint.h"
+#include "Curves/CurveFloat.h"
 #include "Curves/CurveLinearColor.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
@@ -54,6 +55,8 @@ namespace
 	constexpr const TCHAR* BehaviorTreePackagePath = TEXT("/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode");
 	constexpr const TCHAR* BehaviorTreeObjectPath = TEXT("/Game/UnrealAssistantSmoke/BT_UnrealAssistantSmokeNode.BT_UnrealAssistantSmokeNode");
 	constexpr const TCHAR* BlackboardObjectPath = TEXT("/Game/UnrealAssistantSmoke/BB_UnrealAssistantSmoke.BB_UnrealAssistantSmoke");
+	constexpr const TCHAR* CurveFloatPackagePath = TEXT("/Game/UnrealAssistantSmoke/CF_UnrealAssistantSmoke");
+	constexpr const TCHAR* CurveFloatObjectPath = TEXT("/Game/UnrealAssistantSmoke/CF_UnrealAssistantSmoke.CF_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorPackagePath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke");
 	constexpr const TCHAR* CurveLinearColorObjectPath = TEXT("/Game/UnrealAssistantSmoke/CLC_UnrealAssistantSmoke.CLC_UnrealAssistantSmoke");
 	constexpr const TCHAR* ControlRigPackagePath = TEXT("/Game/UnrealAssistantSmoke/CR_UnrealAssistantSmoke");
@@ -241,6 +244,106 @@ namespace
 			Display,
 			TEXT("BehaviorTree smoke asset ready: %s (%s)"),
 			BehaviorTreeObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	UCurveFloat* LoadOrCreateCurveFloatAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UCurveFloat* ExistingAsset = LoadObject<UCurveFloat>(nullptr, CurveFloatObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UPackage* Package = CreatePackage(CurveFloatPackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for CurveFloat smoke asset."), CurveFloatPackagePath);
+			return nullptr;
+		}
+
+		UCurveFloat* NewAsset = NewObject<UCurveFloat>(
+			Package,
+			UCurveFloat::StaticClass(),
+			FName(TEXT("CF_UnrealAssistantSmoke")),
+			RF_Public | RF_Standalone | RF_Transactional);
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate CurveFloat smoke asset in package '%s'."), CurveFloatPackagePath);
+			return nullptr;
+		}
+
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureCurveFloatSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UCurveFloat* CurveAsset = LoadOrCreateCurveFloatAsset(bCreatedAsset);
+		if (CurveAsset == nullptr)
+		{
+			return;
+		}
+
+		CurveAsset->Modify();
+		CurveAsset->PreEditChange(nullptr);
+		CurveAsset->bIsEventCurve = false;
+
+		FRichCurve& Curve = CurveAsset->FloatCurve;
+		Curve.SetDefaultValue(0.15f);
+		Curve.PreInfinityExtrap = RCCE_Constant;
+		Curve.PostInfinityExtrap = RCCE_Linear;
+
+		TArray<FRichCurveKey> Keys;
+		Keys.Reserve(3);
+		{
+			FRichCurveKey& Key = Keys.AddDefaulted_GetRef();
+			Key.Time = 0.0f;
+			Key.Value = 0.0f;
+			Key.InterpMode = RCIM_Linear;
+			Key.TangentMode = RCTM_Auto;
+			Key.TangentWeightMode = RCTWM_WeightedNone;
+		}
+		{
+			FRichCurveKey& Key = Keys.AddDefaulted_GetRef();
+			Key.Time = 0.5f;
+			Key.Value = 1.0f;
+			Key.InterpMode = RCIM_Cubic;
+			Key.TangentMode = RCTM_User;
+			Key.TangentWeightMode = RCTWM_WeightedNone;
+			Key.ArriveTangent = 0.5f;
+			Key.LeaveTangent = -0.5f;
+		}
+		{
+			FRichCurveKey& Key = Keys.AddDefaulted_GetRef();
+			Key.Time = 1.0f;
+			Key.Value = 0.25f;
+			Key.InterpMode = RCIM_Constant;
+			Key.TangentMode = RCTM_Auto;
+			Key.TangentWeightMode = RCTWM_WeightedNone;
+		}
+
+		Curve.SetKeys(Keys);
+		CurveAsset->PostEditChange();
+		CurveAsset->OnCurveChanged(CurveAsset->GetCurves());
+		CurveAsset->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(CurveAsset, TEXT("CurveFloat smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save CurveFloat smoke asset '%s': %s"), CurveFloatObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("CurveFloat smoke asset ready: %s (%s)"),
+			CurveFloatObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -2231,6 +2334,11 @@ namespace
 		TEXT("UnrealAssistant.CreateCurveLinearColorSmoke"),
 		TEXT("Create or refresh a CurveLinearColor smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureCurveLinearColorSmokeAsset));
+
+	FAutoConsoleCommand CreateCurveFloatSmokeCommand(
+		TEXT("UnrealAssistant.CreateCurveFloatSmoke"),
+		TEXT("Create or refresh a CurveFloat smoke asset for Layer 2 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureCurveFloatSmokeAsset));
 
 	FAutoConsoleCommand CreateControlRigSmokeCommand(
 		TEXT("UnrealAssistant.CreateControlRigSmoke"),

@@ -397,8 +397,8 @@
 - 第 1 层真实内容：`/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap`。
 - 第 2 层真实内容：Key 集合、时间/数值/切线/权重结构。
 - 第 3 层真实内容：Cook 后查表缓存、派生曲线缓存。
-- 截至 `2026-03-24` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/defaults`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖事件曲线标记、默认值和前后 Infinity Extrap。
-- 未初始化项与原因：`keys` 仍然属于 Layer 2 declaration-only，因为 Key 集合不只是字段修改，还涉及顺序、时间点、插值与切线结构；`key_count`、`has_any_data`、`is_constant`、`has_default_value`、`time_range`、`value_range` 继续作为导出摘要保留，由 Layer 1 预览和真实导出自动更新，而不是作为独立可写路由暴露。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 都为 `/defaults`、`/keys`，`can_patch=true`；Layer 1 writer、exact `/keys` Layer 2 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。真实烟测已覆盖 `/Game/UnrealAssistantSmoke/CF_UnrealAssistantSmoke` 的 exact `/keys`：基线 `key_count = 3`，dry-run 稳定规划出 1 条 `layer_2` diff，正式写回后 key 集合变为 4 项，`get_audit(include_snapshots=true)` 与 `revert_audit` 都稳定闭环。
+- 未初始化项与原因：exact `/keys` 已进入正式 Layer 2 contract，但当前只接受完整 key 数组替换：每项都必须提供 `time`、`value`、`interp_mode`、`tangent_mode`、`tangent_weight_mode`、`arrive_tangent`、`arrive_tangent_weight`、`leave_tangent`、`leave_tangent_weight`；duplicate time 会被显式拒绝，且 exact `/keys` 不能与 Layer 1 `/defaults/*` 在同一次 `apply_patch` 中混发。`key_count`、`has_any_data`、`is_constant`、`has_default_value`、`time_range`、`value_range` 继续作为导出摘要保留，由 preview/live 自动更新，而不是作为独立可写路由暴露。
 
 ### `CurveLinearColor`
 
@@ -457,8 +457,8 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveLinearColor`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -477,6 +477,7 @@
 - `AnimSequence` Layer 2：exact `/notifies` 已接通并完成真实烟测闭环；当前 contract 只接受带 `track_index` 与 `track_name` 的 named point notify，且必须与 Layer 1 `/defaults`、`/additive`、`/root_motion` 分开发送。
 - `BlendSpace` Layer 1：`/defaults/loop`、`/defaults/allow_marker_based_sync`、`/defaults/target_weight_interpolation_speed_per_sec`、`/axis_settings/axis_x/*`、`/axis_settings/axis_y/*`。
 - `CurveFloat` Layer 1：`/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap`。
+- `CurveFloat` Layer 2：exact `/keys` 已接通并完成真实烟测闭环；当前 contract 只接受完整 key 数组替换，且必须与 Layer 1 `/defaults/*` 分开发送。
 - `CurveLinearColor` Layer 1：`/adjustments/adjust_hue`、`/adjustments/adjust_saturation`、`/adjustments/adjust_brightness`、`/adjustments/adjust_brightness_curve`、`/adjustments/adjust_vibrance`、`/adjustments/adjust_min_alpha`、`/adjustments/adjust_max_alpha`。
 - `MaterialParameterCollection` Layer 1：`/parameters/scalar/<parameter>/default_value`、`/parameters/vector/<parameter>/default_value`。
 - `NiagaraParameterCollection` Layer 1：`/parameters/<parameter>/default_value`。
@@ -506,8 +507,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；第五批当前剩余的 Layer 2 收口资产只剩 `CurveFloat` 与 `CurveLinearColor`。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，`AnimSequence` 已完成 exact `/notifies` 收口，`BlendSpace` 与 `Skeleton` 也已完成正式收口，后续工作重点顺延到 `CurveFloat` 与 `CurveLinearColor`。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；第五批当前剩余的 Layer 2 收口资产只剩 `CurveLinearColor`。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，`AnimSequence` 已完成 exact `/notifies` 收口，`BlendSpace`、`Skeleton` 与 `CurveFloat` 也已完成正式收口，后续工作重点顺延到 `CurveLinearColor`。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展
@@ -633,9 +634,9 @@
 当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
 - 全部目标资产都已经进入三层模型声明范围。
-- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter` 仍处在“部分可执行”阶段。
+- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat` 等资产都已进入“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，后续重点顺延到第五批动画编排结构资产，再继续推进后面的输入、网格、世界类结构面。
+- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`CurveFloat` 也已完成 exact `/keys` 收口，当前第五批只剩 `CurveLinearColor`，随后再继续推进后面的输入、网格、世界类结构面。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

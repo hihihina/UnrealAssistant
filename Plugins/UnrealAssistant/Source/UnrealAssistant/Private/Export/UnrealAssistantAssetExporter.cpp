@@ -2495,7 +2495,7 @@ namespace
 					TEXT("CurveFloat now has a live layer-1 writer for event-curve flags, default value, and pre/post infinity extrapolation. key_count, has_any_data, is_constant, has_default_value, time_range, value_range, and keys remain export-driven or structural data.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("key collections"),
 						TEXT("time/value/tangent/weight structures")
@@ -2503,8 +2503,10 @@ namespace
 					{
 						TEXT("/keys")
 					},
-					{},
-					TEXT("CurveFloat structural editing remains declaration-only.")
+					{
+						TEXT("/keys")
+					},
+					TEXT("CurveFloat now supports exact /keys full-array replacement. Send it separately from Layer 1 /defaults routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2512,7 +2514,7 @@ namespace
 						TEXT("derived curve cache")
 					})
 			},
-			TEXT("CurveFloat now has an executable layer-1 writer while key-structure editing remains declaration-only.")
+			TEXT("CurveFloat now has an executable layer-1 writer plus an exact Layer 2 /keys structure writer.")
 		);
 	}
 
@@ -3180,7 +3182,8 @@ namespace
 					TEXT("/keys")
 				},
 				{
-					TEXT("/defaults")
+					TEXT("/defaults"),
+					TEXT("/keys")
 				},
 				MakeCurveFloatThreeLayerModel());
 		}

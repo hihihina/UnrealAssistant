@@ -154,6 +154,7 @@
 | TC-052 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimSequence Layer 2 exact `/notifies` 写能力闭环，并记录 named point notify contract 与 Layer 1 混发拒绝 | 通过 |
 | TC-053 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BlendSpace Layer 2 exact `/samples` 写能力闭环，并记录 primitive sample contract、axis 边界约束与 Layer 1 混发拒绝 | 通过 |
 | TC-054 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Skeleton Layer 2 exact `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons` 写能力闭环，并记录与 Layer 1 socket 路由的混发拒绝 | 通过 |
+| TC-055 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 CurveFloat Layer 2 exact `/keys` 写能力闭环，并记录完整 key contract、浮点精度预览对齐与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3162,4 +3163,71 @@ Invoke-RestMethod -Method Post `
 - exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies` 与 exact `/compatible_skeletons` 已全部具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`Skeleton` 已从“Layer 1 可执行”推进到“Layer 2 active”
 - `Skeleton` 当前正式收口的 Layer 2 contract 就是上述 4 条 exact 结构根，且都按完整数组替换执行；`/slots` 因真实导出顶层不存在对应结构块，继续不进入正式 patch contract
 - 4 条 exact 结构根必须与 `Layer 1` `/sockets/<socket>/...` 分开发送；exact `/compatible_skeletons` 使用导出同形的 Skeleton 对象路径字符串，并显式拒绝对目标 Skeleton 自引用
-- exact `/samples` 必须与 `Layer 1` 的 `/defaults`、`/axis_settings` 分开发送，混发会被显式拒绝
+- 这些 exact Layer 2 结构根必须与 `Layer 1` `/sockets/<socket>/...` 分开发送，混发会被显式拒绝
+
+### 5.35P `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`CurveFloat` Layer 2 exact `/keys` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/CF_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/keys`
+
+测试目的：
+
+- 完成 `CurveFloat` Layer 2 contract 的正式结构写回路由，并验证 exact `/keys` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `CurveFloat` 的 Layer 2 contract 收口为“exact `/keys` 可执行，但只接受完整 key 结构数组”，同时修正 preview/live 仅因浮点精度扩展造成的误告警，避免后续返工
+
+执行步骤：
+
+- 先扩展 `CurveFloat` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 `active`，exact `/keys` 通过完整数组替换执行结构写回，并把 `supported_patch_roots` / `declared_patch_roots` 更新为 `/defaults`、`/keys`
+- 新增 `UnrealAssistant.CreateCurveFloatSmoke`，将 `/Game/UnrealAssistantSmoke/CF_UnrealAssistantSmoke` 固定重置到 3 个 key 的基线曲线：`(0, 0, RCIM_Linear)`、`(0.5, 1, RCIM_Cubic/RCTM_User)`、`(1, 0.25, RCIM_Constant)`，同时固定 `default_value = 0.15`、`pre_infinity_extrap = RCCE_Constant`、`post_infinity_extrap = RCCE_Linear`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateCurveFloatSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/CF_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/defaults, /keys]`、`declared_patch_roots = [/defaults, /keys]`，并记录当前 3 个 key 的结构基线
+- 对 exact `/keys` 发起真实结构烟测：把基线中的 3 个 key 整体替换为 4 个 key，并同时覆盖 `Linear / Cubic(User) / Cubic(Break) / Constant` 四种稳定组合
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认 key 集合与导出摘要已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/keys` 已恢复到 3 个 key 的 smoke 基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch` 请求里同时提交 exact `/keys` 与 `Layer 1` 的 `/defaults/default_value`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /keys]`
+- `inspect_asset.declared_patch_roots = [/defaults, /keys]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/keys]`
+- 基线导出结果：`key_count = 3`、`default_value = 0.15`、`time_range = [0, 1]`、`value_range = [0, 1]`
+- 基线导出结构抽样：`time = 0, value = 0, interp_mode = RCIM_Linear`；`time = 0.5, value = 1, interp_mode = RCIM_Cubic, tangent_mode = RCTM_User, arrive_tangent = 0.5, leave_tangent = -0.5`；`time = 1, value = 0.25, interp_mode = RCIM_Constant`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /keys`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 76083180-4c45-67ad-c23c-dd8c0a3e9c17`
+- 正式写回后的再次导出结果：`key_count = 4`、`time_range = [0, 1.4]`、`value_range = [0.2, 1.1]`
+- 正式写回后的结构抽样：`time = 0, value = 0.2, interp_mode = RCIM_Linear`；`time = 0.35, value = 0.9, interp_mode = RCIM_Cubic, tangent_mode = RCTM_User`；`time = 0.8, value = 0.4, interp_mode = RCIM_Cubic, tangent_mode = RCTM_Break`；`time = 1.4, value = 1.1, interp_mode = RCIM_Constant`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /keys`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 39237412-4ca8-800d-c11e-2c8e7a00a1e9`
+- `revert_audit.result.source_audit_id = 76083180-4c45-67ad-c23c-dd8c0a3e9c17`
+- 回滚后的再次导出结果：`key_count = 3`、`default_value = 0.15`、`time_range = [0, 1]`、`value_range = [0, 1]`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/keys` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`CurveFloat` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `CurveFloat` 当前正式收口的 Layer 2 contract 只有 exact `/keys`；当前 contract 只接受完整 key 结构数组，duplicate time 会被显式拒绝
+- exact `/keys` 当前按完整数组替换执行，且 writer 已通过语义比对消除了 preview/live 之间仅由浮点精度扩展造成的误告警
+- exact `/keys` 必须与 `Layer 1` 的 `/defaults/is_event_curve`、`/defaults/default_value`、`/defaults/pre_infinity_extrap`、`/defaults/post_infinity_extrap` 分开发送，混发会被显式拒绝
