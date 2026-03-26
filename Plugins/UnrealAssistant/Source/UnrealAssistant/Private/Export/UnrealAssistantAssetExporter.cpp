@@ -1423,10 +1423,10 @@ namespace
 						TEXT("/sockets/<socket>/relative_transform/rotation"),
 						TEXT("/sockets/<socket>/relative_transform/scale")
 					},
-					TEXT("Skeleton now has an executable Layer 1 writer for exported socket fields while collection edits remain declaration-only.")
+					TEXT("Skeleton now has an executable Layer 1 writer for exported socket fields. Send exact collection replacements separately.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("socket collections"),
 						TEXT("virtual bone collections"),
@@ -1439,8 +1439,13 @@ namespace
 						TEXT("/animation_notifies"),
 						TEXT("/compatible_skeletons")
 					},
-					{},
-					TEXT("Skeleton structural edits remain declaration-only until the dedicated writer and rollback flow exist.")
+					{
+						TEXT("/sockets"),
+						TEXT("/virtual_bones"),
+						TEXT("/animation_notifies"),
+						TEXT("/compatible_skeletons")
+					},
+					TEXT("Skeleton now supports exact /sockets, /virtual_bones, /animation_notifies, and /compatible_skeletons full-array replacement. Send them separately from Layer 1 /sockets/<socket>/... routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1449,7 +1454,7 @@ namespace
 						TEXT("irreversible skeleton rebuild regions")
 					})
 			},
-			TEXT("Skeleton now has active Layer 1 socket routes while structural collections remain declaration-only.")
+			TEXT("Skeleton now has active Layer 1 socket routes plus exact Layer 2 collection writers.")
 		);
 	}
 
@@ -3116,7 +3121,10 @@ namespace
 					TEXT("/compatible_skeletons")
 				},
 				{
-					TEXT("/sockets")
+					TEXT("/sockets"),
+					TEXT("/virtual_bones"),
+					TEXT("/animation_notifies"),
+					TEXT("/compatible_skeletons")
 				},
 				MakeSkeletonThreeLayerModel());
 		}

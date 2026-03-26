@@ -313,7 +313,7 @@
 -  StaticMesh：Layer 1 已完成收口，既有 lightmap defaults、material slot material、socket tag/transform 与 BodySetup collision 配置路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合、碰撞体集合与 section/material 映射结构继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  SkeletalMesh：Layer 1 已完成收口，既有 bounds、LOD screen size、material slot material 与 mesh-owned socket 骨骼/布尔/transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket 集合与 material slot 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  PhysicsAsset：Layer 1 已完成收口，既有 body flag/material 与 constraint collision/motion 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；body/constraint 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
--  Skeleton：Layer 1 已完成收口，既有 skeleton socket 的骨骼名、布尔开关与 transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；socket/virtual bone/notify/compatible skeleton 集合结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
+-  Skeleton：Layer 1 已完成收口，既有 skeleton socket 的骨骼名、布尔开关与 transform 路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；随后 exact `/sockets`、`/virtual_bones`、`/animation_notifies` 与 `/compatible_skeletons` 也已在 Layer 2 正式收口并完成真实烟测闭环，因此不需要回头重做现有 Layer 1。
 -  NiagaraEmitter：`/defaults/local_space`、`/defaults/determinism`、`/defaults/random_seed`、`/defaults/calculate_bounds_mode`、`/defaults/requires_persistent_ids`、`/defaults/allocation_mode`、`/defaults/pre_allocation_count` 与 `/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*` 这 13 条安全路由均已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询、revert 与导出复查烟测；脚本栈、渲染器、事件处理器和 simulation stage 结构仍继续留在 Layer 2，不需要回头重做现有 Layer 1。
 -  DataAsset 1374d49：走反射式 top-level 属性写入，当前已经是可执行 Layer 1。
 -  PrimaryDataAsset 40153d9：和 DataAsset 类似，Layer 1 已成型，后续不是重写而是扩展支持范围。

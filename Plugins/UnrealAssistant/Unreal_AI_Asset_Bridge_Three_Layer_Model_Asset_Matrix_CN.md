@@ -214,9 +214,9 @@
 - 第 1 层真实内容：已有 skeleton socket 的 `bone_name`、`force_always_animated`、`relative_transform.location|rotation|scale`。`defaults` 里的 `bone_count`、`socket_count`、`virtual_bone_count`、`animation_notify_count`、`compatible_skeleton_count` 以及 `bones` 数组都只是只读导出摘要，不进入 Layer 1 writer。
 - 第 2 层真实内容：Socket 集合、Virtual Bone 集合、Notify 定义集合、Compatible Skeleton 集合。由于真实导出顶层没有 `slots`，本轮彻底移除了伪结构根 `/slots`。
 - 第 3 层真实内容：参考骨架原始拓扑、底层骨骼导入源、不可逆骨架重建区。
-- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 为 `/sockets`，`declared_patch_roots` 为 `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 已接通，真实烟测已覆盖 skeleton socket 的骨骼名、布尔开关与 transform 五条路径。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots` 与 `declared_patch_roots` 都已对齐为 `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons`，`can_patch=true`；Layer 1 writer、exact Layer 2 collection writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。真实烟测已覆盖 `/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke` 的 exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies` 与 exact `/compatible_skeletons`：基线 `socket_count = 1 / virtual_bone_count = 1 / animation_notify_count = 1 / compatible_skeleton_count = 1`，dry-run 稳定规划出 4 条 `layer_2` diff，正式写回后集合分别变为 `SmokeSocketPelvis + SmokeSocketSpine`、`VB SmokeRootPelvis + VB SmokePelvisSpine01`、`UA_SkeletonSmokeNotifyLiveA + UA_SkeletonSmokeNotifyLiveB` 与两条 compatible skeleton 引用，`get_audit(include_snapshots=true)` 与 `revert_audit` 都稳定闭环。
 - 当前 Layer 1 已执行路由：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location`、`/sockets/<socket>/relative_transform/rotation`、`/sockets/<socket>/relative_transform/scale`。
-- 未初始化项与原因：Socket 集合、Virtual Bone 集合、Notify 定义集合与 Compatible Skeleton 集合仍没有统一 structure writer，所以当前只能修改已有 socket 属性，不能做集合增删改和重排；slot group 体系则要等真实结构化导出之后再进入 Layer 2。
+- 当前 contract 约束与保留说明：exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies` 与 exact `/compatible_skeletons` 当前都按完整数组替换执行，并且必须与 `Layer 1` `/sockets/<socket>/...` 分开发送，混发会被显式拒绝；exact `/compatible_skeletons` 使用导出同形的 Skeleton 对象路径字符串并显式拒绝自引用。由于真实导出顶层没有 `slots`，伪结构根 `/slots` 继续保持移除状态，不再进入本轮 Layer 2 contract。
 
 ---
 
@@ -457,8 +457,8 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -493,6 +493,7 @@
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
 - `Skeleton` Layer 1：`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
+- `Skeleton` Layer 2：exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies`、exact `/compatible_skeletons` 已接通并完成真实烟测闭环；四条结构根都按完整数组替换执行，且必须与 Layer 1 `/sockets/<socket>/...` 分开发送。
 - `TextureRenderTarget2D` Layer 1：`/defaults/size_x`、`/defaults/size_y`、`/defaults/clear_color`、`/defaults/render_target_format`、`/defaults/target_gamma`、`/defaults/supports_uav`、`/defaults/gpu_shared`、`/defaults/auto_generate_mips`、`/sampling/address_x`、`/sampling/address_y`、`/sampling/mips_sampler_filter`、`/sampling/mips_address_u`、`/sampling/mips_address_v`。
 - `LevelSequence` Layer 1：`/defaults/playback/playback_range/lower/value`、`/defaults/playback/playback_range/upper/value`、`/defaults/playback/view_range/lower/value`、`/defaults/playback/view_range/upper/value`、`/defaults/playback/working_range/lower/value`、`/defaults/playback/working_range/upper/value`、`/defaults/playback/tick_resolution/numerator`、`/defaults/playback/tick_resolution/denominator`、`/defaults/playback/display_rate/numerator`、`/defaults/playback/display_rate/denominator`、`/defaults/playback/evaluation_type`、`/defaults/playback/clock_source`、`/defaults/playback/playback_range_locked`。
 - `LevelSequence` Layer 2：exact `/folders`、exact `/marked_frames` 已接通并完成真实烟测闭环；`bindings` 与 `tracks` 已回收为导出只读摘要，不再作为正式 patch root。
@@ -505,8 +506,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；第五批中的 `BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor` 仍待继续收口。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，`AnimSequence` 已完成 exact `/notifies` 收口，后续工作重点顺延到 `BlendSpace` 与其后的动画编排结构面。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；第五批当前剩余的 Layer 2 收口资产只剩 `CurveFloat` 与 `CurveLinearColor`。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection` 已完成 exact `/parameters` 收口，`Material` 与 `MaterialFunction` 都已完成 exact `/graph/comments` 收口，`AnimMontage` 已完成 exact `/sections` 收口，`AnimSequence` 已完成 exact `/notifies` 收口，`BlendSpace` 与 `Skeleton` 也已完成正式收口，后续工作重点顺延到 `CurveFloat` 与 `CurveLinearColor`。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展

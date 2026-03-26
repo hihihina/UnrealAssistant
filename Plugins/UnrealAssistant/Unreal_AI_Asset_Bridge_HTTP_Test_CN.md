@@ -153,6 +153,7 @@
 | TC-051 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimMontage Layer 2 exact `/sections` 写能力闭环，并记录 `notifies` 已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 | TC-052 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimSequence Layer 2 exact `/notifies` 写能力闭环，并记录 named point notify contract 与 Layer 1 混发拒绝 | 通过 |
 | TC-053 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BlendSpace Layer 2 exact `/samples` 写能力闭环，并记录 primitive sample contract、axis 边界约束与 Layer 1 混发拒绝 | 通过 |
+| TC-054 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Skeleton Layer 2 exact `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons` 写能力闭环，并记录与 Layer 1 socket 路由的混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3096,4 +3097,69 @@ Invoke-RestMethod -Method Post `
 - exact `/samples` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`BlendSpace` 已从“Layer 1 可执行”推进到“Layer 2 active”
 - `BlendSpace` 当前正式收口的 Layer 2 contract 只有 exact `/samples`；当前 contract 只接受稳定的 `animation`、`sample_value`、`rate_scale` 三元组
 - exact `/samples` 当前按完整数组替换执行，并要求 `sample_value` 留在当前 `axis_settings` 边界内、`sample_value.z = 0`
+
+### 5.35O `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`Skeleton` Layer 2 exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies`、exact `/compatible_skeletons` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/sockets`
+- exact `/virtual_bones`
+- exact `/animation_notifies`
+- exact `/compatible_skeletons`
+
+测试目的：
+
+- 完成 `Skeleton` Layer 2 contract 的正式结构写回路由，并验证 4 条 exact 结构根的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `Skeleton` 的 Layer 2 contract 收口为“socket 集合、virtual bone 集合、notify 定义集合与 compatible skeleton 集合可整体替换”，同时明确它们与 `Layer 1` `/sockets/<socket>/...` 必须分开发送，避免后续返工
+
+执行步骤：
+
+- 先扩展 `Skeleton` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 `active`，exact `/sockets`、`/virtual_bones`、`/animation_notifies`、`/compatible_skeletons` 通过完整数组替换执行结构写回，并把 `supported_patch_roots` / `declared_patch_roots` 更新为上述 4 条根路径
+- 新增 `UnrealAssistant.CreateSkeletonSmoke` 的 Layer 2 基线重置逻辑，将 `/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke` 固定重置到单一 socket `SmokeSocketRoot`、单一 virtual bone `VB SmokeRootPelvis`、单一 notify `UA_SkeletonSmokeNotifyBaseline` 与单一 compatible skeleton
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateSkeletonSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/sockets, /virtual_bones, /animation_notifies, /compatible_skeletons]`、`declared_patch_roots` 同步对齐，并记录当前四组结构基线
+- 对 4 条 exact 结构根发起真实结构烟测：把 socket 集合整体替换为 `SmokeSocketPelvis + SmokeSocketSpine`，把 virtual bone 集合整体替换为 `VB SmokeRootPelvis + VB SmokePelvisSpine01`，把 notify 集合整体替换为 `UA_SkeletonSmokeNotifyLiveA + UA_SkeletonSmokeNotifyLiveB`，再把 compatible skeleton 集合整体替换为两条 Skeleton 引用
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认 4 组集合都已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 与前后快照
+- 最后执行 `revert_audit`，再次导出确认 4 组集合全部恢复到 smoke 基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch` 请求里同时提交 exact `/sockets` 与 `Layer 1` `/sockets/SmokeSocketRoot/bone_name`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/sockets, /virtual_bones, /animation_notifies, /compatible_skeletons]`
+- `inspect_asset.declared_patch_roots = [/sockets, /virtual_bones, /animation_notifies, /compatible_skeletons]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/sockets, /virtual_bones, /animation_notifies, /compatible_skeletons]`
+- 基线导出结果：`socket_count = 1`、`virtual_bone_count = 1`、`animation_notify_count = 1`、`compatible_skeleton_count = 1`
+- 基线导出结构抽样：`SmokeSocketRoot -> root`；`VB SmokeRootPelvis = root -> pelvis`；`UA_SkeletonSmokeNotifyBaseline`；`/Engine/EditorMeshes/SkeletalMesh/DefaultSkeletalMesh_Skeleton.DefaultSkeletalMesh_Skeleton`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 4`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 3f5a6889-47b1-ba90-8759-8499b57adeca`
+- 正式写回后的再次导出结果：`socket_count = 2`、`virtual_bone_count = 2`、`animation_notify_count = 2`、`compatible_skeleton_count = 2`
+- 正式写回后的结构抽样：`SmokeSocketPelvis -> pelvis`、`SmokeSocketSpine -> spine_01`；`VB SmokePelvisSpine01 = pelvis -> spine_01`；`UA_SkeletonSmokeNotifyLiveA / UA_SkeletonSmokeNotifyLiveB`；`/Engine/EditorMeshes/SkeletalMesh/DefaultSkeletalMesh_Skeleton.DefaultSkeletalMesh_Skeleton` 与 `/Engine/EngineMeshes/SkeletalCube_Skeleton.SkeletalCube_Skeleton`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 5b0ee6f3-4f83-1fb8-c953-daaede0d4b8e`
+- `revert_audit.result.source_audit_id = 3f5a6889-47b1-ba90-8759-8499b57adeca`
+- 回滚后的再次导出结果：4 组集合都恢复到 `SmokeSocketRoot / VB SmokeRootPelvis / UA_SkeletonSmokeNotifyBaseline / 单一 compatible skeleton` 基线
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/sockets`、exact `/virtual_bones`、exact `/animation_notifies` 与 exact `/compatible_skeletons` 已全部具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`Skeleton` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `Skeleton` 当前正式收口的 Layer 2 contract 就是上述 4 条 exact 结构根，且都按完整数组替换执行；`/slots` 因真实导出顶层不存在对应结构块，继续不进入正式 patch contract
+- 4 条 exact 结构根必须与 `Layer 1` `/sockets/<socket>/...` 分开发送；exact `/compatible_skeletons` 使用导出同形的 Skeleton 对象路径字符串，并显式拒绝对目标 Skeleton 自引用
 - exact `/samples` 必须与 `Layer 1` 的 `/defaults`、`/axis_settings` 分开发送，混发会被显式拒绝

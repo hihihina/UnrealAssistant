@@ -1,5 +1,6 @@
 #include "Animation/UnrealAssistantSkeletonWriter.h"
 
+#include "Animation/UnrealAssistantSkeletonStructureWriter.h"
 #include "Animation/Skeleton.h"
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
@@ -854,6 +855,45 @@ bool FUnrealAssistantSkeletonWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (UnrealAssistant::SkeletonStructure::HasExactStructureRoute(Operation.Path))
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasPropertyOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasPropertyOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("Skeleton Layer 2 exact collection requests under /sockets, /virtual_bones, /animation_notifies, and /compatible_skeletons must currently be sent separately from Skeleton Layer 1 /sockets/<socket>/... routes."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			UnrealAssistant::SkeletonStructure::GetStructurePatchHint()
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return UnrealAssistant::SkeletonStructure::ExecutePatch(
+			AssetData,
+			Skeleton,
+			PatchOperations,
+			bDryRun,
+			RequestId,
+			bAutoSave,
+			OutResult);
+	}
+
 	return ExecutePatchInternal(
 		AssetData,
 		Skeleton,

@@ -111,6 +111,8 @@ namespace
 	constexpr const TCHAR* SkeletonPackagePath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletonObjectPath = TEXT("/Game/UnrealAssistantSmoke/SKEL_UnrealAssistantSmoke.SKEL_UnrealAssistantSmoke");
 	constexpr const TCHAR* SkeletonSourceObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SK_Mannequin.SK_Mannequin");
+	constexpr const TCHAR* SkeletonCompatiblePrimaryObjectPath = TEXT("/Engine/EditorMeshes/SkeletalMesh/DefaultSkeletalMesh_Skeleton.DefaultSkeletalMesh_Skeleton");
+	constexpr const TCHAR* SkeletonCompatibleSecondaryObjectPath = TEXT("/Engine/EngineMeshes/SkeletalCube_Skeleton.SkeletalCube_Skeleton");
 	constexpr const TCHAR* WidgetBlueprintPackagePath = TEXT("/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke");
 	constexpr const TCHAR* WidgetBlueprintObjectPath = TEXT("/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke.WBP_UnrealAssistantSmoke");
 	constexpr const TCHAR* WidgetBlueprintSourceObjectPath = TEXT("/Game/Input/Touch/UI_Thumbstick.UI_Thumbstick");
@@ -2121,24 +2123,85 @@ namespace
 			return;
 		}
 
+		USkeleton* CompatiblePrimary = LoadObject<USkeleton>(nullptr, SkeletonCompatiblePrimaryObjectPath);
+		USkeleton* CompatibleSecondary = LoadObject<USkeleton>(nullptr, SkeletonCompatibleSecondaryObjectPath);
+		if (CompatiblePrimary == nullptr || CompatibleSecondary == nullptr)
+		{
+			UE_LOG(
+				LogUnrealAssistant,
+				Error,
+				TEXT("Skeleton smoke asset requires compatible skeleton sources '%s' and '%s'."),
+				SkeletonCompatiblePrimaryObjectPath,
+				SkeletonCompatibleSecondaryObjectPath);
+			return;
+		}
+
+		auto EnsureBoneExists = [Skeleton](const TCHAR* BoneName) -> bool
+		{
+			return Skeleton->GetReferenceSkeleton().FindBoneIndex(FName(BoneName)) != INDEX_NONE;
+		};
+
+		if (!EnsureBoneExists(TEXT("root")) || !EnsureBoneExists(TEXT("pelvis")) || !EnsureBoneExists(TEXT("spine_01")))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Skeleton smoke asset '%s' is missing one of the required bones: root / pelvis / spine_01."), SkeletonObjectPath);
+			return;
+		}
+
 		Skeleton->Modify();
 		Skeleton->PreEditChange(nullptr);
 		Skeleton->Sockets.Reset();
 
-		USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(Skeleton, FName(TEXT("SmokeSocket")), RF_Transactional);
-		if (Socket == nullptr)
+		auto AddSmokeSocket = [Skeleton](const TCHAR* SocketName, const TCHAR* BoneName, bool bForceAlwaysAnimated, const FVector& Location, const FRotator& Rotation, const FVector& Scale) -> bool
+		{
+			USkeletalMeshSocket* Socket = NewObject<USkeletalMeshSocket>(Skeleton, FName(SocketName), RF_Transactional);
+			if (Socket == nullptr)
+			{
+				return false;
+			}
+
+			Socket->SocketName = FName(SocketName);
+			Socket->BoneName = FName(BoneName);
+			Socket->bForceAlwaysAnimated = bForceAlwaysAnimated;
+			Socket->RelativeLocation = Location;
+			Socket->RelativeRotation = Rotation;
+			Socket->RelativeScale = Scale;
+			Skeleton->Sockets.Add(Socket);
+			return true;
+		};
+
+		if (!AddSmokeSocket(TEXT("SmokeSocketRoot"), TEXT("root"), false, FVector(10.0f, 20.0f, 30.0f), FRotator(5.0f, 10.0f, 15.0f), FVector(1.0f, 1.0f, 1.0f)))
 		{
 			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate Skeleton smoke socket."));
 			return;
 		}
 
-		Socket->SocketName = TEXT("SmokeSocket");
-		Socket->BoneName = TEXT("root");
-		Socket->bForceAlwaysAnimated = false;
-		Socket->RelativeLocation = FVector(10.0f, 20.0f, 30.0f);
-		Socket->RelativeRotation = FRotator(5.0f, 10.0f, 15.0f);
-		Socket->RelativeScale = FVector(1.0f, 1.0f, 1.0f);
-		Skeleton->Sockets.Add(Socket);
+		TArray<FName> ExistingVirtualBones;
+		ExistingVirtualBones.Reserve(Skeleton->GetVirtualBones().Num());
+		for (const FVirtualBone& ExistingVirtualBone : Skeleton->GetVirtualBones())
+		{
+			ExistingVirtualBones.Add(ExistingVirtualBone.VirtualBoneName);
+		}
+		if (!ExistingVirtualBones.IsEmpty())
+		{
+			Skeleton->RemoveVirtualBones(ExistingVirtualBones);
+		}
+
+		if (!Skeleton->AddNewNamedVirtualBone(TEXT("root"), TEXT("pelvis"), TEXT("VB SmokeRootPelvis")))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create Skeleton smoke virtual bone 'VB SmokeRootPelvis'."));
+			return;
+		}
+
+#if WITH_EDITORONLY_DATA
+		Skeleton->AnimationNotifies.Reset();
+		Skeleton->AnimationNotifies.Add(TEXT("UA_SkeletonSmokeNotifyBaseline"));
+#endif
+		const TArray<TSoftObjectPtr<USkeleton>> ExistingCompatibleSkeletons = Skeleton->GetCompatibleSkeletons();
+		for (const TSoftObjectPtr<USkeleton>& ExistingCompatibleSkeleton : ExistingCompatibleSkeletons)
+		{
+			Skeleton->RemoveCompatibleSkeleton(ExistingCompatibleSkeleton);
+		}
+		Skeleton->AddCompatibleSkeleton(CompatiblePrimary);
 
 		Skeleton->PostEditChange();
 		Skeleton->MarkPackageDirty();
@@ -2246,6 +2309,6 @@ namespace
 
 	FAutoConsoleCommand CreateSkeletonSmokeCommand(
 		TEXT("UnrealAssistant.CreateSkeletonSmoke"),
-		TEXT("Create or refresh a Skeleton smoke asset for Layer 1 validation."),
+		TEXT("Create or refresh a Skeleton smoke asset for Layer 2 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureSkeletonSmokeAsset));
 }
