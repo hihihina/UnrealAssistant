@@ -1535,22 +1535,17 @@ namespace
 					TEXT("MaterialFunction now has a live layer-1 writer for selected safe defaults, existing interface-node reflected properties, and existing graph-expression reflected properties. Parameter summaries and graph topology remain outside layer 1.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
-						TEXT("parameter definition collections"),
-						TEXT("expression graph structure"),
-						TEXT("input definition collections"),
-						TEXT("output definition collections"),
-						TEXT("function-call topology")
+						TEXT("comment blocks")
 					},
 					{
-						TEXT("/parameters"),
-						TEXT("/graph/expressions"),
-						TEXT("/interface/inputs"),
-						TEXT("/interface/outputs")
+						TEXT("/graph/comments")
 					},
-					{},
-					TEXT("MaterialFunction structural editing is declaration-only until its writer is implemented.")
+					{
+						TEXT("/graph/comments")
+					},
+					TEXT("MaterialFunction now has an exact Layer 2 /graph/comments writer that replaces the full exported comment block. Parameter summaries, interface definition collections, expression topology, and function-call topology remain export-only summaries and must not be treated as active patch routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1558,7 +1553,7 @@ namespace
 						TEXT("shader derived cache")
 					})
 			},
-			TEXT("MaterialFunction now has executable layer-1 defaults, interface-property, and graph-expression-property routes while structural graph editing remains declaration-only.")
+			TEXT("MaterialFunction now has executable layer-1 defaults, interface-property, and graph-expression-property routes plus an exact Layer 2 /graph/comments writer.")
 		);
 	}
 
@@ -3028,7 +3023,6 @@ namespace
 				TEXT("deep_structured"),
 				{
 					TEXT("/defaults"),
-					TEXT("/parameters"),
 					TEXT("/interface"),
 					TEXT("/graph")
 				},

@@ -67,6 +67,7 @@ namespace
 	constexpr const TCHAR* MaterialFunctionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke.MF_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialFunctionPrimarySourceObjectPath = TEXT("/Engine/Functions/Engine_MaterialFunctions02/Utility/MakeFloat2.MakeFloat2");
 	constexpr const TCHAR* MaterialFunctionFallbackSourceObjectPath = TEXT("/Engine/Functions/Engine_MaterialFunctions01/Vectors/MF_RotateVector_90.MF_RotateVector_90");
+	const FGuid MaterialFunctionSmokeBaselineCommentGuid(0x1f0a4b90, 0x4b444cf9, 0xa6c2f09b, 0x7d1e5ab3);
 	constexpr const TCHAR* MaterialParameterCollectionPackagePath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialParameterCollectionObjectPath = TEXT("/Game/UnrealAssistantSmoke/MPC_UnrealAssistantSmoke.MPC_UnrealAssistantSmoke");
 	constexpr const TCHAR* NiagaraEmitterPackagePath = TEXT("/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke");
@@ -567,6 +568,13 @@ namespace
 			return;
 		}
 
+		UMaterialFunctionEditorOnlyData* EditorOnlyData = MaterialFunction->GetEditorOnlyData();
+		if (EditorOnlyData == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("MaterialFunction smoke asset '%s' is missing editor-only data."), MaterialFunctionObjectPath);
+			return;
+		}
+
 		UMaterialExpressionFunctionInput* FirstInput = nullptr;
 		UMaterialExpressionFunctionOutput* FirstOutput = nullptr;
 		for (const TObjectPtr<UMaterialExpression>& Expression : MaterialFunction->GetExpressions())
@@ -599,10 +607,7 @@ namespace
 		}
 
 		MaterialFunction->Modify();
-		if (UMaterialFunctionEditorOnlyData* EditorOnlyData = MaterialFunction->GetEditorOnlyData())
-		{
-			EditorOnlyData->Modify();
-		}
+		EditorOnlyData->Modify();
 		MaterialFunction->PreEditChange(nullptr);
 		MaterialFunction->Description = TEXT("UnrealAssistant smoke baseline");
 		MaterialFunction->UserExposedCaption = TEXT("UA Smoke Function");
@@ -622,6 +627,47 @@ namespace
 		FirstOutput->Modify();
 		FirstOutput->SortPriority = 20;
 		FirstOutput->Description = TEXT("SmokeOutput");
+
+		UMaterialExpressionComment* BaselineComment = nullptr;
+		for (const TObjectPtr<UMaterialExpressionComment>& ExistingComment : EditorOnlyData->ExpressionCollection.EditorComments)
+		{
+			if (ExistingComment != nullptr)
+			{
+				BaselineComment = ExistingComment;
+				break;
+			}
+		}
+
+		if (BaselineComment == nullptr)
+		{
+			BaselineComment = NewObject<UMaterialExpressionComment>(MaterialFunction, NAME_None, RF_Transactional);
+		}
+
+		if (BaselineComment == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to allocate baseline MaterialFunction comment for smoke asset '%s'."), MaterialFunctionObjectPath);
+			return;
+		}
+
+		BaselineComment->Modify();
+		BaselineComment->Material = nullptr;
+		BaselineComment->Function = MaterialFunction;
+		BaselineComment->SubgraphExpression = nullptr;
+		BaselineComment->MaterialExpressionGuid = MaterialFunctionSmokeBaselineCommentGuid;
+		BaselineComment->Text = TEXT("UA MaterialFunction Comment Baseline");
+		BaselineComment->MaterialExpressionEditorX = -640;
+		BaselineComment->MaterialExpressionEditorY = -480;
+		BaselineComment->SizeX = 768;
+		BaselineComment->SizeY = 256;
+		BaselineComment->CommentColor = FLinearColor(0.15f, 0.45f, 0.85f, 1.0f);
+		BaselineComment->FontSize = 18;
+		BaselineComment->bCommentBubbleVisible_InDetailsPanel = false;
+		BaselineComment->bColorCommentBubble = false;
+		BaselineComment->bGroupMode = true;
+
+		TArray<TObjectPtr<UMaterialExpressionComment>> ResetComments;
+		ResetComments.Add(BaselineComment);
+		EditorOnlyData->ExpressionCollection.EditorComments = MoveTemp(ResetComments);
 
 		MaterialFunction->PostEditChange();
 		MaterialFunction->MarkPackageDirty();

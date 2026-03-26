@@ -81,6 +81,7 @@
 - NiagaraParameterCollection 已升级为 deep_structured，并完成项目内真实资产联调
 - NiagaraParameterCollection 已完成 Layer 2 exact `/parameters` 写能力烟测，并确认它与 Layer 1 `/parameters/<parameter>/default_value` 混发时会被显式拒绝
 - Material 已完成 Layer 2 exact `/graph/comments` 写能力烟测，并确认它与 Layer 1 `/defaults`、`/usage`、`/graph` 路由混发时会被显式拒绝
+- MaterialFunction 已完成 Layer 2 exact `/graph/comments` 写能力烟测，并确认它与 Layer 1 `/defaults`、`/interface`、`/graph` 路由混发时会被显式拒绝
 - CurveFloat 已升级为 deep_structured，并完成后台模式真实联调
 - CurveLinearColor 已升级为 deep_structured，并完成后台模式真实联调
 - BehaviorTree 已升级为 deep_structured，并完成后台模式真实联调
@@ -145,6 +146,7 @@
 | TC-047 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraEmitter Layer 2 exact `/dependencies` 写能力闭环，并记录其余复杂结构块已收口为导出只读摘要 | 通过 |
 | TC-048 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraParameterCollection Layer 2 exact `/parameters` 写能力闭环，并记录 primitive-only contract、source material collection 阻断与 Layer 1 混发拒绝 | 通过 |
 | TC-049 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Material Layer 2 exact `/graph/comments` 写能力闭环，并记录其余图拓扑块已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
+| TC-050 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 2 exact `/graph/comments` 写能力闭环，并记录其余函数图结构块已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -517,7 +519,7 @@ $export
 本轮验证到的 `supported_patch_roots`：
 
 - `Material`：`/defaults`、`/usage`、`/graph`
-- `MaterialFunction`：`/defaults`、`/parameters`、`/interface/inputs`、`/interface/outputs`、`/graph/expressions`
+- `MaterialFunction`：`/defaults`、`/interface`、`/graph`
 - `MaterialParameterCollection`：`/defaults`、`/parameters/scalar`、`/parameters/vector`
 - `TextureRenderTarget2D`：`/defaults`、`/sampling`
 - `Texture2D`：`/defaults`、`/compression`、`/sampling`
@@ -620,6 +622,8 @@ $export
 - `inspect_asset.asset_type = MaterialFunction`
 - `inspect_asset.export_profile = deep_structured`
 - `inspect_asset.supported_patch_roots = [/defaults, /parameters, /interface/inputs, /interface/outputs, /graph/expressions]`
+- 后续更新（`2026-03-26`）：完成 Layer 2 收口后，`inspect_asset.supported_patch_roots` 已更新为 `[/defaults, /interface, /graph]`
+- 后续更新（`2026-03-26`）：`inspect_asset.declared_patch_roots` 也已同步对齐为 `[/defaults, /interface, /graph]`；`parameters`、输入输出定义集合、函数表达式图拓扑与函数调用拓扑保留为深度导出只读摘要，不再作为正式 patch root
 - `export_asset_json` 返回的顶层字段包含 `defaults`、`dependencies`、`parameters`、`interface`、`graph`、`editor_state`
 - `parameters` 下已包含 `scalar`、`vector`、`texture`、`static_switch` 等稳定分区
 - `interface` 下已包含 `inputs`、`outputs`
@@ -940,7 +944,7 @@ PowerShell：
 - LevelSequence 已从无专用导出升级为 deep_structured
 - 即使在最小空序列上，也能稳定导出播放配置、绑定容器、轨道容器、文件夹容器、标记帧容器和编辑器状态
 - 后续更新（`2026-03-26`）：exact `/folders` 与 exact `/marked_frames` 已完成 Layer 2 真实闭环；`bindings` 与 `tracks` 继续保留为只读导出摘要，不进入当前 patch contract
-- 后续继续补 Material、MaterialFunction 等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
+- 后续继续补第五批动画编排结构等类型时，可以沿用同样的后台真实烟测方式验证新资产类型
 
 ### 5.16 list_assets + inspect_asset + export_asset_json：NiagaraEmitter 深度结构化验证
 
@@ -2813,3 +2817,71 @@ Invoke-RestMethod -Method Post `
 - `Material` 当前正式收口的 Layer 2 contract 只有 exact `/graph/comments`；表达式集合、图连线、函数调用拓扑与参数节点集合已统一收口为导出只读摘要
 - exact `/graph/comments` 当前按完整数组替换执行，并依赖 `UnrealAssistant.CreateMaterialSmoke` 将 smoke 资产 comment 基线固定重置到单一 baseline comment
 - exact `/graph/comments` 必须与 `Layer 1` 的 `/defaults`、`/usage`、`/graph/root_inputs/<input>/constant`、`/graph/expressions/<expression>/properties/<field>` 分开发送，混发会被显式拒绝
+
+### 5.35K `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`MaterialFunction` Layer 2 exact `/graph/comments` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/graph/comments`
+
+测试目的：
+
+- 完成 `MaterialFunction` Layer 2 contract 的第一条正式结构写回路由，并验证 exact `/graph/comments` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `MaterialFunction` 的 Layer 2 contract 收口为“exact `/graph/comments` 可执行，其余函数图结构块统一保留为导出只读摘要”，避免在当前阶段对参数定义集合、输入输出定义集合、函数表达式图拓扑和函数调用拓扑做出不可稳定重建的承诺
+
+执行步骤：
+
+- 先扩展 `MaterialFunction` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 active，exact `/graph/comments` 通过完整数组替换执行结构写回，并把 `parameters`、输入输出定义集合、函数表达式图拓扑与函数调用拓扑从正式 patch contract 回收为导出只读摘要
+- 将 `UnrealAssistant.CreateMaterialFunctionSmoke` 的基线刷新逻辑补齐为“固定 `/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke` 的 comment 集合为单一 baseline comment”，确保每次 live 烟测都回到 `comment_count = 1`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateMaterialFunctionSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/MF_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/defaults, /interface, /graph]`、`declared_patch_roots = [/defaults, /interface, /graph]`，并记录当前 comment 基线
+- 对 exact `/graph/comments` 发起真实结构烟测：把基线中的单一 baseline comment 整体替换为 `UA MaterialFunction Comment Live A / UA MaterialFunction Comment Live B` 两项，验证 comment 新增、属性更新与数组替换
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认 comment 集合已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/graph/comments` 已恢复到单一 baseline comment
+- 额外补一条混发拒绝验证：在同一 `apply_patch(dry_run=true)` 请求里同时提交 exact `/graph/comments` 与 `Layer 1` 的 `/defaults/description`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /interface, /graph]`
+- `inspect_asset.declared_patch_roots = [/defaults, /interface, /graph]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layer_2.status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/graph/comments]`
+- 基线导出结果：`comment_count = 1`
+- 基线导出结构抽样：`id = 1f0a4b90-4b44-4cf9-a6c2-f09b7d1e5ab3`、`text = UA MaterialFunction Comment Baseline`、`font_size = 18`、`group_mode = true`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /graph/comments`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 472c974c-49bc-efc5-5b81-b783952b582a`
+- 正式写回后的再次导出结果：`comment_count = 2`
+- 正式写回后的结构抽样：`1f0a4b90-4b44-4cf9-a6c2-f09b7d1e5ab3 -> UA MaterialFunction Comment Live A`、`9c5d4d0e-2a0a-4d35-9d53-746d4b7ad5a1 -> UA MaterialFunction Comment Live B`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /graph/comments`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 482dd975-4707-e5a0-8893-caa9e0138c51`
+- `revert_audit.result.source_audit_id = 472c974c-49bc-efc5-5b81-b783952b582a`
+- 回滚后的再次导出结果：`comment_count = 1`，且恢复为 `UA MaterialFunction Comment Baseline`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/graph/comments` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`MaterialFunction` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
+- `MaterialFunction` 当前正式收口的 Layer 2 contract 只有 exact `/graph/comments`；参数定义集合、输入输出定义集合、函数表达式图拓扑与函数调用拓扑已统一收口为导出只读摘要
+- exact `/graph/comments` 当前按完整数组替换执行，并依赖 `UnrealAssistant.CreateMaterialFunctionSmoke` 将 smoke 资产 comment 基线固定重置到单一 baseline comment
+- exact `/graph/comments` 必须与 `Layer 1` 的 `/defaults`、`/interface/inputs|outputs/<entry>/properties/<field>`、`/graph/expressions/<expression>/properties/<field>` 分开发送，混发会被显式拒绝
