@@ -1,5 +1,6 @@
 #include "Animation/UnrealAssistantAnimMontageWriter.h"
 
+#include "Algo/Sort.h"
 #include "Animation/AnimMontage.h"
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
@@ -9,7 +10,8 @@
 
 namespace
 {
-	constexpr const TCHAR* AnimMontagePatchHint = TEXT("Use export_asset_json first and patch supported AnimMontage defaults routes.");
+	constexpr const TCHAR* AnimMontagePatchHint = TEXT("Use export_asset_json first and patch supported AnimMontage /defaults routes, or replace the exact Layer 2 /sections block.");
+	constexpr const TCHAR* AnimMontageStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /sections block. Do not mix this exact Layer 2 structure route with AnimMontage Layer 1 routes.");
 
 	enum class EAnimMontageFieldKind : uint8
 	{
@@ -17,6 +19,11 @@ namespace
 		EnableAutoBlendOut,
 		BlendInTime,
 		BlendOutTime
+	};
+
+	enum class EAnimMontageStructureKind : uint8
+	{
+		Sections
 	};
 
 	struct FAnimMontageRouteSpec
@@ -27,11 +34,35 @@ namespace
 		EAnimMontageFieldKind FieldKind;
 	};
 
+	struct FAnimMontageStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* FieldName;
+		EAnimMontageStructureKind Kind;
+	};
+
 	struct FUnrealAssistantAnimMontagePatchStep
 	{
 		const FAnimMontageRouteSpec* RouteSpec = nullptr;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+	};
+
+	struct FUnrealAssistantAnimMontageSectionSpec
+	{
+		FString Name;
+		FName SectionName = NAME_None;
+		double StartTime = 0.0;
+		FString NextSection;
+		FName NextSectionName = NAME_None;
+	};
+
+	struct FUnrealAssistantAnimMontageStructureStep
+	{
+		const FAnimMontageStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FUnrealAssistantAnimMontageSectionSpec> Sections;
 	};
 
 	struct FDesiredAnimMontageState
@@ -49,6 +80,10 @@ namespace
 		{ TEXT("/defaults/blend_out/blend_time"), TEXT("blend_out"), TEXT("blend_time"), EAnimMontageFieldKind::BlendOutTime }
 	};
 
+	const FAnimMontageStructureRouteSpec AnimMontageStructureRouteSpecs[] = {
+		{ TEXT("/sections"), TEXT("sections"), EAnimMontageStructureKind::Sections }
+	};
+
 	FString NormalizePatchPath(const FString& Path)
 	{
 		FString Normalized = Path;
@@ -64,6 +99,20 @@ namespace
 	{
 		const FString NormalizedPath = NormalizePatchPath(Path);
 		for (const FAnimMontageRouteSpec& Spec : AnimMontageRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
+	const FAnimMontageStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FAnimMontageStructureRouteSpec& Spec : AnimMontageStructureRouteSpecs)
 		{
 			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
 			{
@@ -140,6 +189,21 @@ namespace
 		return MakeShared<FJsonValueNull>();
 	}
 
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(const TSharedPtr<FJsonObject>& Snapshot, const FAnimMontageStructureRouteSpec& RouteSpec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = Snapshot->Values.Find(RouteSpec.FieldName))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
+	}
+
 	bool TryReadBool(const TSharedPtr<FJsonValue>& Value, bool& OutBool)
 	{
 		if (!Value.IsValid() || Value->Type != EJson::Boolean)
@@ -160,6 +224,17 @@ namespace
 
 		OutNumber = Value->AsNumber();
 		return FMath::IsFinite(OutNumber);
+	}
+
+	bool TryReadString(const TSharedPtr<FJsonValue>& Value, FString& OutString)
+	{
+		if (!Value.IsValid() || Value->Type != EJson::String)
+		{
+			return false;
+		}
+
+		OutString = Value->AsString();
+		return true;
 	}
 
 	bool TryCanonicalizeValue(
@@ -304,6 +379,217 @@ namespace
 		Change.After = UnrealAssistant::Patching::CloneJsonValue(NewValue);
 	}
 
+	TSharedPtr<FJsonValue> MakeSectionJsonValue(const FUnrealAssistantAnimMontageSectionSpec& Section)
+	{
+		TSharedPtr<FJsonObject> SectionObject = MakeShared<FJsonObject>();
+		SectionObject->SetStringField(TEXT("name"), Section.Name);
+		SectionObject->SetNumberField(TEXT("start_time"), Section.StartTime);
+		SectionObject->SetStringField(TEXT("next_section"), Section.NextSection);
+		return MakeShared<FJsonValueObject>(SectionObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeSectionsJsonValue(const TArray<FUnrealAssistantAnimMontageSectionSpec>& Sections)
+	{
+		TArray<TSharedPtr<FJsonValue>> SectionValues;
+		SectionValues.Reserve(Sections.Num());
+		for (const FUnrealAssistantAnimMontageSectionSpec& Section : Sections)
+		{
+			SectionValues.Add(MakeSectionJsonValue(Section));
+		}
+
+		return MakeShared<FJsonValueArray>(SectionValues);
+	}
+
+	bool TryParseSectionEntry(
+		UAnimMontage* AnimMontage,
+		const TSharedPtr<FJsonObject>& SectionObject,
+		FUnrealAssistantAnimMontageSectionSpec& OutSection,
+		FString& OutReason)
+	{
+		if (!SectionObject.IsValid())
+		{
+			OutReason = TEXT("AnimMontage exact /sections requires each array entry to be an object.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* NameValue = SectionObject->Values.Find(TEXT("name"));
+		FString RawName;
+		if (NameValue == nullptr || !TryReadString(*NameValue, RawName))
+		{
+			OutReason = TEXT("AnimMontage exact /sections requires each entry to provide a string 'name'.");
+			return false;
+		}
+
+		RawName.TrimStartAndEndInline();
+		const FName CanonicalSectionName(*RawName);
+		if (RawName.IsEmpty() || CanonicalSectionName.IsNone())
+		{
+			OutReason = TEXT("AnimMontage exact /sections requires non-empty section names that do not resolve to NAME_None.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue>* StartTimeValue = SectionObject->Values.Find(TEXT("start_time"));
+		double StartTime = 0.0;
+		if (StartTimeValue == nullptr || !TryReadNumber(*StartTimeValue, StartTime))
+		{
+			OutReason = TEXT("AnimMontage exact /sections requires each entry to provide a finite numeric 'start_time'.");
+			return false;
+		}
+
+		const double PlayLength = AnimMontage != nullptr ? static_cast<double>(AnimMontage->GetPlayLength()) : 0.0;
+		if (StartTime < 0.0)
+		{
+			OutReason = TEXT("AnimMontage exact /sections requires start_time to be greater than or equal to zero.");
+			return false;
+		}
+
+		if (PlayLength > 0.0 && StartTime > PlayLength)
+		{
+			OutReason = FString::Printf(TEXT("AnimMontage exact /sections requires start_time to stay within the montage play length (%.6f)."), PlayLength);
+			return false;
+		}
+
+		FString RawNextSection;
+		const TSharedPtr<FJsonValue>* NextSectionValue = SectionObject->Values.Find(TEXT("next_section"));
+		if (NextSectionValue != nullptr && NextSectionValue->IsValid())
+		{
+			if ((*NextSectionValue)->Type == EJson::Null)
+			{
+				RawNextSection.Reset();
+			}
+			else if (!TryReadString(*NextSectionValue, RawNextSection))
+			{
+				OutReason = TEXT("AnimMontage exact /sections requires 'next_section' to be a string or null when present.");
+				return false;
+			}
+		}
+
+		RawNextSection.TrimStartAndEndInline();
+		const FName CanonicalNextSectionName(*RawNextSection);
+
+		OutSection.Name = CanonicalSectionName.ToString();
+		OutSection.SectionName = CanonicalSectionName;
+		OutSection.StartTime = StartTime;
+		OutSection.NextSection = CanonicalNextSectionName.IsNone() ? FString() : CanonicalNextSectionName.ToString();
+		OutSection.NextSectionName = CanonicalNextSectionName;
+		return true;
+	}
+
+	bool TryParseSectionsValue(
+		UAnimMontage* AnimMontage,
+		const TSharedPtr<FJsonValue>& Value,
+		TArray<FUnrealAssistantAnimMontageSectionSpec>& OutSections,
+		FString& OutReason)
+	{
+		OutSections.Reset();
+		if (!Value.IsValid() || Value->Type != EJson::Array)
+		{
+			OutReason = TEXT("AnimMontage exact /sections expects an array value.");
+			return false;
+		}
+
+		TSet<FName> SeenSectionNames;
+		const TArray<TSharedPtr<FJsonValue>>& SectionValues = Value->AsArray();
+		OutSections.Reserve(SectionValues.Num());
+		for (const TSharedPtr<FJsonValue>& SectionValue : SectionValues)
+		{
+			if (!SectionValue.IsValid() || SectionValue->Type != EJson::Object)
+			{
+				OutReason = TEXT("AnimMontage exact /sections requires each array entry to be an object.");
+				return false;
+			}
+
+			FUnrealAssistantAnimMontageSectionSpec& Section = OutSections.AddDefaulted_GetRef();
+			if (!TryParseSectionEntry(AnimMontage, SectionValue->AsObject(), Section, OutReason))
+			{
+				return false;
+			}
+
+			if (SeenSectionNames.Contains(Section.SectionName))
+			{
+				OutReason = FString::Printf(TEXT("AnimMontage exact /sections cannot contain duplicate section names. '%s' appears more than once."), *Section.Name);
+				return false;
+			}
+
+			SeenSectionNames.Add(Section.SectionName);
+		}
+
+		for (const FUnrealAssistantAnimMontageSectionSpec& Section : OutSections)
+		{
+			if (!Section.NextSectionName.IsNone() && !SeenSectionNames.Contains(Section.NextSectionName))
+			{
+				OutReason = FString::Printf(TEXT("AnimMontage exact /sections requires next_section '%s' to reference another section in the same payload or be empty."), *Section.NextSection);
+				return false;
+			}
+		}
+
+		Algo::Sort(OutSections, [](const FUnrealAssistantAnimMontageSectionSpec& Left, const FUnrealAssistantAnimMontageSectionSpec& Right)
+		{
+			if (Left.StartTime == Right.StartTime)
+			{
+				return Left.Name < Right.Name;
+			}
+
+			return Left.StartTime < Right.StartTime;
+		});
+
+		return true;
+	}
+
+	void ApplyStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TArray<FUnrealAssistantAnimMontageStructureStep>& Steps)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return;
+		}
+
+		for (const FUnrealAssistantAnimMontageStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec != nullptr && Step.NewValue.IsValid())
+			{
+				Snapshot->SetField(Step.RouteSpec->FieldName, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+			}
+		}
+	}
+
+	void AddStructureDiffIfRouteChanged(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterPreviewSnapshot,
+		const FAnimMontageStructureRouteSpec& RouteSpec,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		const TSharedPtr<FJsonValue> BeforeValue = GetCurrentStructureValue(BeforeSnapshot, RouteSpec);
+		const TSharedPtr<FJsonValue> AfterValue = GetCurrentStructureValue(AfterPreviewSnapshot, RouteSpec);
+		if (UnrealAssistant::Patching::AreJsonValuesEqual(BeforeValue, AfterValue))
+		{
+			return;
+		}
+
+		FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+		Change.Op = TEXT("replace");
+		Change.Path = RouteSpec.Path;
+		Change.Before = UnrealAssistant::Patching::CloneJsonValue(BeforeValue);
+		Change.After = UnrealAssistant::Patching::CloneJsonValue(AfterValue);
+	}
+
+	void BuildStructureDiffFromSnapshots(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterPreviewSnapshot,
+		const TArray<FUnrealAssistantAnimMontageStructureStep>& Steps,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		for (const FUnrealAssistantAnimMontageStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec != nullptr)
+			{
+				AddStructureDiffIfRouteChanged(BeforeSnapshot, AfterPreviewSnapshot, *Step.RouteSpec, OutChanges);
+			}
+		}
+	}
+
 	bool DoWritableRouteValuesMatch(const TSharedPtr<FJsonObject>& LeftSnapshot, const TSharedPtr<FJsonObject>& RightSnapshot)
 	{
 		for (const FAnimMontageRouteSpec& Spec : AnimMontageRouteSpecs)
@@ -314,6 +600,110 @@ namespace
 			{
 				return false;
 			}
+		}
+
+		return true;
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& ExpectedSnapshot,
+		const TSharedPtr<FJsonObject>& ActualSnapshot,
+		const TArray<FUnrealAssistantAnimMontageStructureStep>& Steps)
+	{
+		for (const FUnrealAssistantAnimMontageStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
+				GetCurrentStructureValue(ExpectedSnapshot, *Step.RouteSpec),
+				GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec)))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		UAnimMontage* AnimMontage,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantAnimMontageStructureStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TSet<FString> SeenPaths;
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("AnimMontage structure route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimMontageStructurePatchHint));
+				return false;
+			}
+
+			const FString NormalizedPath = NormalizePatchPath(Operation.Path);
+			if (SeenPaths.Contains(NormalizedPath))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_REQUEST"),
+					FString::Printf(TEXT("AnimMontage exact route '%s' appears more than once in the same request."), *NormalizedPath),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimMontageStructurePatchHint));
+				return false;
+			}
+			SeenPaths.Add(NormalizedPath);
+
+			const FAnimMontageStructureRouteSpec* RouteSpec = FindStructureRouteSpec(NormalizedPath);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					TEXT("AnimMontage structure routes currently support only exact /sections."),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimMontageStructurePatchHint));
+				return false;
+			}
+
+			FUnrealAssistantAnimMontageStructureStep Step;
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString ParseReason;
+			if (!TryParseSectionsValue(AnimMontage, Operation.Value, Step.Sections, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_VALUE"),
+					ParseReason,
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					AnimMontageStructurePatchHint));
+				return false;
+			}
+
+			Step.NewValue = MakeSectionsJsonValue(Step.Sections);
+			if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				OutWarnings.Add(TEXT("Patch '/sections' does not change the current AnimMontage section block and was skipped."));
+				continue;
+			}
+
+			OutSteps.Add(MoveTemp(Step));
 		}
 
 		return true;
@@ -351,7 +741,7 @@ namespace
 					FString::Printf(TEXT("AnimMontage route '%s' is not currently writable."), *Operation.Path),
 					AssetData.PackageName.ToString(),
 					Operation.Path,
-					TEXT("Use one of the active AnimMontage defaults routes. section, notify, slot, and sync-marker routes remain declaration-only for now.")));
+					TEXT("Use one of the active AnimMontage Layer 1 routes under /defaults, or send exact /sections separately. notify arrangement remains export-only for now.")));
 				return false;
 			}
 
@@ -383,6 +773,50 @@ namespace
 		return true;
 	}
 
+	bool TryApplyStructureSteps(UAnimMontage* AnimMontage, const TArray<FUnrealAssistantAnimMontageStructureStep>& Steps, FString& OutReason)
+	{
+		if (AnimMontage == nullptr)
+		{
+			OutReason = TEXT("AnimMontage is null.");
+			return false;
+		}
+
+		AnimMontage->Modify();
+		AnimMontage->PreEditChange(nullptr);
+
+		for (const FUnrealAssistantAnimMontageStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (Step.RouteSpec->Kind != EAnimMontageStructureKind::Sections)
+			{
+				OutReason = TEXT("Unsupported AnimMontage structure route kind.");
+				return false;
+			}
+
+			AnimMontage->CompositeSections.Reset();
+			AnimMontage->CompositeSections.Reserve(Step.Sections.Num());
+			for (const FUnrealAssistantAnimMontageSectionSpec& DesiredSection : Step.Sections)
+			{
+				FCompositeSection& LiveSection = AnimMontage->CompositeSections.AddDefaulted_GetRef();
+				LiveSection.SectionName = DesiredSection.SectionName;
+				LiveSection.Link(AnimMontage, static_cast<float>(DesiredSection.StartTime));
+				LiveSection.NextSectionName = DesiredSection.NextSectionName;
+			}
+		}
+
+#if WITH_EDITOR
+		AnimMontage->UpdateLinkableElements();
+#endif
+		AnimMontage->RefreshCacheData();
+		AnimMontage->PostEditChange();
+		AnimMontage->MarkPackageDirty();
+		return true;
+	}
+
 	bool TryApplyDesiredState(UAnimMontage* AnimMontage, const FDesiredAnimMontageState& DesiredState, FString& OutReason)
 	{
 		if (AnimMontage == nullptr)
@@ -399,6 +833,95 @@ namespace
 		AnimMontage->BlendOut.SetBlendTime(static_cast<float>(DesiredState.BlendOutTime));
 		AnimMontage->PostEditChange();
 		AnimMontage->MarkPackageDirty();
+		return true;
+	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UAnimMontage* AnimMontage,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, AnimMontage, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantAnimMontageStructureStep> PatchSteps;
+		if (!BuildStructurePatchPlan(AssetData, AnimMontage, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.AfterPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+		ApplyStructurePreviewSnapshot(OutResult.AfterPreviewSnapshot, PatchSteps);
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromSnapshots(OutResult.BeforeSnapshot, OutResult.AfterPreviewSnapshot, PatchSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("AnimMontage assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save AnimMontage assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective AnimMontage structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(AnimMontage, PatchSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), AnimMontageStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(AnimMontage, TEXT("AnimMontage"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("AnimMontage auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, AnimMontage, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot, PatchSteps))
+		{
+			OutResult.Warnings.Add(TEXT("Live AnimMontage structure result differs from the dry-run preview snapshot after save."));
+		}
+
 		return true;
 	}
 
@@ -520,5 +1043,38 @@ bool FUnrealAssistantAnimMontageWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasNonStructureOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasNonStructureOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasNonStructureOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("AnimMontage Layer 2 exact /sections requests must currently be sent separately from AnimMontage Layer 1 routes under /defaults."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			AnimMontageStructurePatchHint
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, AnimMontage, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, AnimMontage, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

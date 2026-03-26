@@ -1194,17 +1194,14 @@ namespace
 					{
 						TEXT("play rate"),
 						TEXT("blend in and blend out settings"),
-						TEXT("root motion configuration"),
-						TEXT("existing section and track scalar properties")
+						TEXT("auto blend out toggle")
 					},
 					{
 						TEXT("/defaults/rate_scale"),
 						TEXT("/defaults/enable_auto_blend_out"),
 						TEXT("/defaults/blend_in/blend_time"),
 						TEXT("/defaults/blend_out/blend_time"),
-						TEXT("/defaults/<field>"),
-						TEXT("/slot_tracks/<track>/properties/<field>"),
-						TEXT("/sections/<section>/properties/<field>")
+						TEXT("/defaults/<field>")
 					},
 					{
 						TEXT("/defaults/rate_scale"),
@@ -1212,27 +1209,23 @@ namespace
 						TEXT("/defaults/blend_in/blend_time"),
 						TEXT("/defaults/blend_out/blend_time")
 					},
-					TEXT("AnimMontage now has a live layer-1 writer for safe playback and blend defaults. section, track, notify, and slot structure routes remain declaration-only.")
+					TEXT("AnimMontage now has a live layer-1 writer for safe playback and blend defaults. exact /sections now executes in Layer 2, while notify arrangement remains export-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
-						TEXT("slot tracks"),
-						TEXT("segments"),
 						TEXT("sections"),
 						TEXT("section jump relations"),
-						TEXT("notify and notify-state arrangement"),
-						TEXT("sync marker arrangement")
+						TEXT("section ordering"),
+						TEXT("notify and notify-state arrangement summaries")
 					},
 					{
-						TEXT("/slot_tracks"),
-						TEXT("/segments"),
-						TEXT("/sections"),
-						TEXT("/notifies"),
-						TEXT("/sync_markers")
+						TEXT("/sections")
 					},
-					{},
-					TEXT("AnimMontage structural editing is declared in the model but remains disabled until the dedicated writer, audit snapshots, and rollback path are in place.")
+					{
+						TEXT("/sections")
+					},
+					TEXT("AnimMontage now has an exact Layer 2 writer for /sections. notify arrangement remains export-only because notify identity and notify-state reconstruction are not canonical enough yet.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1241,7 +1234,7 @@ namespace
 						TEXT("imported source animation data")
 					})
 			},
-			TEXT("AnimMontage now has an executable defaults-focused layer-1 writer while structural editing remains declaration-only.")
+			TEXT("AnimMontage now has executable layer-1 defaults routes plus an exact Layer 2 /sections writer. notify arrangement remains export-only.")
 		);
 	}
 
@@ -2952,14 +2945,11 @@ namespace
 				TEXT("deep_structured"),
 				{
 					TEXT("/defaults"),
-					TEXT("/slot_tracks"),
-					TEXT("/segments"),
-					TEXT("/sections"),
-					TEXT("/notifies"),
-					TEXT("/sync_markers")
+					TEXT("/sections")
 				},
 				{
-					TEXT("/defaults")
+					TEXT("/defaults"),
+					TEXT("/sections")
 				},
 				MakeAnimMontageThreeLayerModel());
 		}

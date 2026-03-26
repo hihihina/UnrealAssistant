@@ -147,6 +147,7 @@
 | TC-048 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraParameterCollection Layer 2 exact `/parameters` 写能力闭环，并记录 primitive-only contract、source material collection 阻断与 Layer 1 混发拒绝 | 通过 |
 | TC-049 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 Material Layer 2 exact `/graph/comments` 写能力闭环，并记录其余图拓扑块已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 | TC-050 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialFunction Layer 2 exact `/graph/comments` 写能力闭环，并记录其余函数图结构块已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
+| TC-051 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 AnimMontage Layer 2 exact `/sections` 写能力闭环，并记录 `notifies` 已收口为导出只读摘要与 Layer 1 混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -316,6 +317,8 @@ Invoke-RestMethod -Method Post `
 - `asset_type = AnimMontage`
 - `supported_export_modes = [metadata_only, editable_view, bridge_full]`
 - `supported_patch_roots = [/defaults]`
+- 后续更新（`2026-03-26`）：完成 Layer 2 收口后，`inspect_asset.supported_patch_roots` 已更新为 `[/defaults, /sections]`
+- 后续更新（`2026-03-26`）：`inspect_asset.declared_patch_roots` 也已同步对齐为 `[/defaults, /sections]`；`notifies` 保留为深度导出只读摘要，不再作为正式 patch root
 
 结论：
 
@@ -2885,3 +2888,71 @@ Invoke-RestMethod -Method Post `
 - `MaterialFunction` 当前正式收口的 Layer 2 contract 只有 exact `/graph/comments`；参数定义集合、输入输出定义集合、函数表达式图拓扑与函数调用拓扑已统一收口为导出只读摘要
 - exact `/graph/comments` 当前按完整数组替换执行，并依赖 `UnrealAssistant.CreateMaterialFunctionSmoke` 将 smoke 资产 comment 基线固定重置到单一 baseline comment
 - exact `/graph/comments` 必须与 `Layer 1` 的 `/defaults`、`/interface/inputs|outputs/<entry>/properties/<field>`、`/graph/expressions/<expression>/properties/<field>` 分开发送，混发会被显式拒绝
+
+### 5.35L `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`AnimMontage` Layer 2 exact `/sections` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/AM_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/sections`
+
+测试目的：
+
+- 完成 `AnimMontage` Layer 2 contract 的第一条正式结构写回路由，并验证 exact `/sections` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `AnimMontage` 的 Layer 2 contract 收口为“exact `/sections` 可执行，`notifies` 继续保留为导出只读摘要”，避免在当前阶段对 notify / notify-state 的对象身份和结构级回滚重建做出不可稳定的承诺
+
+执行步骤：
+
+- 先扩展 `AnimMontage` 导出与 writer：将三层模型中的 Layer 2 从 declaration-only 提升为 partial active，exact `/sections` 通过完整数组替换执行结构写回，并把 `supported_patch_roots` / `declared_patch_roots` 收紧到 `/defaults`、`/sections`
+- 新增 `UnrealAssistant.CreateAnimMontageSmoke`，将 `/Game/UnrealAssistantSmoke/AM_UnrealAssistantSmoke` 固定重置到两段 section 基线：`UA_SmokeStart -> UA_SmokeLoop`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateAnimMontageSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/AM_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots = [/defaults, /sections]`、`declared_patch_roots = [/defaults, /sections]`，并记录当前两段 section 基线
+- 对 exact `/sections` 发起真实结构烟测：把基线中的 `UA_SmokeStart / UA_SmokeLoop` 两项整体替换为 `UA_SmokeStartLive / UA_SmokeMiddleLive / UA_SmokeEndLive` 三项，验证 section 新增、跳转关系更新与完整数组替换
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认 section 集合已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/sections` 已恢复到两段基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch(dry_run=true)` 请求里同时提交 exact `/sections` 与 `Layer 1` 的 `/defaults/rate_scale`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /sections]`
+- `inspect_asset.declared_patch_roots = [/defaults, /sections]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layer_2.status = partial`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/sections]`
+- 基线导出结果：`section_count = 2`
+- 基线导出结构抽样：`UA_SmokeStart -> UA_SmokeLoop`、`start_time = 0`；`UA_SmokeLoop -> ""`、`start_time = 0.05000000074505806`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /sections`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 9a128515-4ae1-e480-81c6-b48071a2ea96`
+- 正式写回后的再次导出结果：`section_count = 3`
+- 正式写回后的结构抽样：`UA_SmokeStartLive -> UA_SmokeMiddleLive`、`UA_SmokeMiddleLive -> UA_SmokeEndLive`、`UA_SmokeEndLive -> ""`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /sections`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 63ce40e6-46cc-fa91-2902-d38bf67d4f43`
+- `revert_audit.result.source_audit_id = 9a128515-4ae1-e480-81c6-b48071a2ea96`
+- 回滚后的再次导出结果：`section_count = 2`，且恢复为 `UA_SmokeStart / UA_SmokeLoop` 基线
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/sections` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`AnimMontage` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
+- `AnimMontage` 当前正式收口的 Layer 2 contract 只有 exact `/sections`；`notifies` 已统一收口为导出只读摘要
+- exact `/sections` 当前按完整数组替换执行，并依赖 `UnrealAssistant.CreateAnimMontageSmoke` 将 smoke 资产 section 基线固定重置到两段 baseline section
+- exact `/sections` 必须与 `Layer 1` 的 `/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time` 分开发送，混发会被显式拒绝

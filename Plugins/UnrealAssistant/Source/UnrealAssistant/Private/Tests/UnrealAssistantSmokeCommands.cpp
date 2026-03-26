@@ -1,5 +1,6 @@
 #include "HAL/IConsoleManager.h"
 
+#include "Animation/AnimMontage.h"
 #include "Animation/Skeleton.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "BehaviorTree/BehaviorTree.h"
@@ -58,6 +59,10 @@ namespace
 	constexpr const TCHAR* ControlRigPreviewMeshObjectPath = TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple");
 	constexpr const TCHAR* LevelSequencePackagePath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke");
 	constexpr const TCHAR* LevelSequenceObjectPath = TEXT("/Game/UnrealAssistantSmoke/LS_UnrealAssistantSmoke.LS_UnrealAssistantSmoke");
+	constexpr const TCHAR* AnimMontagePackagePath = TEXT("/Game/UnrealAssistantSmoke/AM_UnrealAssistantSmoke");
+	constexpr const TCHAR* AnimMontageObjectPath = TEXT("/Game/UnrealAssistantSmoke/AM_UnrealAssistantSmoke.AM_UnrealAssistantSmoke");
+	constexpr const TCHAR* AnimMontagePrimarySourceObjectPath = TEXT("/Game/Variant_Platforming/Anims/AM_Dash.AM_Dash");
+	constexpr const TCHAR* AnimMontageFallbackSourceObjectPath = TEXT("/Game/Characters/Mannequins/Anims/Pistol/MM_Pistol_Fire_Montage.MM_Pistol_Fire_Montage");
 	constexpr const TCHAR* MaterialPackagePath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialObjectPath = TEXT("/Game/UnrealAssistantSmoke/M_UnrealAssistantSmoke.M_UnrealAssistantSmoke");
 	constexpr const TCHAR* MaterialPrimarySourceObjectPath = TEXT("/Game/LevelPrototyping/Materials/M_PrototypeGrid.M_PrototypeGrid");
@@ -386,6 +391,97 @@ namespace
 			Display,
 			TEXT("LevelSequence smoke asset ready: %s (%s)"),
 			LevelSequenceObjectPath,
+			bCreatedAsset ? TEXT("created") : TEXT("updated"));
+	}
+
+	UAnimMontage* LoadOrCreateAnimMontageSmokeAsset(bool& bOutCreated)
+	{
+		bOutCreated = false;
+
+		if (UAnimMontage* ExistingAsset = LoadObject<UAnimMontage>(nullptr, AnimMontageObjectPath))
+		{
+			return ExistingAsset;
+		}
+
+		UAnimMontage* SourceMontage = LoadObject<UAnimMontage>(nullptr, AnimMontagePrimarySourceObjectPath);
+		if (SourceMontage == nullptr)
+		{
+			SourceMontage = LoadObject<UAnimMontage>(nullptr, AnimMontageFallbackSourceObjectPath);
+		}
+
+		if (SourceMontage == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to load AnimMontage smoke source assets '%s' or '%s'."), AnimMontagePrimarySourceObjectPath, AnimMontageFallbackSourceObjectPath);
+			return nullptr;
+		}
+
+		UPackage* Package = CreatePackage(AnimMontagePackagePath);
+		if (Package == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to create package '%s' for AnimMontage smoke asset."), AnimMontagePackagePath);
+			return nullptr;
+		}
+
+		UAnimMontage* NewAsset = DuplicateObject<UAnimMontage>(SourceMontage, Package, FName(TEXT("AM_UnrealAssistantSmoke")));
+		if (NewAsset == nullptr)
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to duplicate AnimMontage smoke asset from '%s'."), *SourceMontage->GetPathName());
+			return nullptr;
+		}
+
+		NewAsset->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(NewAsset);
+		bOutCreated = true;
+		return NewAsset;
+	}
+
+	void ConfigureAnimMontageSmokeAsset()
+	{
+		bool bCreatedAsset = false;
+		UAnimMontage* AnimMontage = LoadOrCreateAnimMontageSmokeAsset(bCreatedAsset);
+		if (AnimMontage == nullptr)
+		{
+			return;
+		}
+
+		AnimMontage->Modify();
+		AnimMontage->PreEditChange(nullptr);
+		AnimMontage->RateScale = 1.0f;
+		AnimMontage->bEnableAutoBlendOut = true;
+		AnimMontage->BlendIn.SetBlendTime(0.1f);
+		AnimMontage->BlendOut.SetBlendTime(0.15f);
+		AnimMontage->CompositeSections.Reset();
+
+		FCompositeSection& StartSection = AnimMontage->CompositeSections.AddDefaulted_GetRef();
+		StartSection.SectionName = FName(TEXT("UA_SmokeStart"));
+		StartSection.Link(AnimMontage, 0.0f);
+		StartSection.NextSectionName = FName(TEXT("UA_SmokeLoop"));
+
+		FCompositeSection& LoopSection = AnimMontage->CompositeSections.AddDefaulted_GetRef();
+		LoopSection.SectionName = FName(TEXT("UA_SmokeLoop"));
+		LoopSection.Link(AnimMontage, 0.05f);
+		LoopSection.NextSectionName = NAME_None;
+
+#if WITH_EDITOR
+		AnimMontage->UpdateLinkableElements();
+#endif
+		AnimMontage->RefreshCacheData();
+		AnimMontage->PostEditChange();
+		AnimMontage->MarkPackageDirty();
+
+		TSharedPtr<FJsonObject> SaveResult;
+		FUnrealAssistantCommandError SaveError;
+		if (!UnrealAssistant::Patching::TrySaveAssetPackage(AnimMontage, TEXT("AnimMontage smoke asset"), SaveResult, SaveError))
+		{
+			UE_LOG(LogUnrealAssistant, Error, TEXT("Failed to save AnimMontage smoke asset '%s': %s"), AnimMontageObjectPath, *SaveError.Message);
+			return;
+		}
+
+		UE_LOG(
+			LogUnrealAssistant,
+			Display,
+			TEXT("AnimMontage smoke asset ready: %s (%s)"),
+			AnimMontageObjectPath,
 			bCreatedAsset ? TEXT("created") : TEXT("updated"));
 	}
 
@@ -1844,6 +1940,11 @@ namespace
 		TEXT("UnrealAssistant.CreateLevelSequenceSmoke"),
 		TEXT("Create or refresh a LevelSequence smoke asset for Layer 1 validation."),
 		FConsoleCommandDelegate::CreateStatic(&ConfigureLevelSequenceSmokeAsset));
+
+	FAutoConsoleCommand CreateAnimMontageSmokeCommand(
+		TEXT("UnrealAssistant.CreateAnimMontageSmoke"),
+		TEXT("Create or refresh an AnimMontage smoke asset for Layer 2 validation."),
+		FConsoleCommandDelegate::CreateStatic(&ConfigureAnimMontageSmokeAsset));
 
 	FAutoConsoleCommand CreateMaterialSmokeCommand(
 		TEXT("UnrealAssistant.CreateMaterialSmoke"),
