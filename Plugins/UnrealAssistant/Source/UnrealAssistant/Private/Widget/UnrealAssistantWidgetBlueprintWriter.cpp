@@ -2,6 +2,7 @@
 
 #include "AssetRegistry/AssetData.h"
 #include "Blueprint/UnrealAssistantBlueprintGraphWriter.h"
+#include "Animation/WidgetAnimation.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Dom/JsonValue.h"
 #include "Editor.h"
@@ -16,9 +17,13 @@
 #include "UObject/SoftObjectPath.h"
 #include "UObject/SoftObjectPtr.h"
 #include "UObject/UnrealType.h"
+#include "WidgetBlueprintEditorUtils.h"
 #include "WidgetBlueprint.h"
 #include "Blueprint/WidgetTree.h"
+#include "Blueprint/UserWidget.h"
+#include "Components/NamedSlotInterface.h"
 #include "Components/PanelSlot.h"
+#include "Components/PanelWidget.h"
 #include "Components/Widget.h"
 
 #include "Protocol/UnrealAssistantProtocolTypes.h"
@@ -26,6 +31,7 @@
 namespace
 {
 	constexpr const TCHAR* WidgetPatchHint = TEXT("Use export_asset_json first and patch reflected widget_tree properties under /widget_tree/widgets/<name>/properties or /slot/properties.");
+	constexpr const TCHAR* WidgetStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /widget_tree block. Do not mix exact /widget_tree with WidgetBlueprint Layer 1 property routes or /graphs/... in the same request.");
 
 	enum class EUnrealAssistantResolvedValueKind : uint8
 	{
@@ -75,6 +81,60 @@ namespace
 		TSharedPtr<FJsonValue> NewValue;
 	};
 
+	struct FUnrealAssistantWidgetStructurePropertyAssignment
+	{
+		TArray<FString> PropertyTokens;
+		FString PropertyPath;
+		TSharedPtr<FJsonValue> Value;
+	};
+
+	struct FCanonicalWidgetTreeNode;
+
+	struct FCanonicalWidgetTreeNamedSlotContent
+	{
+		FString SlotName;
+		TSharedPtr<FCanonicalWidgetTreeNode> Content;
+	};
+
+	struct FCanonicalWidgetTreeNode
+	{
+		FString Name;
+		FString ClassPath;
+		UClass* WidgetClass = nullptr;
+		bool bIsVariable = false;
+		bool bHasLabel = false;
+		FString Label;
+		bool bHasToolTipText = false;
+		FString ToolTipText;
+		bool bHasAccessibleText = false;
+		FString AccessibleText;
+		bool bHasVisibility = false;
+		FString Visibility;
+		bool bHasRenderOpacity = false;
+		double RenderOpacity = 1.0;
+		FString ExpectedSlotClassPath;
+		UClass* ExpectedSlotClass = nullptr;
+		TArray<FUnrealAssistantWidgetStructurePropertyAssignment> WidgetProperties;
+		TArray<FUnrealAssistantWidgetStructurePropertyAssignment> SlotProperties;
+		TArray<TSharedPtr<FCanonicalWidgetTreeNode>> Children;
+		TArray<FCanonicalWidgetTreeNamedSlotContent> NamedSlots;
+	};
+
+	struct FCanonicalWidgetTree
+	{
+		TSharedPtr<FCanonicalWidgetTreeNode> Root;
+		TArray<FCanonicalWidgetTreeNamedSlotContent> NamedSlotBindings;
+	};
+
+	struct FUnrealAssistantWidgetStructurePatchStep
+	{
+		FString Op;
+		FString Path;
+		FCanonicalWidgetTree WidgetTree;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+	};
+
 	bool TryDeserializeJsonObject(const FString& JsonText, TSharedPtr<FJsonObject>& OutJsonObject)
 	{
 		OutJsonObject.Reset();
@@ -88,6 +148,14 @@ namespace
 		NormalizedPath.TrimStartAndEndInline();
 		return NormalizedPath.StartsWith(TEXT("/graphs/"), ESearchCase::CaseSensitive) ||
 			NormalizedPath.StartsWith(TEXT("graphs/"), ESearchCase::CaseSensitive);
+	}
+
+	bool IsWidgetTreeStructurePatchPath(const FString& Path)
+	{
+		FString NormalizedPath = Path;
+		NormalizedPath.TrimStartAndEndInline();
+		return NormalizedPath.Equals(TEXT("/widget_tree"), ESearchCase::CaseSensitive) ||
+			NormalizedPath.Equals(TEXT("widget_tree"), ESearchCase::CaseSensitive);
 	}
 
 	TSharedPtr<FJsonValue> CloneJsonValue(const TSharedPtr<FJsonValue>& Value);
@@ -198,6 +266,75 @@ namespace
 			{
 				const TSharedPtr<FJsonValue>* RightValue = RightObject->Values.Find(Pair.Key);
 				if (RightValue == nullptr || !AreJsonValuesEqual(Pair.Value, *RightValue))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+		default:
+			return false;
+		}
+	}
+
+	bool AreJsonValuesCompatibleForWidgetStructurePreview(
+		const TSharedPtr<FJsonValue>& Expected,
+		const TSharedPtr<FJsonValue>& Actual)
+	{
+		if (!Expected.IsValid() && !Actual.IsValid())
+		{
+			return true;
+		}
+
+		if (!Expected.IsValid() || !Actual.IsValid() || Expected->Type != Actual->Type)
+		{
+			return false;
+		}
+
+		switch (Expected->Type)
+		{
+		case EJson::Null:
+		case EJson::None:
+			return true;
+		case EJson::String:
+			return Expected->AsString() == Actual->AsString();
+		case EJson::Number:
+			return FMath::IsNearlyEqual(Expected->AsNumber(), Actual->AsNumber());
+		case EJson::Boolean:
+			return Expected->AsBool() == Actual->AsBool();
+		case EJson::Array:
+		{
+			const TArray<TSharedPtr<FJsonValue>>& ExpectedArray = Expected->AsArray();
+			const TArray<TSharedPtr<FJsonValue>>& ActualArray = Actual->AsArray();
+			if (ExpectedArray.Num() != ActualArray.Num())
+			{
+				return false;
+			}
+
+			for (int32 Index = 0; Index < ExpectedArray.Num(); ++Index)
+			{
+				if (!AreJsonValuesCompatibleForWidgetStructurePreview(ExpectedArray[Index], ActualArray[Index]))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+		case EJson::Object:
+		{
+			const TSharedPtr<FJsonObject> ExpectedObject = Expected->AsObject();
+			const TSharedPtr<FJsonObject> ActualObject = Actual->AsObject();
+			if (!ExpectedObject.IsValid() || !ActualObject.IsValid())
+			{
+				return false;
+			}
+
+			for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : ExpectedObject->Values)
+			{
+				const TSharedPtr<FJsonValue>* ActualValue = ActualObject->Values.Find(Pair.Key);
+				if (ActualValue == nullptr || !AreJsonValuesCompatibleForWidgetStructurePreview(Pair.Value, *ActualValue))
 				{
 					return false;
 				}
@@ -1165,6 +1302,1140 @@ namespace
 		return TryResolvePropertyBinding(TargetObject, PropertyChain, OutStep.Binding, OutReason);
 	}
 
+	bool TryReadJsonString(const TSharedPtr<FJsonValue>& Value, FString& OutString)
+	{
+		OutString.Reset();
+		return Value.IsValid() && Value->TryGetString(OutString);
+	}
+
+	bool TryReadJsonBool(const TSharedPtr<FJsonValue>& Value, bool& OutBool)
+	{
+		OutBool = false;
+		return Value.IsValid() && Value->Type == EJson::Boolean && (OutBool = Value->AsBool(), true);
+	}
+
+	bool TryReadJsonBoolLike(const TSharedPtr<FJsonValue>& Value, bool& OutBool)
+	{
+		if (TryReadJsonBool(Value, OutBool))
+		{
+			return true;
+		}
+
+		if (!Value.IsValid() || Value->Type != EJson::Number)
+		{
+			return false;
+		}
+		const double NumericValue = Value->AsNumber();
+
+		if (FMath::IsNearlyEqual(NumericValue, 0.0))
+		{
+			OutBool = false;
+			return true;
+		}
+
+		if (FMath::IsNearlyEqual(NumericValue, 1.0))
+		{
+			OutBool = true;
+			return true;
+		}
+
+		return false;
+	}
+
+	bool TryReadJsonNumber(const TSharedPtr<FJsonValue>& Value, double& OutNumber)
+	{
+		OutNumber = 0.0;
+		return Value.IsValid() && Value->Type == EJson::Number && (OutNumber = Value->AsNumber(), true);
+	}
+
+	bool TryResolveWidgetClassPath(
+		const FString& InputClassPath,
+		UClass*& OutWidgetClass,
+		FString& OutCanonicalClassPath,
+		FString& OutReason)
+	{
+		OutWidgetClass = nullptr;
+		OutCanonicalClassPath.Reset();
+
+		const FString TrimmedClassPath = InputClassPath.TrimStartAndEnd();
+		if (TrimmedClassPath.IsEmpty())
+		{
+			OutReason = TEXT("Widget tree entries require a non-empty class path.");
+			return false;
+		}
+
+		UClass* ResolvedClass = FindObject<UClass>(nullptr, *TrimmedClassPath);
+		if (ResolvedClass == nullptr)
+		{
+			const FSoftClassPath SoftClassPath(TrimmedClassPath);
+			ResolvedClass = SoftClassPath.TryLoadClass<UWidget>();
+		}
+
+		if (ResolvedClass == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Widget class '%s' could not be loaded."), *InputClassPath);
+			return false;
+		}
+
+		if (!ResolvedClass->IsChildOf(UWidget::StaticClass()))
+		{
+			OutReason = FString::Printf(TEXT("Widget class '%s' is not a UWidget subclass."), *ResolvedClass->GetPathName());
+			return false;
+		}
+
+		if (ResolvedClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+		{
+			OutReason = FString::Printf(TEXT("Widget class '%s' is not instantiable."), *ResolvedClass->GetPathName());
+			return false;
+		}
+
+		OutWidgetClass = ResolvedClass;
+		OutCanonicalClassPath = ResolvedClass->GetPathName();
+		return true;
+	}
+
+	bool TryResolvePanelSlotClassPath(
+		const FString& InputClassPath,
+		UClass*& OutSlotClass,
+		FString& OutCanonicalClassPath,
+		FString& OutReason)
+	{
+		OutSlotClass = nullptr;
+		OutCanonicalClassPath.Reset();
+
+		if (InputClassPath.TrimStartAndEnd().IsEmpty())
+		{
+			return true;
+		}
+
+		UClass* ResolvedClass = FindObject<UClass>(nullptr, *InputClassPath);
+		if (ResolvedClass == nullptr)
+		{
+			const FSoftClassPath SoftClassPath(InputClassPath);
+			ResolvedClass = SoftClassPath.TryLoadClass<UPanelSlot>();
+		}
+
+		if (ResolvedClass == nullptr || !ResolvedClass->IsChildOf(UPanelSlot::StaticClass()))
+		{
+			OutReason = FString::Printf(TEXT("PanelSlot class '%s' could not be resolved as a valid PanelSlot subclass."), *InputClassPath);
+			return false;
+		}
+
+		OutSlotClass = ResolvedClass;
+		OutCanonicalClassPath = ResolvedClass->GetPathName();
+		return true;
+	}
+
+	void SortWidgetStructurePropertyAssignments(TArray<FUnrealAssistantWidgetStructurePropertyAssignment>& Assignments)
+	{
+		Assignments.Sort([](const FUnrealAssistantWidgetStructurePropertyAssignment& Left, const FUnrealAssistantWidgetStructurePropertyAssignment& Right)
+		{
+			return Left.PropertyPath < Right.PropertyPath;
+		});
+	}
+
+	void CollectWidgetStructurePropertyAssignmentsRecursive(
+		const TSharedPtr<FJsonObject>& Object,
+		const TArray<FString>& Prefix,
+		TArray<FUnrealAssistantWidgetStructurePropertyAssignment>& OutAssignments)
+	{
+		if (!Object.IsValid())
+		{
+			return;
+		}
+
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Object->Values)
+		{
+			TArray<FString> PropertyTokens = Prefix;
+			PropertyTokens.Add(Pair.Key);
+
+			// /widget_tree snapshots already carry slot topology in the dedicated "slot" object.
+			// Ignore the mirrored runtime-only UWidget::Slot reference so exported snapshots remain replayable after rebuilds.
+			if (PropertyTokens.Num() == 1 && PropertyTokens[0].Equals(TEXT("Slot"), ESearchCase::CaseSensitive))
+			{
+				continue;
+			}
+
+			if (Pair.Value.IsValid() && Pair.Value->Type == EJson::Object)
+			{
+				CollectWidgetStructurePropertyAssignmentsRecursive(Pair.Value->AsObject(), PropertyTokens, OutAssignments);
+				continue;
+			}
+
+			FUnrealAssistantWidgetStructurePropertyAssignment Assignment;
+			Assignment.PropertyTokens = MoveTemp(PropertyTokens);
+			Assignment.PropertyPath = FString::Join(Assignment.PropertyTokens, TEXT("."));
+			Assignment.Value = CloneJsonValue(Pair.Value);
+			OutAssignments.Add(MoveTemp(Assignment));
+		}
+	}
+
+	void CollectWidgetStructurePropertyAssignments(
+		const TSharedPtr<FJsonObject>& Object,
+		TArray<FUnrealAssistantWidgetStructurePropertyAssignment>& OutAssignments)
+	{
+		OutAssignments.Reset();
+		CollectWidgetStructurePropertyAssignmentsRecursive(Object, TArray<FString>(), OutAssignments);
+		SortWidgetStructurePropertyAssignments(OutAssignments);
+	}
+
+	bool TryParseWidgetNode(
+		const TSharedPtr<FJsonValue>& WidgetValue,
+		TSet<FString>& UsedNames,
+		TSharedPtr<FCanonicalWidgetTreeNode>& OutNode,
+		FString& OutReason);
+
+	bool TryParseWidgetNamedSlotEntries(
+		const TArray<TSharedPtr<FJsonValue>>& EntryValues,
+		const FString& ContextName,
+		TSet<FString>& UsedNames,
+		TArray<FCanonicalWidgetTreeNamedSlotContent>& OutEntries,
+		FString& OutReason)
+	{
+		OutEntries.Reset();
+		TSet<FString> SeenSlotNames;
+
+		for (int32 EntryIndex = 0; EntryIndex < EntryValues.Num(); ++EntryIndex)
+		{
+			const TSharedPtr<FJsonValue>& EntryValue = EntryValues[EntryIndex];
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = FString::Printf(TEXT("%s named slot entry %d must be an object."), *ContextName, EntryIndex);
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> EntryObject = EntryValue->AsObject();
+			FString SlotName;
+			if (!EntryObject->TryGetStringField(TEXT("slot_name"), SlotName) || SlotName.TrimStartAndEnd().IsEmpty())
+			{
+				OutReason = FString::Printf(TEXT("%s named slot entry %d requires a non-empty slot_name."), *ContextName, EntryIndex);
+				return false;
+			}
+
+			FCanonicalWidgetTreeNamedSlotContent Entry;
+			Entry.SlotName = SlotName.TrimStartAndEnd();
+			if (SeenSlotNames.Contains(Entry.SlotName))
+			{
+				OutReason = FString::Printf(TEXT("%s named slot '%s' appears more than once."), *ContextName, *Entry.SlotName);
+				return false;
+			}
+			SeenSlotNames.Add(Entry.SlotName);
+
+			const TSharedPtr<FJsonValue>* ContentValue = EntryObject->Values.Find(TEXT("content"));
+			if (ContentValue != nullptr && ContentValue->IsValid() && (*ContentValue)->Type != EJson::Null)
+			{
+				if (!TryParseWidgetNode(*ContentValue, UsedNames, Entry.Content, OutReason))
+				{
+					OutReason = FString::Printf(TEXT("%s named slot '%s' is invalid: %s"), *ContextName, *Entry.SlotName, *OutReason);
+					return false;
+				}
+			}
+
+			OutEntries.Add(MoveTemp(Entry));
+		}
+
+		OutEntries.Sort([](const FCanonicalWidgetTreeNamedSlotContent& Left, const FCanonicalWidgetTreeNamedSlotContent& Right)
+		{
+			return Left.SlotName < Right.SlotName;
+		});
+		return true;
+	}
+
+	bool TryParseWidgetNode(
+		const TSharedPtr<FJsonValue>& WidgetValue,
+		TSet<FString>& UsedNames,
+		TSharedPtr<FCanonicalWidgetTreeNode>& OutNode,
+		FString& OutReason)
+	{
+		OutNode.Reset();
+
+		if (!WidgetValue.IsValid() || WidgetValue->Type != EJson::Object)
+		{
+			OutReason = TEXT("Widget tree nodes must be JSON objects or null.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> WidgetObject = WidgetValue->AsObject();
+		FString WidgetName;
+		if (!WidgetObject->TryGetStringField(TEXT("name"), WidgetName) || WidgetName.TrimStartAndEnd().IsEmpty())
+		{
+			OutReason = TEXT("Widget tree nodes require a non-empty name.");
+			return false;
+		}
+		WidgetName = WidgetName.TrimStartAndEnd();
+
+		if (UsedNames.Contains(WidgetName))
+		{
+			OutReason = FString::Printf(TEXT("Widget tree node name '%s' is duplicated inside exact /widget_tree."), *WidgetName);
+			return false;
+		}
+
+		FString InputClassPath;
+		if (!WidgetObject->TryGetStringField(TEXT("class"), InputClassPath))
+		{
+			OutReason = FString::Printf(TEXT("Widget tree node '%s' requires a class field."), *WidgetName);
+			return false;
+		}
+
+		UClass* WidgetClass = nullptr;
+		FString CanonicalClassPath;
+		if (!TryResolveWidgetClassPath(InputClassPath, WidgetClass, CanonicalClassPath, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Widget tree node '%s' is invalid: %s"), *WidgetName, *OutReason);
+			return false;
+		}
+
+		TSharedPtr<FCanonicalWidgetTreeNode> Node = MakeShared<FCanonicalWidgetTreeNode>();
+		Node->Name = WidgetName;
+		Node->ClassPath = CanonicalClassPath;
+		Node->WidgetClass = WidgetClass;
+
+		if (const TSharedPtr<FJsonValue>* IsVariableValue = WidgetObject->Values.Find(TEXT("is_variable")))
+		{
+			bool bIsVariable = false;
+			if (!TryReadJsonBoolLike(*IsVariableValue, bIsVariable))
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' field is_variable must be a boolean or the export-compatible numeric form 0/1."), *WidgetName);
+				return false;
+			}
+			Node->bIsVariable = bIsVariable;
+		}
+
+		if (const TSharedPtr<FJsonValue>* LabelValue = WidgetObject->Values.Find(TEXT("label")))
+		{
+			FString Label;
+			if (!TryReadJsonString(*LabelValue, Label))
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' field label must be a string."), *WidgetName);
+				return false;
+			}
+			Node->bHasLabel = true;
+			Node->Label = Label;
+		}
+
+		if (const TSharedPtr<FJsonValue>* ToolTipValue = WidgetObject->Values.Find(TEXT("tooltip_text")))
+		{
+			FString ToolTipText;
+			if (!TryReadJsonString(*ToolTipValue, ToolTipText))
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' field tooltip_text must be a string."), *WidgetName);
+				return false;
+			}
+			Node->bHasToolTipText = true;
+			Node->ToolTipText = ToolTipText;
+		}
+
+		if (const TSharedPtr<FJsonValue>* AccessibleTextValue = WidgetObject->Values.Find(TEXT("accessible_text")))
+		{
+			FString AccessibleText;
+			if (!TryReadJsonString(*AccessibleTextValue, AccessibleText))
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' field accessible_text must be a string."), *WidgetName);
+				return false;
+			}
+			Node->bHasAccessibleText = true;
+			Node->AccessibleText = AccessibleText;
+		}
+
+		if (const TSharedPtr<FJsonValue>* VisibilityValue = WidgetObject->Values.Find(TEXT("visibility")))
+		{
+			FString Visibility;
+			if (!TryReadJsonString(*VisibilityValue, Visibility))
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' field visibility must be a string."), *WidgetName);
+				return false;
+			}
+			Node->bHasVisibility = true;
+			Node->Visibility = Visibility;
+		}
+
+		if (const TSharedPtr<FJsonValue>* RenderOpacityValue = WidgetObject->Values.Find(TEXT("render_opacity")))
+		{
+			double RenderOpacity = 0.0;
+			if (!TryReadJsonNumber(*RenderOpacityValue, RenderOpacity))
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' field render_opacity must be a number."), *WidgetName);
+				return false;
+			}
+			Node->bHasRenderOpacity = true;
+			Node->RenderOpacity = RenderOpacity;
+		}
+
+		if (const TSharedPtr<FJsonObject>* PropertiesObject = nullptr; WidgetObject->TryGetObjectField(TEXT("properties"), PropertiesObject) && PropertiesObject != nullptr && PropertiesObject->IsValid())
+		{
+			CollectWidgetStructurePropertyAssignments(*PropertiesObject, Node->WidgetProperties);
+		}
+
+		if (const TSharedPtr<FJsonObject>* SlotObject = nullptr; WidgetObject->TryGetObjectField(TEXT("slot"), SlotObject) && SlotObject != nullptr && SlotObject->IsValid())
+		{
+			FString SlotClassPath;
+			if ((*SlotObject)->TryGetStringField(TEXT("class"), SlotClassPath))
+			{
+				if (!TryResolvePanelSlotClassPath(SlotClassPath, Node->ExpectedSlotClass, Node->ExpectedSlotClassPath, OutReason))
+				{
+					OutReason = FString::Printf(TEXT("Widget tree node '%s' slot is invalid: %s"), *WidgetName, *OutReason);
+					return false;
+				}
+			}
+
+			if (const TSharedPtr<FJsonObject>* SlotPropertiesObject = nullptr; (*SlotObject)->TryGetObjectField(TEXT("properties"), SlotPropertiesObject) && SlotPropertiesObject != nullptr && SlotPropertiesObject->IsValid())
+			{
+				CollectWidgetStructurePropertyAssignments(*SlotPropertiesObject, Node->SlotProperties);
+			}
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* Children = nullptr;
+		if (WidgetObject->TryGetArrayField(TEXT("children"), Children) && Children != nullptr)
+		{
+			if (!WidgetClass->IsChildOf(UPanelWidget::StaticClass()) && Children->Num() > 0)
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' is not a panel widget and cannot have children."), *WidgetName);
+				return false;
+			}
+
+			Node->Children.Reserve(Children->Num());
+			for (int32 ChildIndex = 0; ChildIndex < Children->Num(); ++ChildIndex)
+			{
+				TSharedPtr<FCanonicalWidgetTreeNode> ChildNode;
+				if (!TryParseWidgetNode((*Children)[ChildIndex], UsedNames, ChildNode, OutReason))
+				{
+					OutReason = FString::Printf(TEXT("Widget tree node '%s' child %d is invalid: %s"), *WidgetName, ChildIndex, *OutReason);
+					return false;
+				}
+				Node->Children.Add(MoveTemp(ChildNode));
+			}
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* NamedSlots = nullptr;
+		if (WidgetObject->TryGetArrayField(TEXT("named_slots"), NamedSlots) && NamedSlots != nullptr)
+		{
+			if (!WidgetClass->ImplementsInterface(UNamedSlotInterface::StaticClass()) && NamedSlots->Num() > 0)
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' does not implement NamedSlotInterface and cannot declare named_slots."), *WidgetName);
+				return false;
+			}
+
+			if (!TryParseWidgetNamedSlotEntries(*NamedSlots, FString::Printf(TEXT("Widget '%s'"), *WidgetName), UsedNames, Node->NamedSlots, OutReason))
+			{
+				return false;
+			}
+		}
+
+		UsedNames.Add(WidgetName);
+		OutNode = MoveTemp(Node);
+		return true;
+	}
+
+	bool TryParseWidgetTreeStructureValue(
+		const TSharedPtr<FJsonValue>& InputValue,
+		FCanonicalWidgetTree& OutWidgetTree,
+		FString& OutReason)
+	{
+		OutWidgetTree = {};
+
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Object)
+		{
+			OutReason = TEXT("Exact /widget_tree requires an object value with root and optional named_slot_bindings.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonObject> WidgetTreeObject = InputValue->AsObject();
+		TSet<FString> UsedNames;
+
+		const TSharedPtr<FJsonValue>* RootValue = WidgetTreeObject->Values.Find(TEXT("root"));
+		if (RootValue == nullptr)
+		{
+			OutReason = TEXT("Exact /widget_tree requires the field 'root'.");
+			return false;
+		}
+
+		if (RootValue->IsValid() && (*RootValue)->Type != EJson::Null)
+		{
+			if (!TryParseWidgetNode(*RootValue, UsedNames, OutWidgetTree.Root, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Widget tree root is invalid: %s"), *OutReason);
+				return false;
+			}
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>* NamedSlotBindings = nullptr;
+		if (WidgetTreeObject->TryGetArrayField(TEXT("named_slot_bindings"), NamedSlotBindings) && NamedSlotBindings != nullptr)
+		{
+			if (!TryParseWidgetNamedSlotEntries(*NamedSlotBindings, TEXT("WidgetTree"), UsedNames, OutWidgetTree.NamedSlotBindings, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	FString NormalizePatchPath(const FString& Path)
+	{
+		FString Normalized = Path;
+		Normalized.TrimStartAndEndInline();
+		if (!Normalized.StartsWith(TEXT("/"), ESearchCase::CaseSensitive))
+		{
+			Normalized = TEXT("/") + Normalized;
+		}
+
+		while (Normalized.Len() > 1 && Normalized.EndsWith(TEXT("/"), ESearchCase::CaseSensitive))
+		{
+			Normalized.LeftChopInline(1, EAllowShrinking::No);
+		}
+
+		return Normalized;
+	}
+
+	TArray<FName> MakePropertyChain(const TArray<FString>& PropertyTokens)
+	{
+		TArray<FName> PropertyChain;
+		PropertyChain.Reserve(PropertyTokens.Num());
+		for (const FString& Token : PropertyTokens)
+		{
+			PropertyChain.Add(FName(*Token));
+		}
+		return PropertyChain;
+	}
+
+	bool TryResolveStructurePropertyBinding(
+		UObject* TargetObject,
+		const TArray<FString>& PropertyTokens,
+		FUnrealAssistantResolvedBinding& OutBinding,
+		FString& OutReason)
+	{
+		if (TargetObject == nullptr)
+		{
+			OutReason = TEXT("Target object is null.");
+			return false;
+		}
+
+		if (PropertyTokens.IsEmpty())
+		{
+			OutReason = TEXT("Property path is empty.");
+			return false;
+		}
+
+		return TryResolvePropertyBinding(TargetObject, MakePropertyChain(PropertyTokens), OutBinding, OutReason);
+	}
+
+	bool TryValidateStructurePropertyAssignments(
+		UObject* TargetObject,
+		const TArray<FUnrealAssistantWidgetStructurePropertyAssignment>& Assignments,
+		FString& OutReason)
+	{
+		for (const FUnrealAssistantWidgetStructurePropertyAssignment& Assignment : Assignments)
+		{
+			FUnrealAssistantResolvedBinding Binding;
+			if (!TryResolveStructurePropertyBinding(TargetObject, Assignment.PropertyTokens, Binding, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Property '%s' is invalid: %s"), *Assignment.PropertyPath, *OutReason);
+				return false;
+			}
+
+			TSharedPtr<FJsonValue> CanonicalValue;
+			if (!TryCanonicalizeValue(Binding, Assignment.Value, CanonicalValue, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Property '%s' is invalid: %s"), *Assignment.PropertyPath, *OutReason);
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryValidateWidgetScalarField(
+		UObject* TargetObject,
+		const TArray<FString>& PropertyTokens,
+		const TSharedPtr<FJsonValue>& Value,
+		const FString& FieldName,
+		FString& OutReason)
+	{
+		FUnrealAssistantResolvedBinding Binding;
+		if (!TryResolveStructurePropertyBinding(TargetObject, PropertyTokens, Binding, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Field '%s' is invalid: %s"), *FieldName, *OutReason);
+			return false;
+		}
+
+		TSharedPtr<FJsonValue> CanonicalValue;
+		if (!TryCanonicalizeValue(Binding, Value, CanonicalValue, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Field '%s' is invalid: %s"), *FieldName, *OutReason);
+			return false;
+		}
+
+		return true;
+	}
+
+	bool TryValidateWidgetNode(
+		const TSharedPtr<FCanonicalWidgetTreeNode>& Node,
+		FString& OutReason)
+	{
+		if (!Node.IsValid() || Node->WidgetClass == nullptr)
+		{
+			OutReason = TEXT("Widget tree node is missing a valid class.");
+			return false;
+		}
+
+		UObject* WidgetTemplate = Node->WidgetClass->GetDefaultObject();
+		if (WidgetTemplate == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Widget class '%s' does not have a default object."), *Node->ClassPath);
+			return false;
+		}
+
+		if (Node->bHasToolTipText)
+		{
+			if (!TryValidateWidgetScalarField(
+				WidgetTemplate,
+				{ TEXT("ToolTipText") },
+				MakeShared<FJsonValueString>(Node->ToolTipText),
+				TEXT("tooltip_text"),
+				OutReason))
+			{
+				return false;
+			}
+		}
+
+		if (Node->bHasAccessibleText)
+		{
+			if (!TryValidateWidgetScalarField(
+				WidgetTemplate,
+				{ TEXT("AccessibleText") },
+				MakeShared<FJsonValueString>(Node->AccessibleText),
+				TEXT("accessible_text"),
+				OutReason))
+			{
+				return false;
+			}
+		}
+
+		if (Node->bHasVisibility)
+		{
+			if (!TryValidateWidgetScalarField(
+				WidgetTemplate,
+				{ TEXT("Visibility") },
+				MakeShared<FJsonValueString>(Node->Visibility),
+				TEXT("visibility"),
+				OutReason))
+			{
+				return false;
+			}
+		}
+
+		if (Node->bHasRenderOpacity)
+		{
+			if (!TryValidateWidgetScalarField(
+				WidgetTemplate,
+				{ TEXT("RenderOpacity") },
+				MakeShared<FJsonValueNumber>(Node->RenderOpacity),
+				TEXT("render_opacity"),
+				OutReason))
+			{
+				return false;
+			}
+		}
+
+		if (!TryValidateStructurePropertyAssignments(WidgetTemplate, Node->WidgetProperties, OutReason))
+		{
+			return false;
+		}
+
+		if (!Node->SlotProperties.IsEmpty())
+		{
+			if (Node->ExpectedSlotClass == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Widget tree node '%s' has slot properties but no slot class."), *Node->Name);
+				return false;
+			}
+
+			UObject* SlotTemplate = Node->ExpectedSlotClass->GetDefaultObject();
+			if (SlotTemplate == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("PanelSlot class '%s' does not have a default object."), *Node->ExpectedSlotClassPath);
+				return false;
+			}
+
+			if (!TryValidateStructurePropertyAssignments(SlotTemplate, Node->SlotProperties, OutReason))
+			{
+				return false;
+			}
+		}
+
+		for (const TSharedPtr<FCanonicalWidgetTreeNode>& ChildNode : Node->Children)
+		{
+			if (!TryValidateWidgetNode(ChildNode, OutReason))
+			{
+				return false;
+			}
+		}
+
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : Node->NamedSlots)
+		{
+			if (Entry.Content.IsValid() && !TryValidateWidgetNode(Entry.Content, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryValidateWidgetTreeStructure(
+		const FCanonicalWidgetTree& WidgetTree,
+		FString& OutReason)
+	{
+		if (WidgetTree.Root.IsValid() && !TryValidateWidgetNode(WidgetTree.Root, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Widget tree root is invalid: %s"), *OutReason);
+			return false;
+		}
+
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : WidgetTree.NamedSlotBindings)
+		{
+			if (Entry.Content.IsValid() && !TryValidateWidgetNode(Entry.Content, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Top-level named slot '%s' is invalid: %s"), *Entry.SlotName, *OutReason);
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	void CollectWidgetTreeNodeNames(
+		const TSharedPtr<FCanonicalWidgetTreeNode>& Node,
+		TSet<FString>& OutNames)
+	{
+		if (!Node.IsValid())
+		{
+			return;
+		}
+
+		OutNames.Add(Node->Name);
+		for (const TSharedPtr<FCanonicalWidgetTreeNode>& ChildNode : Node->Children)
+		{
+			CollectWidgetTreeNodeNames(ChildNode, OutNames);
+		}
+
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : Node->NamedSlots)
+		{
+			CollectWidgetTreeNodeNames(Entry.Content, OutNames);
+		}
+	}
+
+	void CollectWidgetTreeNames(
+		const FCanonicalWidgetTree& WidgetTree,
+		TSet<FString>& OutNames)
+	{
+		OutNames.Reset();
+		CollectWidgetTreeNodeNames(WidgetTree.Root, OutNames);
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : WidgetTree.NamedSlotBindings)
+		{
+			CollectWidgetTreeNodeNames(Entry.Content, OutNames);
+		}
+	}
+
+	void BuildLiveWidgetMap(
+		UWidgetBlueprint* WidgetBlueprint,
+		TMap<FString, UWidget*>& OutWidgetsByName)
+	{
+		OutWidgetsByName.Reset();
+		if (WidgetBlueprint == nullptr)
+		{
+			return;
+		}
+
+		for (UWidget* Widget : WidgetBlueprint->GetAllSourceWidgets())
+		{
+			if (Widget != nullptr)
+			{
+				OutWidgetsByName.Add(Widget->GetName(), Widget);
+			}
+		}
+	}
+
+	void CollectProtectedWidgetNames(
+		UWidgetBlueprint* WidgetBlueprint,
+		TSet<FString>& OutGraphReferencedNames,
+		TSet<FString>& OutBindingReferencedNames,
+		TSet<FString>& OutAnimationReferencedNames)
+	{
+		OutGraphReferencedNames.Reset();
+		OutBindingReferencedNames.Reset();
+		OutAnimationReferencedNames.Reset();
+
+		if (WidgetBlueprint == nullptr)
+		{
+			return;
+		}
+
+		for (UWidget* Widget : WidgetBlueprint->GetAllSourceWidgets())
+		{
+			if (Widget != nullptr && FBlueprintEditorUtils::IsVariableUsed(WidgetBlueprint, Widget->GetFName()))
+			{
+				OutGraphReferencedNames.Add(Widget->GetName());
+			}
+		}
+
+		for (const FDelegateEditorBinding& Binding : WidgetBlueprint->Bindings)
+		{
+			if (!Binding.ObjectName.IsEmpty())
+			{
+				OutBindingReferencedNames.Add(Binding.ObjectName);
+			}
+		}
+
+		for (const TObjectPtr<UWidgetAnimation>& Animation : WidgetBlueprint->Animations)
+		{
+			if (Animation == nullptr)
+			{
+				continue;
+			}
+
+			for (const FWidgetAnimationBinding& Binding : Animation->AnimationBindings)
+			{
+				if (!Binding.WidgetName.IsNone())
+				{
+					OutAnimationReferencedNames.Add(Binding.WidgetName.ToString());
+				}
+
+				if (!Binding.SlotWidgetName.IsNone())
+				{
+					OutAnimationReferencedNames.Add(Binding.SlotWidgetName.ToString());
+				}
+			}
+		}
+	}
+
+	FString DescribeProtectedWidgetUsage(
+		const FString& WidgetName,
+		const TSet<FString>& GraphReferencedNames,
+		const TSet<FString>& BindingReferencedNames,
+		const TSet<FString>& AnimationReferencedNames)
+	{
+		TArray<FString> Uses;
+		if (GraphReferencedNames.Contains(WidgetName))
+		{
+			Uses.Add(TEXT("graph variable references"));
+		}
+		if (BindingReferencedNames.Contains(WidgetName))
+		{
+			Uses.Add(TEXT("WidgetBlueprint bindings"));
+		}
+		if (AnimationReferencedNames.Contains(WidgetName))
+		{
+			Uses.Add(TEXT("widget animations"));
+		}
+
+		return FString::Join(Uses, TEXT(", "));
+	}
+
+	void CollectDesiredWidgetNodes(
+		const TSharedPtr<FCanonicalWidgetTreeNode>& Node,
+		TMap<FString, TSharedPtr<FCanonicalWidgetTreeNode>>& OutNodesByName)
+	{
+		if (!Node.IsValid())
+		{
+			return;
+		}
+
+		OutNodesByName.Add(Node->Name, Node);
+		for (const TSharedPtr<FCanonicalWidgetTreeNode>& ChildNode : Node->Children)
+		{
+			CollectDesiredWidgetNodes(ChildNode, OutNodesByName);
+		}
+
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : Node->NamedSlots)
+		{
+			CollectDesiredWidgetNodes(Entry.Content, OutNodesByName);
+		}
+	}
+
+	bool TryValidateProtectedWidgetChanges(
+		UWidgetBlueprint* WidgetBlueprint,
+		const FCanonicalWidgetTree& WidgetTree,
+		FString& OutReason)
+	{
+		TMap<FString, UWidget*> ExistingWidgetsByName;
+		BuildLiveWidgetMap(WidgetBlueprint, ExistingWidgetsByName);
+
+		TSet<FString> DesiredNames;
+		CollectWidgetTreeNames(WidgetTree, DesiredNames);
+
+		TSet<FString> GraphReferencedNames;
+		TSet<FString> BindingReferencedNames;
+		TSet<FString> AnimationReferencedNames;
+		CollectProtectedWidgetNames(WidgetBlueprint, GraphReferencedNames, BindingReferencedNames, AnimationReferencedNames);
+
+		for (const TPair<FString, UWidget*>& Pair : ExistingWidgetsByName)
+		{
+			if (DesiredNames.Contains(Pair.Key))
+			{
+				continue;
+			}
+
+			const FString ProtectedUse = DescribeProtectedWidgetUsage(Pair.Key, GraphReferencedNames, BindingReferencedNames, AnimationReferencedNames);
+			if (!ProtectedUse.IsEmpty())
+			{
+				OutReason = FString::Printf(
+					TEXT("Widget '%s' cannot be removed from exact /widget_tree because it is still referenced by %s. Keep the widget name in /widget_tree, or update those references first."),
+					*Pair.Key,
+					*ProtectedUse);
+				return false;
+			}
+		}
+
+		TMap<FString, TSharedPtr<FCanonicalWidgetTreeNode>> DesiredNodesByName;
+		CollectDesiredWidgetNodes(WidgetTree.Root, DesiredNodesByName);
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : WidgetTree.NamedSlotBindings)
+		{
+			CollectDesiredWidgetNodes(Entry.Content, DesiredNodesByName);
+		}
+
+		for (const TPair<FString, TSharedPtr<FCanonicalWidgetTreeNode>>& Pair : DesiredNodesByName)
+		{
+			const UWidget* const* ExistingWidgetPtr = ExistingWidgetsByName.Find(Pair.Key);
+			if (ExistingWidgetPtr == nullptr || *ExistingWidgetPtr == nullptr || !Pair.Value.IsValid())
+			{
+				continue;
+			}
+
+			const FString ProtectedUse = DescribeProtectedWidgetUsage(Pair.Key, GraphReferencedNames, BindingReferencedNames, AnimationReferencedNames);
+			if (ProtectedUse.IsEmpty())
+			{
+				continue;
+			}
+
+			const UWidget* ExistingWidget = *ExistingWidgetPtr;
+			if (ExistingWidget->GetClass() != Pair.Value->WidgetClass)
+			{
+				OutReason = FString::Printf(
+					TEXT("Widget '%s' cannot change class through exact /widget_tree because it is still referenced by %s. Preserve the current widget class for that name, or update those references first."),
+					*Pair.Key,
+					*ProtectedUse);
+				return false;
+			}
+
+			if (ExistingWidget->bIsVariable && !Pair.Value->bIsVariable)
+			{
+				OutReason = FString::Printf(
+					TEXT("Widget '%s' cannot disable is_variable through exact /widget_tree because it is still referenced by %s."),
+					*Pair.Key,
+					*ProtectedUse);
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonObject> MakeWidgetStructurePropertiesJsonObject(
+		const TArray<FUnrealAssistantWidgetStructurePropertyAssignment>& Assignments)
+	{
+		TSharedPtr<FJsonObject> RootObject = MakeShared<FJsonObject>();
+		for (const FUnrealAssistantWidgetStructurePropertyAssignment& Assignment : Assignments)
+		{
+			TSharedPtr<FJsonObject> CurrentObject = RootObject;
+			for (int32 TokenIndex = 0; TokenIndex < Assignment.PropertyTokens.Num(); ++TokenIndex)
+			{
+				const FString& Token = Assignment.PropertyTokens[TokenIndex];
+				if (TokenIndex == Assignment.PropertyTokens.Num() - 1)
+				{
+					CurrentObject->SetField(Token, CloneJsonValue(Assignment.Value));
+					break;
+				}
+
+				const TSharedPtr<FJsonValue>* ExistingValue = CurrentObject->Values.Find(Token);
+				if (ExistingValue == nullptr || !ExistingValue->IsValid() || (*ExistingValue)->Type != EJson::Object)
+				{
+					TSharedPtr<FJsonObject> NewObject = MakeShared<FJsonObject>();
+					CurrentObject->SetObjectField(Token, NewObject);
+					CurrentObject = NewObject;
+				}
+				else
+				{
+					CurrentObject = (*ExistingValue)->AsObject();
+				}
+			}
+		}
+
+		return RootObject;
+	}
+
+	TSharedPtr<FJsonValue> MakeCanonicalWidgetNodeJsonValue(
+		const TSharedPtr<FCanonicalWidgetTreeNode>& Node)
+	{
+		if (!Node.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		TSharedPtr<FJsonObject> WidgetObject = MakeShared<FJsonObject>();
+		WidgetObject->SetStringField(TEXT("name"), Node->Name);
+		WidgetObject->SetStringField(TEXT("class"), Node->ClassPath);
+		WidgetObject->SetStringField(TEXT("label"), Node->bHasLabel ? Node->Label : FString());
+		WidgetObject->SetStringField(TEXT("tooltip_text"), Node->bHasToolTipText ? Node->ToolTipText : FString());
+		WidgetObject->SetStringField(TEXT("accessible_text"), Node->bHasAccessibleText ? Node->AccessibleText : FString());
+		WidgetObject->SetStringField(TEXT("visibility"), Node->bHasVisibility ? Node->Visibility : FString());
+		WidgetObject->SetNumberField(TEXT("render_opacity"), Node->bHasRenderOpacity ? Node->RenderOpacity : 1.0);
+		WidgetObject->SetBoolField(TEXT("is_variable"), Node->bIsVariable);
+
+		if (Node->ExpectedSlotClass != nullptr || !Node->SlotProperties.IsEmpty())
+		{
+			TSharedPtr<FJsonObject> SlotObject = MakeShared<FJsonObject>();
+			if (!Node->ExpectedSlotClassPath.IsEmpty())
+			{
+				SlotObject->SetStringField(TEXT("class"), Node->ExpectedSlotClassPath);
+			}
+			SlotObject->SetObjectField(TEXT("properties"), MakeWidgetStructurePropertiesJsonObject(Node->SlotProperties));
+			WidgetObject->SetObjectField(TEXT("slot"), SlotObject);
+		}
+		else
+		{
+			WidgetObject->SetField(TEXT("slot"), MakeShared<FJsonValueNull>());
+		}
+
+		WidgetObject->SetObjectField(TEXT("properties"), MakeWidgetStructurePropertiesJsonObject(Node->WidgetProperties));
+
+		TArray<TSharedPtr<FJsonValue>> ChildrenValues;
+		ChildrenValues.Reserve(Node->Children.Num());
+		for (const TSharedPtr<FCanonicalWidgetTreeNode>& ChildNode : Node->Children)
+		{
+			ChildrenValues.Add(MakeCanonicalWidgetNodeJsonValue(ChildNode));
+		}
+		WidgetObject->SetArrayField(TEXT("children"), ChildrenValues);
+
+		TArray<TSharedPtr<FJsonValue>> NamedSlotValues;
+		NamedSlotValues.Reserve(Node->NamedSlots.Num());
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : Node->NamedSlots)
+		{
+			TSharedPtr<FJsonObject> EntryObject = MakeShared<FJsonObject>();
+			EntryObject->SetStringField(TEXT("slot_name"), Entry.SlotName);
+			EntryObject->SetField(TEXT("content"), MakeCanonicalWidgetNodeJsonValue(Entry.Content));
+			NamedSlotValues.Add(MakeShared<FJsonValueObject>(EntryObject));
+		}
+		WidgetObject->SetArrayField(TEXT("named_slots"), NamedSlotValues);
+
+		return MakeShared<FJsonValueObject>(WidgetObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeCanonicalWidgetTreeJsonValue(
+		const FCanonicalWidgetTree& WidgetTree)
+	{
+		TSharedPtr<FJsonObject> WidgetTreeObject = MakeShared<FJsonObject>();
+		WidgetTreeObject->SetField(TEXT("root"), MakeCanonicalWidgetNodeJsonValue(WidgetTree.Root));
+
+		TArray<TSharedPtr<FJsonValue>> NamedSlotBindingValues;
+		NamedSlotBindingValues.Reserve(WidgetTree.NamedSlotBindings.Num());
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : WidgetTree.NamedSlotBindings)
+		{
+			TSharedPtr<FJsonObject> EntryObject = MakeShared<FJsonObject>();
+			EntryObject->SetStringField(TEXT("slot_name"), Entry.SlotName);
+			EntryObject->SetField(TEXT("content"), MakeCanonicalWidgetNodeJsonValue(Entry.Content));
+			NamedSlotBindingValues.Add(MakeShared<FJsonValueObject>(EntryObject));
+		}
+		WidgetTreeObject->SetArrayField(TEXT("named_slot_bindings"), NamedSlotBindingValues);
+
+		return MakeShared<FJsonValueObject>(WidgetTreeObject);
+	}
+
+	TSharedPtr<FJsonValue> GetCurrentWidgetTreeStructureValue(const TSharedPtr<FJsonObject>& Snapshot)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		const TSharedPtr<FJsonValue>* ExistingValue = Snapshot->Values.Find(TEXT("widget_tree"));
+		return ExistingValue != nullptr ? CloneJsonValue(*ExistingValue) : MakeShared<FJsonValueNull>();
+	}
+
+	TSharedPtr<FJsonValue> MakeComparableWidgetTreeStructureValue(const TSharedPtr<FJsonObject>& Snapshot)
+	{
+		const TSharedPtr<FJsonValue> CurrentValue = GetCurrentWidgetTreeStructureValue(Snapshot);
+		FCanonicalWidgetTree ParsedWidgetTree;
+		FString ParseReason;
+		if (TryParseWidgetTreeStructureValue(CurrentValue, ParsedWidgetTree, ParseReason))
+		{
+			return MakeCanonicalWidgetTreeJsonValue(ParsedWidgetTree);
+		}
+
+		return CurrentValue;
+	}
+
+	void ApplyStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TArray<FUnrealAssistantWidgetStructurePatchStep>& Steps)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return;
+		}
+
+		for (const FUnrealAssistantWidgetStructurePatchStep& Step : Steps)
+		{
+			if (NormalizePatchPath(Step.Path) != TEXT("/widget_tree"))
+			{
+				continue;
+			}
+
+			Snapshot->SetField(TEXT("widget_tree"), CloneJsonValue(Step.NewValue));
+
+			TSharedPtr<FJsonObject> DefaultsObject;
+			if (TryGetObjectFieldChecked(Snapshot, TEXT("defaults"), DefaultsObject))
+			{
+				DefaultsObject->SetStringField(TEXT("root_widget_name"), Step.WidgetTree.Root.IsValid() ? Step.WidgetTree.Root->Name : FString());
+			}
+		}
+	}
+
+	TSharedPtr<FJsonObject> BuildStructureDiffObject(
+		const TArray<FUnrealAssistantWidgetStructurePatchStep>& PatchSteps)
+	{
+		TSharedPtr<FJsonObject> DiffObject = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Changes;
+		Changes.Reserve(PatchSteps.Num());
+
+		for (const FUnrealAssistantWidgetStructurePatchStep& Step : PatchSteps)
+		{
+			TSharedPtr<FJsonObject> ChangeObject = MakeShared<FJsonObject>();
+			ChangeObject->SetStringField(TEXT("op"), Step.Op);
+			ChangeObject->SetStringField(TEXT("path"), Step.Path);
+			ChangeObject->SetField(TEXT("before"), CloneJsonValue(Step.OldValue));
+			ChangeObject->SetField(TEXT("after"), CloneJsonValue(Step.NewValue));
+			Changes.Add(MakeShared<FJsonValueObject>(ChangeObject));
+		}
+
+		DiffObject->SetNumberField(TEXT("count"), PatchSteps.Num());
+		DiffObject->SetArrayField(TEXT("changes"), Changes);
+		return DiffObject;
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& LeftSnapshot,
+		const TSharedPtr<FJsonObject>& RightSnapshot,
+		const TArray<FUnrealAssistantWidgetStructurePatchStep>& PatchSteps)
+	{
+		for (const FUnrealAssistantWidgetStructurePatchStep& Step : PatchSteps)
+		{
+			if (NormalizePatchPath(Step.Path) != TEXT("/widget_tree"))
+			{
+				continue;
+			}
+
+			const TSharedPtr<FJsonValue> LeftValue = MakeComparableWidgetTreeStructureValue(LeftSnapshot);
+			const TSharedPtr<FJsonValue> RightValue = MakeComparableWidgetTreeStructureValue(RightSnapshot);
+			if (!AreJsonValuesCompatibleForWidgetStructurePreview(LeftValue, RightValue))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	bool TryGetSnapshotValue(
 		const TSharedPtr<FJsonObject>& Snapshot,
 		const FUnrealAssistantWidgetPatchStep& Step,
@@ -1711,6 +2982,755 @@ namespace
 		return true;
 	}
 
+	bool TryEnsureWidgetObjectForNode(
+		UWidgetBlueprint* WidgetBlueprint,
+		const TSharedPtr<FCanonicalWidgetTreeNode>& Node,
+		TMap<FString, UWidget*>& InOutWidgetsByName,
+		FString& OutReason)
+	{
+		if (!Node.IsValid() || Node->WidgetClass == nullptr || WidgetBlueprint == nullptr || WidgetBlueprint->WidgetTree == nullptr)
+		{
+			OutReason = TEXT("WidgetBlueprint or widget tree node is invalid.");
+			return false;
+		}
+
+		UWidget* ExistingWidget = InOutWidgetsByName.FindRef(Node->Name);
+		if (ExistingWidget != nullptr && ExistingWidget->GetClass() != Node->WidgetClass)
+		{
+			TSet<UWidget*> WidgetsToReplace;
+			WidgetsToReplace.Add(ExistingWidget);
+			FWidgetBlueprintEditorUtils::ReplaceWidgets(
+				WidgetBlueprint,
+				WidgetsToReplace,
+				Node->WidgetClass,
+				FWidgetBlueprintEditorUtils::EReplaceWidgetNamingMethod::MaintainNameAndReferencesForUnmatchingClass);
+
+			BuildLiveWidgetMap(WidgetBlueprint, InOutWidgetsByName);
+			ExistingWidget = InOutWidgetsByName.FindRef(Node->Name);
+			if (ExistingWidget == nullptr || ExistingWidget->GetClass() != Node->WidgetClass)
+			{
+				OutReason = FString::Printf(TEXT("Failed to replace widget '%s' with class '%s'."), *Node->Name, *Node->ClassPath);
+				return false;
+			}
+		}
+
+		if (ExistingWidget == nullptr)
+		{
+			WidgetBlueprint->Modify();
+			WidgetBlueprint->WidgetTree->SetFlags(RF_Transactional);
+			WidgetBlueprint->WidgetTree->Modify();
+
+			ExistingWidget = WidgetBlueprint->WidgetTree->ConstructWidget<UWidget>(Node->WidgetClass, FName(*Node->Name));
+			if (ExistingWidget == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Failed to construct widget '%s' with class '%s'."), *Node->Name, *Node->ClassPath);
+				return false;
+			}
+
+			WidgetBlueprint->OnVariableAdded(ExistingWidget->GetFName());
+			BuildLiveWidgetMap(WidgetBlueprint, InOutWidgetsByName);
+			ExistingWidget = InOutWidgetsByName.FindRef(Node->Name);
+			if (ExistingWidget == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Constructed widget '%s' could not be found in the widget tree."), *Node->Name);
+				return false;
+			}
+		}
+
+		for (const TSharedPtr<FCanonicalWidgetTreeNode>& ChildNode : Node->Children)
+		{
+			if (!TryEnsureWidgetObjectForNode(WidgetBlueprint, ChildNode, InOutWidgetsByName, OutReason))
+			{
+				return false;
+			}
+		}
+
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : Node->NamedSlots)
+		{
+			if (Entry.Content.IsValid() && !TryEnsureWidgetObjectForNode(WidgetBlueprint, Entry.Content, InOutWidgetsByName, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryEnsureWidgetObjectsForTree(
+		UWidgetBlueprint* WidgetBlueprint,
+		const FCanonicalWidgetTree& WidgetTree,
+		TMap<FString, UWidget*>& InOutWidgetsByName,
+		FString& OutReason)
+	{
+		if (WidgetTree.Root.IsValid() && !TryEnsureWidgetObjectForNode(WidgetBlueprint, WidgetTree.Root, InOutWidgetsByName, OutReason))
+		{
+			return false;
+		}
+
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : WidgetTree.NamedSlotBindings)
+		{
+			if (Entry.Content.IsValid() && !TryEnsureWidgetObjectForNode(WidgetBlueprint, Entry.Content, InOutWidgetsByName, OutReason))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryDetachWidgetFromCurrentPlacement(
+		UWidgetBlueprint* WidgetBlueprint,
+		UWidget* Widget,
+		FString& OutReason)
+	{
+		if (WidgetBlueprint == nullptr || WidgetBlueprint->WidgetTree == nullptr || Widget == nullptr)
+		{
+			OutReason = TEXT("WidgetBlueprint, widget tree, or widget is null.");
+			return false;
+		}
+
+		if (UPanelWidget* Parent = Widget->GetParent())
+		{
+			Parent->SetFlags(RF_Transactional);
+			Parent->Modify();
+			if (!Parent->RemoveChild(Widget))
+			{
+				OutReason = FString::Printf(TEXT("Failed to detach widget '%s' from its current panel parent."), *Widget->GetName());
+				return false;
+			}
+			return true;
+		}
+
+		if (WidgetBlueprint->WidgetTree->RootWidget == Widget)
+		{
+			WidgetBlueprint->WidgetTree->SetFlags(RF_Transactional);
+			WidgetBlueprint->WidgetTree->Modify();
+			WidgetBlueprint->WidgetTree->RootWidget = nullptr;
+			return true;
+		}
+
+		TScriptInterface<INamedSlotInterface> NamedSlotHost = FWidgetBlueprintEditorUtils::FindNamedSlotHostForContent(Widget, WidgetBlueprint->WidgetTree);
+		if (NamedSlotHost)
+		{
+			const FName SlotName = NamedSlotHost->FindSlotForContent(Widget);
+			if (SlotName == NAME_None)
+			{
+				OutReason = FString::Printf(TEXT("Failed to resolve the named slot host for widget '%s'."), *Widget->GetName());
+				return false;
+			}
+
+			if (UObject* HostObject = NamedSlotHost.GetObject())
+			{
+				HostObject->SetFlags(RF_Transactional);
+				HostObject->Modify();
+			}
+			NamedSlotHost->SetContentForSlot(SlotName, nullptr);
+		}
+
+		return true;
+	}
+
+	void ClearNamedSlotHostContent(const TScriptInterface<INamedSlotInterface>& NamedSlotHost)
+	{
+		if (!NamedSlotHost)
+		{
+			return;
+		}
+
+		TArray<FName> SlotNames;
+		NamedSlotHost->GetSlotNames(SlotNames);
+		for (const FName SlotName : SlotNames)
+		{
+			NamedSlotHost->SetContentForSlot(SlotName, nullptr);
+		}
+	}
+
+	bool TryApplyValueToTargetObject(
+		UObject* TargetObject,
+		const TArray<FString>& PropertyTokens,
+		const TSharedPtr<FJsonValue>& Value,
+		FString& OutReason)
+	{
+		FUnrealAssistantResolvedBinding Binding;
+		if (!TryResolveStructurePropertyBinding(TargetObject, PropertyTokens, Binding, OutReason))
+		{
+			return false;
+		}
+
+		TSharedPtr<FJsonValue> CanonicalValue;
+		if (!TryCanonicalizeValue(Binding, Value, CanonicalValue, OutReason))
+		{
+			return false;
+		}
+
+		TargetObject->Modify();
+		FPropertyChangedEvent PropertyChangedEvent(Binding.RootProperty, EPropertyChangeType::ValueSet);
+		TargetObject->PreEditChange(Binding.RootProperty);
+		if (!TryApplyCanonicalValue(Binding, CanonicalValue, OutReason))
+		{
+			return false;
+		}
+
+		TargetObject->PostEditChangeProperty(PropertyChangedEvent);
+		return true;
+	}
+
+	bool TryApplyStructurePropertyAssignments(
+		UObject* TargetObject,
+		const TArray<FUnrealAssistantWidgetStructurePropertyAssignment>& Assignments,
+		FString& OutReason)
+	{
+		for (const FUnrealAssistantWidgetStructurePropertyAssignment& Assignment : Assignments)
+		{
+			if (!TryApplyValueToTargetObject(TargetObject, Assignment.PropertyTokens, Assignment.Value, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Property '%s' failed: %s"), *Assignment.PropertyPath, *OutReason);
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryApplyWidgetNodeProperties(
+		UWidget* Widget,
+		const TSharedPtr<FCanonicalWidgetTreeNode>& Node,
+		FString& OutReason)
+	{
+		if (Widget == nullptr || !Node.IsValid())
+		{
+			OutReason = TEXT("Widget or widget tree node is invalid.");
+			return false;
+		}
+
+		Widget->SetFlags(RF_Transactional);
+		Widget->Modify();
+		Widget->bIsVariable = Node->bIsVariable;
+		Widget->SetDisplayLabel(Node->bHasLabel ? Node->Label : FString());
+
+		if (Node->bHasToolTipText &&
+			!TryApplyValueToTargetObject(Widget, { TEXT("ToolTipText") }, MakeShared<FJsonValueString>(Node->ToolTipText), OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Widget '%s' tooltip_text failed: %s"), *Node->Name, *OutReason);
+			return false;
+		}
+
+		if (Node->bHasAccessibleText &&
+			!TryApplyValueToTargetObject(Widget, { TEXT("AccessibleText") }, MakeShared<FJsonValueString>(Node->AccessibleText), OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Widget '%s' accessible_text failed: %s"), *Node->Name, *OutReason);
+			return false;
+		}
+
+		if (Node->bHasVisibility &&
+			!TryApplyValueToTargetObject(Widget, { TEXT("Visibility") }, MakeShared<FJsonValueString>(Node->Visibility), OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Widget '%s' visibility failed: %s"), *Node->Name, *OutReason);
+			return false;
+		}
+
+		if (Node->bHasRenderOpacity &&
+			!TryApplyValueToTargetObject(Widget, { TEXT("RenderOpacity") }, MakeShared<FJsonValueNumber>(Node->RenderOpacity), OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Widget '%s' render_opacity failed: %s"), *Node->Name, *OutReason);
+			return false;
+		}
+
+		if (!TryApplyStructurePropertyAssignments(Widget, Node->WidgetProperties, OutReason))
+		{
+			OutReason = FString::Printf(TEXT("Widget '%s' properties failed: %s"), *Node->Name, *OutReason);
+			return false;
+		}
+
+		if (Node->ExpectedSlotClass != nullptr)
+		{
+			if (Widget->Slot == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Widget '%s' is missing a slot after reattachment."), *Node->Name);
+				return false;
+			}
+
+			if (Widget->Slot->GetClass() != Node->ExpectedSlotClass)
+			{
+				OutReason = FString::Printf(
+					TEXT("Widget '%s' expected slot class '%s' but actual slot class is '%s'."),
+					*Node->Name,
+					*Node->ExpectedSlotClassPath,
+					*Widget->Slot->GetClass()->GetPathName());
+				return false;
+			}
+		}
+
+		if (!Node->SlotProperties.IsEmpty())
+		{
+			if (Widget->Slot == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Widget '%s' has slot properties but no live slot."), *Node->Name);
+				return false;
+			}
+
+			if (!TryApplyStructurePropertyAssignments(Widget->Slot, Node->SlotProperties, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Widget '%s' slot properties failed: %s"), *Node->Name, *OutReason);
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryAttachAndApplyWidgetNode(
+		const TSharedPtr<FCanonicalWidgetTreeNode>& Node,
+		const TMap<FString, UWidget*>& WidgetsByName,
+		FString& OutReason)
+	{
+		if (!Node.IsValid())
+		{
+			return true;
+		}
+
+		UWidget* const* WidgetPtr = WidgetsByName.Find(Node->Name);
+		if (WidgetPtr == nullptr || *WidgetPtr == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Widget '%s' was not available during structure apply."), *Node->Name);
+			return false;
+		}
+
+		UWidget* Widget = *WidgetPtr;
+		if (!TryApplyWidgetNodeProperties(Widget, Node, OutReason))
+		{
+			return false;
+		}
+
+		if (!Node->Children.IsEmpty())
+		{
+			UPanelWidget* PanelWidget = Cast<UPanelWidget>(Widget);
+			if (PanelWidget == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Widget '%s' is not a panel widget and cannot own children."), *Node->Name);
+				return false;
+			}
+
+			PanelWidget->SetFlags(RF_Transactional);
+			PanelWidget->Modify();
+			for (const TSharedPtr<FCanonicalWidgetTreeNode>& ChildNode : Node->Children)
+			{
+				if (!ChildNode.IsValid())
+				{
+					continue;
+				}
+
+				UWidget* const* ChildWidgetPtr = WidgetsByName.Find(ChildNode->Name);
+				if (ChildWidgetPtr == nullptr || *ChildWidgetPtr == nullptr)
+				{
+					OutReason = FString::Printf(TEXT("Child widget '%s' was not available during structure apply."), *ChildNode->Name);
+					return false;
+				}
+
+				if (PanelWidget->AddChild(*ChildWidgetPtr) == nullptr)
+				{
+					OutReason = FString::Printf(TEXT("Panel widget '%s' rejected child '%s'."), *Node->Name, *ChildNode->Name);
+					return false;
+				}
+
+				if (!TryAttachAndApplyWidgetNode(ChildNode, WidgetsByName, OutReason))
+				{
+					return false;
+				}
+			}
+		}
+
+		if (!Node->NamedSlots.IsEmpty())
+		{
+			INamedSlotInterface* NamedSlotHost = Cast<INamedSlotInterface>(Widget);
+			if (NamedSlotHost == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Widget '%s' does not implement NamedSlotInterface."), *Node->Name);
+				return false;
+			}
+
+			TSet<FName> AvailableSlotNames;
+			TArray<FName> SlotNames;
+			NamedSlotHost->GetSlotNames(SlotNames);
+			for (const FName SlotName : SlotNames)
+			{
+				AvailableSlotNames.Add(SlotName);
+			}
+
+			for (const FCanonicalWidgetTreeNamedSlotContent& Entry : Node->NamedSlots)
+			{
+				const FName SlotName(*Entry.SlotName);
+				if (!AvailableSlotNames.Contains(SlotName))
+				{
+					OutReason = FString::Printf(TEXT("Widget '%s' does not expose a named slot '%s'."), *Node->Name, *Entry.SlotName);
+					return false;
+				}
+
+				UWidget* ContentWidget = nullptr;
+				if (Entry.Content.IsValid())
+				{
+					ContentWidget = WidgetsByName.FindRef(Entry.Content->Name);
+					if (ContentWidget == nullptr)
+					{
+						OutReason = FString::Printf(TEXT("Named-slot content '%s' was not available during structure apply."), *Entry.Content->Name);
+						return false;
+					}
+				}
+
+				Widget->Modify();
+				NamedSlotHost->SetContentForSlot(SlotName, ContentWidget);
+				if (Entry.Content.IsValid() && !TryAttachAndApplyWidgetNode(Entry.Content, WidgetsByName, OutReason))
+				{
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	bool IsExtraWidgetCoveredByAnotherExtra(
+		UWidgetBlueprint* WidgetBlueprint,
+		UWidget* Widget,
+		const TSet<FString>& DesiredNames)
+	{
+		if (WidgetBlueprint == nullptr || WidgetBlueprint->WidgetTree == nullptr || Widget == nullptr)
+		{
+			return false;
+		}
+
+		if (UPanelWidget* Parent = Widget->GetParent())
+		{
+			return !DesiredNames.Contains(Parent->GetName());
+		}
+
+		if (UWidget* NamedSlotHostWidget = FWidgetBlueprintEditorUtils::FindNamedSlotHostWidgetForContent(Widget, WidgetBlueprint->WidgetTree))
+		{
+			return !DesiredNames.Contains(NamedSlotHostWidget->GetName());
+		}
+
+		return false;
+	}
+
+	bool TryBuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		UWidgetBlueprint* WidgetBlueprint,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantWidgetStructurePatchStep>& OutPatchSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutPatchSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TSet<FString> SeenPaths;
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("WidgetBlueprint exact route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					WidgetStructurePatchHint));
+				return false;
+			}
+
+			const FString NormalizedPath = NormalizePatchPath(Operation.Path);
+			if (SeenPaths.Contains(NormalizedPath))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_REQUEST"),
+					FString::Printf(TEXT("WidgetBlueprint exact route '%s' appears more than once in the same request."), *NormalizedPath),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					WidgetStructurePatchHint));
+				return false;
+			}
+			SeenPaths.Add(NormalizedPath);
+
+			if (NormalizedPath != TEXT("/widget_tree"))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					FString::Printf(TEXT("WidgetBlueprint structure routes currently support only exact /widget_tree, but received '%s'."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					WidgetStructurePatchHint));
+				return false;
+			}
+
+			FUnrealAssistantWidgetStructurePatchStep Step;
+			Step.Op = TEXT("replace");
+			Step.Path = TEXT("/widget_tree");
+			Step.OldValue = GetCurrentWidgetTreeStructureValue(BeforeSnapshot);
+
+			FString ParseReason;
+			if (!TryParseWidgetTreeStructureValue(Operation.Value, Step.WidgetTree, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INVALID_PATCH_VALUE"), ParseReason, AssetData.PackageName.ToString(), Operation.Path, WidgetStructurePatchHint));
+				return false;
+			}
+
+			if (!TryValidateWidgetTreeStructure(Step.WidgetTree, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(TEXT("INVALID_PATCH_VALUE"), ParseReason, AssetData.PackageName.ToString(), Operation.Path, WidgetStructurePatchHint));
+				return false;
+			}
+
+			if (!TryValidateProtectedWidgetChanges(WidgetBlueprint, Step.WidgetTree, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(TEXT("PATCH_ROUTE_BLOCKED"), ParseReason, AssetData.PackageName.ToString(), Operation.Path, WidgetStructurePatchHint));
+				return false;
+			}
+
+			Step.NewValue = MakeCanonicalWidgetTreeJsonValue(Step.WidgetTree);
+			if (AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				OutWarnings.Add(TEXT("Patch '/widget_tree' does not change the current WidgetBlueprint tree structure and was skipped."));
+				continue;
+			}
+
+			OutPatchSteps.Add(MoveTemp(Step));
+		}
+
+		return true;
+	}
+
+	bool TryApplyStructureStepToLiveWidgetBlueprint(
+		UWidgetBlueprint* WidgetBlueprint,
+		const FUnrealAssistantWidgetStructurePatchStep& Step,
+		FString& OutReason)
+	{
+		if (WidgetBlueprint == nullptr || WidgetBlueprint->WidgetTree == nullptr)
+		{
+			OutReason = TEXT("WidgetBlueprint or WidgetTree is null.");
+			return false;
+		}
+
+		TMap<FString, UWidget*> WidgetsByName;
+		BuildLiveWidgetMap(WidgetBlueprint, WidgetsByName);
+
+		if (!TryEnsureWidgetObjectsForTree(WidgetBlueprint, Step.WidgetTree, WidgetsByName, OutReason))
+		{
+			return false;
+		}
+
+		BuildLiveWidgetMap(WidgetBlueprint, WidgetsByName);
+
+		TSet<FString> DesiredNames;
+		CollectWidgetTreeNames(Step.WidgetTree, DesiredNames);
+
+		for (const FString& WidgetName : DesiredNames)
+		{
+			if (UWidget* Widget = WidgetsByName.FindRef(WidgetName))
+			{
+				if (!TryDetachWidgetFromCurrentPlacement(WidgetBlueprint, Widget, OutReason))
+				{
+					return false;
+				}
+			}
+		}
+
+		WidgetBlueprint->WidgetTree->SetFlags(RF_Transactional);
+		WidgetBlueprint->WidgetTree->Modify();
+		WidgetBlueprint->WidgetTree->RootWidget = nullptr;
+		ClearNamedSlotHostContent(TScriptInterface<INamedSlotInterface>(WidgetBlueprint->WidgetTree));
+
+		for (const FString& WidgetName : DesiredNames)
+		{
+			if (UWidget* Widget = WidgetsByName.FindRef(WidgetName))
+			{
+				if (UPanelWidget* PanelWidget = Cast<UPanelWidget>(Widget))
+				{
+					PanelWidget->SetFlags(RF_Transactional);
+					PanelWidget->Modify();
+					while (PanelWidget->GetChildrenCount() > 0)
+					{
+						PanelWidget->RemoveChild(PanelWidget->GetChildAt(0));
+					}
+				}
+
+				if (INamedSlotInterface* NamedSlotHost = Cast<INamedSlotInterface>(Widget))
+				{
+					ClearNamedSlotHostContent(TScriptInterface<INamedSlotInterface>(Widget));
+				}
+			}
+		}
+
+		if (Step.WidgetTree.Root.IsValid())
+		{
+			UWidget* RootWidget = WidgetsByName.FindRef(Step.WidgetTree.Root->Name);
+			if (RootWidget == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("Root widget '%s' was not available during structure apply."), *Step.WidgetTree.Root->Name);
+				return false;
+			}
+
+			WidgetBlueprint->WidgetTree->RootWidget = RootWidget;
+			if (!TryAttachAndApplyWidgetNode(Step.WidgetTree.Root, WidgetsByName, OutReason))
+			{
+				return false;
+			}
+		}
+
+		for (const FCanonicalWidgetTreeNamedSlotContent& Entry : Step.WidgetTree.NamedSlotBindings)
+		{
+			UWidget* ContentWidget = nullptr;
+			if (Entry.Content.IsValid())
+			{
+				ContentWidget = WidgetsByName.FindRef(Entry.Content->Name);
+				if (ContentWidget == nullptr)
+				{
+					OutReason = FString::Printf(TEXT("Top-level named-slot content '%s' was not available during structure apply."), *Entry.Content->Name);
+					return false;
+				}
+			}
+
+			WidgetBlueprint->WidgetTree->SetContentForSlot(FName(*Entry.SlotName), ContentWidget);
+			if (Entry.Content.IsValid() && !TryAttachAndApplyWidgetNode(Entry.Content, WidgetsByName, OutReason))
+			{
+				return false;
+			}
+		}
+
+		BuildLiveWidgetMap(WidgetBlueprint, WidgetsByName);
+		TSet<UWidget*> WidgetsToDelete;
+		for (const TPair<FString, UWidget*>& Pair : WidgetsByName)
+		{
+			if (DesiredNames.Contains(Pair.Key) || Pair.Value == nullptr)
+			{
+				continue;
+			}
+
+			if (!IsExtraWidgetCoveredByAnotherExtra(WidgetBlueprint, Pair.Value, DesiredNames))
+			{
+				WidgetsToDelete.Add(Pair.Value);
+			}
+		}
+
+		if (!WidgetsToDelete.IsEmpty())
+		{
+			FWidgetBlueprintEditorUtils::DeleteWidgets(
+				WidgetBlueprint,
+				WidgetsToDelete,
+				FWidgetBlueprintEditorUtils::EDeleteWidgetWarningType::DeleteSilently);
+		}
+
+		return true;
+	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UWidgetBlueprint* WidgetBlueprint,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoCompile,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, WidgetBlueprint, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantWidgetStructurePatchStep> PatchSteps;
+		if (!TryBuildStructurePatchPlan(AssetData, WidgetBlueprint, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.AfterPreviewSnapshot = CloneJsonObject(OutResult.BeforeSnapshot);
+		ApplyStructurePreviewSnapshot(OutResult.AfterPreviewSnapshot, PatchSteps);
+		OutResult.PlannedChangeCount = PatchSteps.Num();
+		OutResult.PreviewDiff = BuildStructureDiffObject(PatchSteps);
+
+		if (bDryRun)
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("Dry-run does not compile WidgetBlueprint assets."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("Dry-run does not save WidgetBlueprint assets."));
+			return true;
+		}
+
+		if (PatchSteps.IsEmpty())
+		{
+			OutResult.AfterSnapshot = CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.CompileResult = MakeSkippedResult(TEXT("No effective WidgetBlueprint structure changes were planned."));
+			OutResult.SaveResult = MakeSkippedResult(TEXT("No effective WidgetBlueprint structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		for (const FUnrealAssistantWidgetStructurePatchStep& Step : PatchSteps)
+		{
+			FString ApplyReason;
+			if (!TryApplyStructureStepToLiveWidgetBlueprint(WidgetBlueprint, Step, ApplyReason))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), Step.Path, WidgetStructurePatchHint));
+				return false;
+			}
+		}
+
+		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(WidgetBlueprint);
+
+		if (bAutoCompile)
+		{
+			FUnrealAssistantCommandError CompileError;
+			if (!TryCompileBlueprint(WidgetBlueprint, OutResult.CompileResult, CompileError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(CompileError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.CompileResult = MakeSkippedResult(TEXT("WidgetBlueprint auto-compile is disabled in settings."));
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!TrySaveBlueprint(WidgetBlueprint, OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = MakeSkippedResult(TEXT("WidgetBlueprint auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!TryExportSnapshotJsonObject(AssetData, WidgetBlueprint, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot, PatchSteps))
+		{
+			OutResult.Warnings.Add(TEXT("Live WidgetBlueprint exact /widget_tree result differs from the dry-run preview snapshot after compile/save."));
+		}
+
+		return true;
+	}
+
 	bool ExecutePatchInternal(
 		const FAssetData& AssetData,
 		UWidgetBlueprint* WidgetBlueprint,
@@ -1835,28 +3855,34 @@ bool FUnrealAssistantWidgetBlueprintWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	bool bHasGraphOperations = false;
-	bool bHasNonGraphOperations = false;
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
 	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
 	{
 		if (IsGraphPatchPath(Operation.Path))
 		{
 			bHasGraphOperations = true;
 		}
+		else if (IsWidgetTreeStructurePatchPath(Operation.Path))
+		{
+			bHasStructureOperations = true;
+		}
 		else
 		{
-			bHasNonGraphOperations = true;
+			bHasPropertyOperations = true;
 		}
 	}
 
-	if (bHasGraphOperations && bHasNonGraphOperations)
+	if ((bHasGraphOperations && (bHasStructureOperations || bHasPropertyOperations)) ||
+		(bHasStructureOperations && bHasPropertyOperations))
 	{
 		OutResult = {};
 		OutResult.Errors.Add({
 			TEXT("INVALID_REQUEST"),
-			TEXT("WidgetBlueprint property patches and WidgetBlueprint graph patches cannot be mixed in the same request yet."),
+			TEXT("WidgetBlueprint exact /widget_tree, WidgetBlueprint property patches, and WidgetBlueprint graph patches must be sent in separate requests."),
 			AssetData.PackageName.ToString(),
 			TEXT("patch"),
-			TEXT("Send graph routes under /graphs/... in a separate apply_patch request.")
+			TEXT("Send exact /widget_tree separately from /graphs/... and separately from /widget_tree/widgets/<widget>/... property routes.")
 		});
 		return false;
 	}
@@ -1872,6 +3898,11 @@ bool FUnrealAssistantWidgetBlueprintWriter::ExecutePatch(
 			bAutoCompile,
 			bAutoSave,
 			OutResult);
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, WidgetBlueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);
 	}
 
 	return ExecutePatchInternal(AssetData, WidgetBlueprint, PatchOperations, bDryRun, RequestId, bAutoCompile, bAutoSave, OutResult);

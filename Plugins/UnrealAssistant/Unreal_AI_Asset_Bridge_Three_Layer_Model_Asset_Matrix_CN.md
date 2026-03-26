@@ -159,12 +159,12 @@
 
 - 真实输出块：`metadata`、`defaults`、`variables`、`widget_tree`、`bindings`、`animations`、`graphs`、`editor_state`。`widget_tree` 已真实包含控件层级、父子关系、每个控件的属性与 slot 布局属性。
 - 第 1 层真实内容：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`；这部分已经能覆盖已选定的安全默认字段、已有控件属性链和已有 slot 布局属性链。
-- 第 2 层真实内容：控件树的增删改、父子关系重排、绑定集合、动画时间线结构、蓝图图结构；读取层里这些对象都已经可见。
+- 第 2 层真实内容：exact `/widget_tree` 控件树增删改、父子关系重排，以及 `/graphs/<graph_family>/<graph_name_or_guid>/...` 蓝图图结构；`bindings` 与 `animations` 继续保留为深度导出只读摘要，不再属于当前正式 patch contract。
 - 第 3 层真实内容：生成类模板树内部缓存、绑定编译缓存、底层 Slate 运行态数据。
-- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /variables, /widget_tree, /graphs`，`declared_patch_roots = /defaults, /variables, /widget_tree, /bindings, /animations, /graphs`，`can_patch=true`；Layer 1 writer、`/graphs/...` Layer 2 graph writer、按层审计摘要、回滚链与真实烟测已接通。
+- 截至 `2026-03-27` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /variables, /widget_tree, /graphs`，`declared_patch_roots = /defaults, /variables, /widget_tree, /graphs`，`can_patch=true`；Layer 1 writer、exact `/widget_tree` Layer 2 writer、`/graphs/...` Layer 2 graph writer、按层审计摘要、结构回滚与真实烟测已接通。
 - 当前 Layer 1 已执行路由：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<variable>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`；其中结构体属性按叶子字段写入，例如 `Padding/Left`、`RenderTransformPivot/x` 这类路径已经可以通过反射子字段进入 Layer 1。
-- 当前 Layer 2 已执行路由：`/graphs/<graph_family>/<graph_name_or_guid>/...`；当前真实烟测已覆盖在 `EventGraph` 中新增 comment 节点、按审计读取 `layer_2` 变更、按审计回滚并复查节点移除。
-- 未初始化项与原因：`widget_tree` 的拓扑增删改、Binding 集合与 Widget 动画结构仍然停留在 Layer 2 declaration-only，因为还没有统一的 Widget 结构 writer 与结构级回滚流；图结构已经接通，但暂时仍通过共享 Blueprint graph writer 收口，尚未覆盖控件树/Binding/动画这三类 Widget 专属结构层。`defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 属于派生/摘要信息，不进入 Layer 1 writer。当前真实烟测已覆盖 `palette_category`、变量默认值、控件属性 `WidthOverride`、slot 枚举属性 `HorizontalAlignment`、slot 结构体叶子字段 `Padding/Left` 和 Layer 2 图结构 comment 节点六类路径。
+- 当前 Layer 2 已执行路由：exact `/widget_tree`、`/graphs/<graph_family>/<graph_name_or_guid>/...`；当前真实烟测已覆盖 `/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke` 上向根 `Overlay` 新增 `Layer2SmokeSpacer` 的 exact `/widget_tree` 完整 `dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，以及 `EventGraph` comment 节点新增/回滚闭环。`/widget_tree` 结构 writer 现已兼容导出的 `is_variable` 布尔形态、忽略瞬态 `properties.Slot` 引用，并修正了 preview/live 仅因新建控件默认字段补齐造成的假阳性告警。
+- 未初始化项与原因：`bindings` 与 `animations` 当前继续保留为深度导出只读摘要，不进入正式 Layer 2 patch contract，因为它们在当前导出粒度下仍缺少足够 canonical 的 `source_path` / MovieScene 时间线重建与结构级回滚规则。`defaults` 里的 `has_latent_actions`、`has_animations`、`class_requires_native_tick`、`root_widget_name` 属于派生/摘要信息，不进入 Layer 1 writer；exact `/widget_tree` 与 WidgetBlueprint Layer 1 属性路由、`/graphs/...` 路由混发时会被显式拒绝。
 
 ### `ControlRigBlueprint`
 
@@ -476,7 +476,7 @@
 - `BehaviorTree` Layer 1：`/blackboard/asset_path`、`/tree/root_node/.../properties/<field>`、`/root_decorators/<decorator>/properties/<field>`。
 - `BehaviorTree` Layer 2：`/root_decorators`、`/root_decorator_logic`、`/tree`。
 - `WidgetBlueprint` Layer 1：`/defaults/palette_category`、`/defaults/can_call_initialized_without_player_context`、`/variables/<var>/default_value`、`/widget_tree/widgets/<widget>/properties/...`、`/widget_tree/widgets/<widget>/slot/properties/...`。
-- `WidgetBlueprint` Layer 2：`/graphs/<graph_family>/<graph_name_or_guid>/...`。
+- `WidgetBlueprint` Layer 2：exact `/widget_tree`、`/graphs/<graph_family>/<graph_name_or_guid>/...`。
 - `AnimMontage` Layer 1：`/defaults/rate_scale`、`/defaults/enable_auto_blend_out`、`/defaults/blend_in/blend_time`、`/defaults/blend_out/blend_time`。
 - `AnimMontage` Layer 2：exact `/sections` 已接通并完成真实烟测闭环；`notifies` 保留为导出只读摘要，且 exact `/sections` 必须与 Layer 1 `/defaults/*` 分开发送。
 - `AnimSequence` Layer 1：`/defaults/rate_scale`、`/defaults/interpolation`、`/defaults/retarget_source`、`/additive/type`、`/additive/ref_pose_type`、`/additive/ref_frame_index`、`/additive/ref_pose_sequence`、`/root_motion/enable_root_motion`、`/root_motion/root_motion_root_lock`、`/root_motion/force_root_lock`、`/root_motion/use_normalized_root_motion_scale`。

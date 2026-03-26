@@ -33,6 +33,49 @@
 
 - `DataAsset / PrimaryDataAsset` 并不是“永远没有结构层”，而是当前通用模型下默认不单列独立 `Layer 2`；只有某个具体子类内部本来就存在命名集合、拓扑结构或独立子对象关系时，才再单独扩成轻量结构层。
 
+## 当前尚未完全收口的 Layer2 资产类型与情况（`2026-03-27`）
+
+为避免“某资产当前 formal Layer 2 contract 已闭环”和“某资产内部仍有未收口的 Layer 2 结构面”两种口径互相混淆，本节统一按下面规则记账：
+
+- `已收口`：当前 formal Layer 2 contract 已完成结构 writer、按层审计、结构回滚与真实烟测。
+- `待开发`：formal Layer 2 contract 仍有结构面尚未接通，或者仍停在 declaration-only。
+- `待补测`：writer 与路由已接通，但由于当前项目缺少合法样本，尚未完成真实 live 烟测。
+- `导出只读摘要`：当前已明确不再作为本轮 formal patch root，不纳入本轮返工顺序。
+
+按当前代码、三层矩阵、HTTP 烟测记录与本文档补充记录对齐后，当前仍需要继续跟进的资产类型如下：
+
+1. `AnimBlueprint`
+   - 分类：`待补测`
+   - 剩余内容：`/animation/asset_overrides/<entry>` 的真实 live 烟测闭环。
+   - 当前情况：`/graphs/...` 与 `/animation/groups/<group>` 已完成真实闭环；`/animation/asset_overrides/<entry>` 已完成代码接入与 `dry_run` 路由验证，但当前项目缺少合法继承型 parent asset override 样本。
+2. `NiagaraSystem`
+   - 分类：`待开发`
+   - 剩余内容：`/emitters`
+   - 当前情况：exact `/user_parameters` 已完成真实闭环；`/emitters` 仍保持 declaration-only。
+3. `StateTree`
+   - 分类：`待补测`
+   - 剩余内容：exact `/evaluators` 的真实 live 烟测闭环。
+   - 当前情况：exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成真实闭环；exact `/evaluators` 已完成代码接入与路由激活，但项目内没有合法非空 evaluator 样本。
+4. `ControlRigBlueprint`
+   - 分类：`待补测`
+   - 剩余内容：exact `/modules/references` 的真实 live 烟测闭环。
+   - 当前情况：exact `/hierarchy/elements` 已完成真实闭环；exact `/modules/references` 已完成代码接入与路由激活，但项目内没有合法 `ModularRig` 样本。
+
+当前不再作为本轮主线返工对象、但文档里仍保留相关说明的遗留面如下：
+
+- `Blueprint`：当前 formal Layer 2 contract `/variables/<variable>`、`/components/<component>`、`/components/<component>/attachment` 与 `/graphs/...` 已闭环；文档早期提到的接口声明等扩展结构当前并未纳入 formal patch root，因此本轮不回头重构。
+- `BlackboardData`：当前 formal Layer 2 contract 只有 exact `/keys`，已闭环；`/parent/asset_path` 继续保持 declaration-only，不作为当前顺序的返工项。
+- `NiagaraEmitter`：当前 formal Layer 2 contract 只有 exact `/dependencies`，已闭环；`scripts`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings` 与 `versioning` 已明确收口为导出只读摘要，不作为本轮返工项。
+
+后续继续开发顺序以本节为准：
+
+`AnimBlueprint -> NiagaraSystem -> StateTree -> ControlRigBlueprint`
+
+执行约束补充：
+
+- 若某项在推进时确认仍受“当前项目缺少合法样本，且不允许裸建最小资产硬凑烟测”约束，则只补代码接入说明或保留说明，不误记为已通过，然后顺延到下一项。
+- 若某项已经被明确收口为“导出只读摘要”或“当前不纳入 formal patch root”，则不把它重新算回本轮主线返工范围。
+
 ## 当前 Layer2 资产范围
 
 以下资产都存在独立 `Layer 2`，也就是存在真正需要结构 writer 的内容。
@@ -41,7 +84,7 @@
 
 - `WidgetBlueprint`
   `Layer 2` 内容：控件树增删改、父子关系重排、Binding 集合、Widget 动画时间线结构、蓝图图结构。
-  当前状态：`Layer 1 active`，`Layer 2 partial`；`/graphs/<graph_family>/<graph_name_or_guid>/...` 已可执行，`widget_tree`/`bindings`/`animations` 仍待接通。
+  当前状态：`Layer 1 active`，`Layer 2 active`；exact `/widget_tree` 与 `/graphs/<graph_family>/<graph_name_or_guid>/...` 已完成结构 writer、按层审计、回滚与真实烟测闭环，`bindings` 与 `animations` 已明确收口为导出只读摘要，不再作为当前正式 patch root。
 - `Blueprint`
   `Layer 2` 内容：变量声明集合、组件树与挂接关系、函数图/事件图/宏图/委托图的节点与连线。
   当前状态：图结构 writer、变量声明 add/remove/recreate writer、组件 add/remove/attachment writer 已部分可执行，整体仍属于 `Layer 2 partial`。
@@ -194,6 +237,7 @@
 
 当前执行位置：
 `WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已完成 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 三条 Layer 2 结构根的真实烟测闭环，并在 exact `/states` 烟测过程中修正了共享 `patch-layer matcher` 对 `/states` 的 `Layer 1` 误判；exact `/evaluators` 已在三层模型中激活，但因缺少合法样本继续保留 live 补测。随后 `ControlRigBlueprint` 已完成 exact `/hierarchy/elements` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，exact `/modules/references` 已完成代码接入、路由激活与预检，但因当前项目只有 `IndependentRig` 样本、没有合法 `ModularRig` 样本而保留 live 补测；`graphs/model_graphs` 已回收为导出只读摘要，不再作为正式 patch root。接着 `LevelSequence` 已完成 exact `/folders` 与 exact `/marked_frames` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，并将 `bindings`、`tracks` 从正式 patch contract 回收为导出只读摘要。随后 `NiagaraSystem` 已完成 exact `/user_parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并将 `/emitters` 保留为 declaration-only 摘要；接着 `NiagaraEmitter` 已完成 exact `/dependencies` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并将 `scripts`、`renderers`、`event_handlers`、`simulation_stages` 等复杂结构块统一收口为导出只读摘要；因此当前执行位置从 `NiagaraEmitter` 推进到 `NiagaraParameterCollection`。
+补充更新（`2026-03-27`）：`WidgetBlueprint` 现已完成 exact `/widget_tree` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并同步修正了 exact `/widget_tree` 在 export/import 合同中的三个稳定性问题：`is_variable` 现兼容导出布尔形态、结构快照不再携带瞬态 `Slot` 引用、preview/live 对比不再因新建控件默认字段补齐产生假阳性告警。当前 smoke 资产 `/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke` 已确认新增 `Layer2SmokeSpacer` 后可稳定写入并回滚，`apply_patch.warnings` 与 `revert_audit.warnings` 均为空数组；因此 `WidgetBlueprint` 已从“尚未完全收口”列表移除，当前待继续跟进顺序回到 `AnimBlueprint -> NiagaraSystem -> StateTree -> ControlRigBlueprint`。
 补充更新（`2026-03-26`）：`NiagaraParameterCollection` 现已完成 exact `/parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/parameters` 与 `Layer 1` `/parameters/<parameter>/default_value` 混发会被显式拒绝为 `INVALID_REQUEST`。由于此前第四、第五批仍有遗漏，`NiagaraParameterCollection` 收口后，当前补漏执行位置回切到第四批 `Material`，随后继续补完 `MaterialFunction` 与第五批动画编排结构资产。
 补充更新（`2026-03-26`）：`Material` 现已完成 exact `/graph/comments` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/graph/comments` 与 `Layer 1` `/defaults/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`Material` 收口后，当前执行位置从第四批 `Material` 顺延到第四批 `MaterialFunction`，随后继续补完第五批动画编排结构资产。
 补充更新（`2026-03-26`）：`MaterialFunction` 现已完成 exact `/graph/comments` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/graph/comments` 与 `Layer 1` `/defaults/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`MaterialFunction` 收口后，当前执行位置从第四批 `MaterialFunction` 顺延到第五批 `AnimMontage`，随后继续补完其余动画编排结构资产。
@@ -210,7 +254,7 @@
 补充更新（`2026-03-26`）：`StaticMesh` 现已完成 exact `/sockets`、exact `/material_slots` 与 exact `/collision` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证这些 exact Layer 2 结构根与 `Layer 1` `/defaults|/material_slots/<slot>/material|/sockets/<socket>/...|/collision/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用 smoke 资产 `/Game/UnrealAssistantSmoke/SM_UnrealAssistantSmoke` 做整组结构替换烟测，确认 2 个 material slots、2 个 sockets 与 `1 sphere + 1 box + 1 capsule + 1 convex` 的 simple collision 基线可稳定写成 `SmokeSocketAlt + SmokeSocketBase + SmokeSocketLive`、`SmokeSlotB -> SmokeSlotA` 顺序及完整 `/collision` 替换后再回滚。`StaticMesh` 收口后，当前执行位置从第八批 `StaticMesh` 顺延到第八批 `SkeletalMesh`。
 补充更新（`2026-03-26`）：`SkeletalMesh` 现已完成 exact `/sockets` 与 exact `/material_slots` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证这些 exact Layer 2 结构根与 `Layer 1` `/bounds|/lods/<lod>/screen_size|/material_slots/<slot>/material|/sockets/<socket>/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用 smoke 资产 `/Game/UnrealAssistantSmoke/SKM_UnrealAssistantSmoke` 做整组结构替换烟测，确认 2 个 material slots、2 个 mesh-owned sockets 与 `3 x LOD * 2 section` 基线可稳定写成 `SmokeSlotB -> SmokeSlotA` 顺序、全部 section 归属 `SmokeSlotB`，以及 `SmokeSocketAlt + SmokeSocketBase + SmokeSocketLive` 的 mesh socket 集合后再回滚；同时修正了 `dry_run` 预览快照未同步刷新 `defaults.socket_count` / `defaults.material_slot_count` 导致的 preview/live 假阳性告警，`apply_patch.warnings` 与 `revert_audit.warnings` 已恢复为空数组。`SkeletalMesh` 收口后，当前执行位置从第八批 `SkeletalMesh` 顺延到第八批 `PhysicsAsset`。
 补充更新（`2026-03-27`）：`PhysicsAsset` 现已完成 exact `/bodies` 与 exact `/constraints` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证这些 exact Layer 2 结构根与 `Layer 1` `/bodies/<body>/...|/constraints/<constraint>/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用 smoke 资产 `/Game/UnrealAssistantSmoke/PA_UnrealAssistantSmoke` 做整组结构替换烟测，确认 `22 bodies / 23 constraints` 基线可稳定写成移除 `hand_l` body 与对应 constraint、同时改写保留条目 `foot_l.consider_for_bounds = false` 与 `spine_02.disable_collision = false` 的组合后再回滚；`apply_patch.warnings` 与 `revert_audit.warnings` 均保持为空数组。`PhysicsAsset` 收口后，当前执行位置从第八批 `PhysicsAsset` 顺延到第八批 `World`。
-补充更新（`2026-03-27`）：`World` 现已完成 exact `/streaming_levels` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/streaming_levels` 与 `Layer 1` `/world_settings/...|/streaming_levels/<level>/properties/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用 smoke 资产 `/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke` 做整组结构替换烟测，确认 `2` 个 streaming levels 的基线可稳定写成“仅保留 `W_UnrealAssistantSmoke_SubB`、同时改写其 load/visibility/editor-visibility 与 transform”后再回滚；`apply_patch.warnings` 与 `revert_audit.warnings` 均保持为空数组。`World` 收口后，工程文档主线内所有资产类型的正式 Layer 2 收口已全部完成；当前剩余仅为 `StateTree /evaluators` 与 `ControlRigBlueprint /modules/references` 两项因缺少合法样本而保留的 live 补测。
+补充更新（`2026-03-27`）：`World` 现已完成 exact `/streaming_levels` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/streaming_levels` 与 `Layer 1` `/world_settings/...|/streaming_levels/<level>/properties/...` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮使用 smoke 资产 `/Game/UnrealAssistantSmoke/W_UnrealAssistantSmoke` 做整组结构替换烟测，确认 `2` 个 streaming levels 的基线可稳定写成“仅保留 `W_UnrealAssistantSmoke_SubB`、同时改写其 load/visibility/editor-visibility 与 transform”后再回滚；`apply_patch.warnings` 与 `revert_audit.warnings` 均保持为空数组。`World` 收口后，原主线 formal Layer 2 contract 已基本补齐；但按“资产类型内部仍有未收口 Layer 2 结构面或 live 补测缺口”的严格口径，后续仍需继续跟进 `AnimBlueprint`、`NiagaraSystem`、`StateTree` 与 `ControlRigBlueprint`，具体见上文“当前尚未完全收口的 Layer2 资产类型与情况”。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 

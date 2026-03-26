@@ -1134,24 +1134,21 @@ namespace
 					TEXT("WidgetBlueprint now has executable Layer 1 routes for the selected safe defaults palette_category/can_call_initialized_without_player_context, widget variable default values, existing widget property chains, and existing slot layout property chains. Leaf fields inside exported struct properties remain writable through their reflected child paths.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("partial"),
+					TEXT("active"),
 					{
 						TEXT("widget tree add/remove/reparent/reorder"),
-						TEXT("binding collections"),
-						TEXT("widget animation timeline structure"),
 						TEXT("widget blueprint graph structure")
 					},
 					{
 						TEXT("/widget_tree"),
-						TEXT("/bindings"),
-						TEXT("/animations"),
 						TEXT("/graphs"),
 						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
 					},
 					{
+						TEXT("/widget_tree"),
 						TEXT("/graphs/<graph_family>/<graph_name_or_guid>/...")
 					},
-					TEXT("WidgetBlueprint graph topology patches are now live through the shared Blueprint graph writer. Widget-tree structure, binding collections, and widget animation structure remain declared-only.")
+					TEXT("WidgetBlueprint now has a live exact /widget_tree structure writer plus live graph topology patches through the shared Blueprint graph writer. bindings and animations remain deep export-only summaries outside the current patch contract because their reconstruction rules are not canonical enough yet.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -1160,7 +1157,7 @@ namespace
 						TEXT("runtime Slate data")
 					})
 			},
-			TEXT("WidgetBlueprint keeps Layer 1 fully active, and Layer 2 now has live graph topology routes while widget-tree structure, bindings, and animations remain pending.")
+			TEXT("WidgetBlueprint keeps Layer 1 fully active, and Layer 2 now executes exact /widget_tree plus /graphs/... routes. bindings and animations remain export-only summaries outside the current patch contract.")
 		);
 	}
 
@@ -3469,8 +3466,6 @@ namespace
 					TEXT("/defaults"),
 					TEXT("/variables"),
 					TEXT("/widget_tree"),
-					TEXT("/bindings"),
-					TEXT("/animations"),
 					TEXT("/graphs")
 				},
 				{
@@ -4991,6 +4986,29 @@ namespace
 		WriteReflectedStructPropertiesObject(Object->GetClass(), Object, Writer, Depth);
 	}
 
+	void WriteWidgetStructurePropertiesObject(const UWidget* Widget, const TSharedRef<TJsonWriter<>>& Writer, int32 Depth)
+	{
+		if (Widget == nullptr)
+		{
+			Writer->WriteNull();
+			return;
+		}
+
+		Writer->WriteObjectStart();
+		for (TFieldIterator<FProperty> PropertyIt(Widget->GetClass(), EFieldIterationFlags::IncludeSuper); PropertyIt; ++PropertyIt)
+		{
+			const FProperty* Property = *PropertyIt;
+			if (!ShouldWriteReflectedProperty(Property) || Property->GetFName() == GET_MEMBER_NAME_CHECKED(UWidget, Slot))
+			{
+				continue;
+			}
+
+			const void* PropertyValue = Property->ContainerPtrToValuePtr<void>(const_cast<UWidget*>(Widget));
+			WriteReflectedValue(Property, PropertyValue, Writer, Depth - 1, true);
+		}
+		Writer->WriteObjectEnd();
+	}
+
 	FString GetHorizontalAlignmentName(EHorizontalAlignment Alignment)
 	{
 		switch (Alignment)
@@ -5235,11 +5253,11 @@ namespace
 		Writer->WriteValue(TEXT("accessible_text"), Widget->GetAccessibleText().ToString());
 		Writer->WriteValue(TEXT("visibility"), GetEnumValueName(Widget->GetVisibility()));
 		Writer->WriteValue(TEXT("render_opacity"), Widget->GetRenderOpacity());
-		Writer->WriteValue(TEXT("is_variable"), Widget->bIsVariable);
+		Writer->WriteValue(TEXT("is_variable"), Widget->bIsVariable != 0);
 		Writer->WriteIdentifierPrefix(TEXT("slot"));
 		WriteWidgetSlotObject(Widget->Slot, Writer);
 		Writer->WriteIdentifierPrefix(TEXT("properties"));
-		WriteReflectedEditableUObjectPropertiesObject(Widget, Writer, 3);
+		WriteWidgetStructurePropertiesObject(Widget, Writer, 3);
 
 		Writer->WriteArrayStart(TEXT("children"));
 		if (const UPanelWidget* PanelWidget = Cast<UPanelWidget>(Widget))

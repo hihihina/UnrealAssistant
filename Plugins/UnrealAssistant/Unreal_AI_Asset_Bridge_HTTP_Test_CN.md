@@ -73,7 +73,7 @@
 - `deep_structured` 现已扩展到 BP、AM 之外的常见可编辑资源类型
 - `AnimBlueprint` 已升级为 `deep_structured`，并完成后台模式真实联调
 - `WidgetBlueprint` 已补齐 UMG 控件树、slot 布局、控件/slot 属性与图表逻辑的后台模式真实联调
-- `WidgetBlueprint` 已完成 Layer 2 图结构写能力烟测，并确认 `/graphs/...` 路由具备审计与回滚链路
+- `WidgetBlueprint` 已完成 Layer 2 图结构与 exact `/widget_tree` 写能力烟测，并确认 `/graphs/...` 与 `/widget_tree` 两条路由都具备审计与回滚链路
 - `Blueprint` 已完成 Layer 2 变量声明写能力烟测，并确认变量声明的 add/remove/recreate 路由具备审计与回滚链路
 - `Blueprint` 已完成 Layer 2 组件结构写能力烟测，并确认组件 add/remove/attachment 路由具备审计与回滚链路
 - `AnimBlueprint` 已完成 Layer 2 `animation.groups` 写能力烟测，并确认 `animation.asset_overrides` 新路由已被 `dry_run` 正确识别为 `layer_2`
@@ -175,6 +175,7 @@
 | TC-062 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 SkeletalMesh Layer 2 exact `/sockets`、exact `/material_slots` 写能力闭环，并记录 preview 计数字段对齐修正与 Layer 1 路由混发拒绝 | 通过 |
 | TC-063 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 PhysicsAsset Layer 2 exact `/bodies`、exact `/constraints` 写能力闭环，并记录数组 canonicalize 约束、body/constraint 引用约束与 Layer 1 路由混发拒绝 | 通过 |
 | TC-064 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 World Layer 2 exact `/streaming_levels` 写能力闭环，并记录 smoke 基线刷新、`package_name` canonicalize 与 Layer 1 路由混发拒绝 | 通过 |
+| TC-065 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 WidgetBlueprint Layer 2 exact `/widget_tree` 写能力闭环，并记录 `bindings`、`animations` 已收口为导出只读摘要 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -561,7 +562,7 @@ $export
 - `BlendSpace`：`/defaults`、`/axis_settings`、`/samples`
 - `World`：`/defaults`、`/world_settings`、`/streaming_levels`
 - `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
-- `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
+- `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/graphs`
 - `NiagaraEmitter`：`/defaults`、`/fixed_bounds`、`/dependencies`
 - `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
@@ -1432,7 +1433,7 @@ revert 结果：
 结论：
 
 - `WidgetBlueprint` 现在不仅是可读闭环，而且 Layer 1 的默认字段、变量默认值、控件属性、slot 枚举属性和 slot 结构体叶子字段都已经进入真实可写、可审计、可回滚状态
-- `bindings`、`animations` 仍然留在 Layer 2 declaration-only；`graphs` 已在下一个小节进入 Layer 2 partial 并完成真实烟测
+- `WidgetBlueprint` 的正式 Layer 2 contract 现已收口到 exact `/widget_tree` 与 `/graphs/...`；`bindings`、`animations` 保留为导出只读摘要，不再作为当前正式 patch root
 
 ### 5.27B `inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：WidgetBlueprint Layer 2 图结构写能力烟测
 
@@ -1479,7 +1480,7 @@ revert 结果：
 关键结果：
 
 - `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree, /graphs]`
-- `inspect_asset.declared_patch_roots = [/defaults, /variables, /widget_tree, /bindings, /animations, /graphs]`
+- `inspect_asset.declared_patch_roots = [/defaults, /variables, /widget_tree, /graphs]`
 - 根级 `dry_run=true` 时，`WidgetBlueprint patch dry-run planned 1 change(s).`
 - `dry_run.result.layer_summary.active_changed_layers = [layer_2]`
 - dry-run 命中的变更路径为 `/graphs/ubergraph_pages/35963217-4a21-89db-73ca-87a924d23909/nodes/0e5d2524-5c74-4fa1-96c8-66da0f7da001`
@@ -1494,8 +1495,86 @@ revert 结果：
 
 结论：
 
-- `WidgetBlueprint` 现已不只是 Layer 1 可写，`/graphs/...` 路由已经进入 Layer 2 partial，并具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
-- 当前仍未接通的 Widget 专属 Layer 2 结构只剩 `widget_tree` 拓扑、`bindings` 与 `animations`
+- `WidgetBlueprint` 的 `/graphs/...` 路由已经进入正式 Layer 2 contract，并具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路
+- 当前未纳入正式 Widget 专属 Layer 2 patch contract 的结构只剩 `bindings` 与 `animations`，它们继续保留为导出只读摘要
+
+### 5.27C `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：WidgetBlueprint Layer 2 exact `/widget_tree` 写能力烟测
+
+测试时间：
+
+- `2026-03-27 02:38:00 +08:00`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/WBP_UnrealAssistantSmoke`
+
+测试方式：
+
+- 先重新编译插件并重启无头编辑器，确保最新 `WidgetBlueprint` exact `/widget_tree` writer、导出侧 contract 对齐与 preview/live 比较修正已经进入当前 editor_http 会话
+- 先执行 `inspect_asset`，确认 `supported_patch_roots = [/defaults, /variables, /widget_tree, /graphs]`，且 `declared_patch_roots` 也已同步对齐
+- 再执行 `export_asset_json(bridge_full)`，读取当前基线 `widget_tree.root = Overlay_16`，确认根下只有既有子控件 `Container`
+- 对 exact `/widget_tree` 执行根级 `dry_run=true` 的 `replace`，仅在根 `Overlay` 下新增一个不参与现有图引用的 `Spacer` 子控件 `Layer2SmokeSpacer`
+- 正式执行 `apply_patch`，再次导出确认 `Layer2SmokeSpacer` 已真实出现
+- 用 `get_audit(include_snapshots=true)` 验证审计记录中的 `layer_2` 变更摘要与前后 `widget_tree` 快照
+- 最后执行 `revert_audit`，再次导出确认 `Layer2SmokeSpacer` 已被移除，且 smoke 资产恢复到基线
+
+测试写入路径：
+
+- `/widget_tree`
+
+测试写入值（新增子控件的关键结构片段）：
+
+```json
+{
+  "name": "Layer2SmokeSpacer",
+  "class": "/Script/UMG.Spacer",
+  "label": "Layer2SmokeSpacer",
+  "visibility": "SelfHitTestInvisible",
+  "render_opacity": 1,
+  "is_variable": false,
+  "slot": {
+    "class": "/Script/UMG.OverlaySlot",
+    "properties": {
+      "Padding": {
+        "Left": 0,
+        "Top": 0,
+        "Right": 0,
+        "Bottom": 0
+      },
+      "HorizontalAlignment": "HAlign_Right",
+      "VerticalAlignment": "VAlign_Bottom"
+    }
+  },
+  "properties": {
+    "Size": {
+      "x": 12,
+      "y": 12
+    }
+  },
+  "children": [],
+  "named_slots": []
+}
+```
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /variables, /widget_tree, /graphs]`
+- `inspect_asset.declared_patch_roots = [/defaults, /variables, /widget_tree, /graphs]`
+- 根级 `dry_run=true` 时，`WidgetBlueprint patch dry-run planned 1 change(s).`
+- `dry_run.warnings = []`
+- 正式写回成功生成 `audit_id = 042fbb59-48a0-df7f-3239-c99b86ff0e64`
+- `apply_patch.warnings = []`
+- live apply 后再次导出结果：`widget_tree.root.children = [Container, Layer2SmokeSpacer]`
+- `get_audit(include_snapshots=true)` 返回 `active_changed_layers = [layer_2]`，且结构 diff 命中 `/widget_tree`
+- `revert_audit.success = true`
+- `revert_audit.warnings = []`
+- 回滚后的再次导出结果：`widget_tree.root.children = [Container]`
+
+结论：
+
+- `WidgetBlueprint` 的 formal Layer 2 contract 已正式收口为 exact `/widget_tree` 与 `/graphs/...`
+- 为保证 exact `/widget_tree` 的导出即回填稳定性，本轮同时修正了 `is_variable` 导出兼容、瞬态 `properties.Slot` 引用剔除，以及 preview/live 默认字段补齐导致的假阳性告警
+- `bindings` 与 `animations` 继续保留为深度导出只读摘要，不再作为当前正式 patch root
 
 ### 5.28 `export_asset_json + apply_patch + get_audit + revert_audit`：普通 Blueprint 写能力闭环验证
 
