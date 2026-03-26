@@ -362,8 +362,9 @@
 - 第 1 层真实内容：描述、值类型、玩家映射设置、已有 trigger/modifier 的普通参数值。
 - 第 2 层真实内容：Trigger 集合、Modifier 集合、顺序调整。
 - 第 3 层真实内容：运行时输入解析缓存、临时映射状态。
-- 截至 `2026-03-24` 的初始化状态：三层模型 `declared_only`，`declared_patch_roots` 为 `/defaults`、`/player_mappable_settings`、`/triggers`、`/modifiers`，`can_patch=false`。
-- 未初始化项与原因：这个资产其实非常适合先做 Layer 1/轻量 Layer 2，但目前还没有统一的输入资产 writer。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，其中 Layer 1 为 `active`、Layer 2 为 `active`、Layer 3 为 `blocked`，`can_patch=true`；`supported_patch_roots` 与 `declared_patch_roots` 都为 `/defaults`、`/player_mappable_settings`、`/triggers`、`/modifiers`。Layer 1 writer、exact `/triggers` 与 exact `/modifiers` Layer 2 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
+- 本轮真实烟测结果：对 `/Game/Variant_Combat/Input/Actions/IA_ChargedAttack` 完成了 exact `/triggers` 的 `inspect_asset -> export_asset_json -> apply_patch(dry_run=true) -> apply_patch -> get_audit(include_snapshots=true) -> revert_audit -> export_asset_json` 闭环；对 `/Game/Variant_SideScrolling/Input/Actions/IA_Drop` 完成了 exact `/modifiers` 的同链路闭环。正式写回后，`IA_ChargedAttack` 的 trigger 顺序从 `Pressed -> Released` 变为 `Released -> Pressed`，阈值变为 `0.6 / 0.35`；`IA_Drop` 的 dead zone 阈值变为 `Lower=0.15 / Upper=0.95`。`get_audit` 的 `active_changed_layers` 都稳定为 `[layer_2]`，`changed_paths` 分别为 `[/triggers]` 与 `[/modifiers]`，回滚后再次导出恢复基线。
+- 未初始化项与原因：exact `/triggers` 与 exact `/modifiers` 已进入正式 Layer 2 contract，当前按完整数组替换执行；每个条目必须提供稳定 `object_class`，`properties` 接受导出同形的 `name/value` 数组或对象映射。为避免后续返工，这两条 exact 结构根不能与 Layer 1 `/defaults/*`、`/player_mappable_settings/<field>`、`/triggers/<trigger>/properties/<field>`、`/modifiers/<modifier>/properties/<field>` 在同一次 `apply_patch` 中混发。
 
 ### `InputMappingContext`
 
@@ -458,7 +459,7 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`BlackboardData`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`、`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`InputAction`。
 - 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
@@ -493,6 +494,9 @@
 - `Material` Layer 2：exact `/graph/comments` 已接通并完成真实烟测闭环；表达式集合、图连线、函数调用拓扑与参数节点集合已统一收口为导出只读摘要，且 exact `/graph/comments` 必须与 Layer 1 路由分开发送。
 - `MaterialFunction` Layer 1：`/defaults/<field>`、`/interface/inputs/<input>/properties/<field>`、`/interface/outputs/<output>/properties/<field>`、`/graph/expressions/<expression>/properties/<field>`。
 - `MaterialFunction` Layer 2：exact `/graph/comments` 已接通并完成真实烟测闭环；参数定义集合、输入输出定义集合、函数表达式图拓扑与函数调用拓扑已统一收口为导出只读摘要，且 exact `/graph/comments` 必须与 Layer 1 路由分开发送。
+- `InputAction` Layer 1：`/defaults/*`、`/player_mappable_settings/<field>`、`/triggers/<trigger>/properties/<field>`、`/modifiers/<modifier>/properties/<field>`。
+- `InputAction` Layer 2：exact `/triggers`、exact `/modifiers` 已接通并完成真实烟测闭环；当前 contract 按完整数组替换执行，且必须与 Layer 1 路由分开发送。
+- `InputMappingContext` Layer 1：`/defaults/context_description`、`/defaults/registration_tracking_mode`、`/input_mode_filter/options`、`/mappings/<mapping>/display_name|display_category|setting_behavior`、`/mappings/<mapping>/player_mappable_settings/<field>`、`/mappings/<mapping>/triggers|modifiers/<entry>/properties/<field>`。
 - `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
 - `SkeletalMesh` Layer 1：`/bounds/positive_extension`、`/bounds/negative_extension`、`/bounds/physics_asset`、`/lods/<lod>/screen_size`、`/material_slots/<slot>/material`、`/sockets/<socket>/bone_name`、`/sockets/<socket>/force_always_animated`、`/sockets/<socket>/relative_transform/location|rotation|scale`。
 - `PhysicsAsset` Layer 1：`/bodies/<body>/consider_for_bounds`、`/bodies/<body>/double_sided_geometry`、`/bodies/<body>/simple_physical_material`、`/constraints/<constraint>/disable_collision`、`/constraints/<constraint>/linear_x_motion`、`/constraints/<constraint>/linear_y_motion`、`/constraints/<constraint>/linear_z_motion`、`/constraints/<constraint>/angular_swing1_motion`、`/constraints/<constraint>/angular_swing2_motion`、`/constraints/<constraint>/angular_twist_motion`。
@@ -510,8 +514,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；主线 declaration-only 收口资产已顺延到第七批与第八批：`InputAction`、`InputMappingContext`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`World`。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection` 与 `BlackboardData` 都已完成本轮正式收口，后续工作重点顺延到第七批 `InputAction`。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；主线 declaration-only 收口资产已顺延到第七批与第八批：`InputMappingContext`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`World`。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`AnimMontage`、`AnimSequence`、`BlendSpace`、`Skeleton`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData` 与 `InputAction` 都已完成本轮正式收口，后续工作重点顺延到第七批 `InputMappingContext`。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展
@@ -639,7 +643,7 @@
 - 全部目标资产都已经进入三层模型声明范围。
 - `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / BlackboardData / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter / NiagaraParameterCollection / Material / MaterialFunction / AnimMontage / AnimSequence / BlendSpace / Skeleton / CurveFloat / CurveLinearColor / MaterialParameterCollection` 等资产都已进入“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection` 与 `BlackboardData` 都已完成正式收口，当前顺延到第七批 `InputAction`，随后继续推进 `InputMappingContext` 与第八批网格/物理/世界类结构面。
+- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段；`NiagaraParameterCollection`、`Material`、`MaterialFunction`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`BlackboardData` 与 `InputAction` 都已完成正式收口，当前顺延到第七批 `InputMappingContext`，随后继续推进第八批网格/物理/世界类结构面。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

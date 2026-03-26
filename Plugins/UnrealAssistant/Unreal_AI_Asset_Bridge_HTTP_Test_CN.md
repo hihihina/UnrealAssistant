@@ -163,6 +163,7 @@
 | TC-056 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 CurveLinearColor Layer 2 exact `/curves/r|g|b|a` 写能力闭环，并记录回滚兼容、浮点语义对齐与 Layer 1 混发拒绝 | 通过 |
 | TC-057 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 MaterialParameterCollection Layer 2 exact `/parameters` 写能力闭环，并记录浮点语义对齐与 Layer 1 混发拒绝 | 通过 |
 | TC-058 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 BlackboardData Layer 2 exact `/keys` 写能力闭环，并记录 `/parent/asset_path` declaration-only 与 Layer 1 混发拒绝 | 通过 |
+| TC-059 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 InputAction Layer 2 exact `/triggers`、exact `/modifiers` 写能力闭环，并记录与 Layer 1 路由混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -3426,3 +3427,63 @@ Invoke-RestMethod -Method Post `
 - `BlackboardData` 当前正式收口的 Layer 2 contract 是 exact `/keys`；当前 contract 按完整 key 数组替换执行
 - `/parent/asset_path` 继续保持 declaration-only，后续需要单独的父表继承切换策略
 - exact `/keys` 必须与 Layer 1 `/keys/<key>/...` 分开发送，混发会被显式拒绝
+
+### 5.35T `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`InputAction` Layer 2 exact `/triggers`、exact `/modifiers` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/Variant_Combat/Input/Actions/IA_ChargedAttack`（exact `/triggers`）
+- `/Game/Variant_SideScrolling/Input/Actions/IA_Drop`（exact `/modifiers`）
+
+测试写入路径：
+
+- exact `/triggers`
+- exact `/modifiers`
+
+测试目的：
+
+- 完成 `InputAction` Layer 2 contract 的正式结构写回路由，并验证 exact `/triggers` 与 exact `/modifiers` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `InputAction` 的 Layer 2 contract 收口为“exact `/triggers|/modifiers` 可执行，且与 Layer 1 路由严格分开发送”
+
+执行步骤：
+
+- 扩展 `InputAction` 三层模型与 writer：将 Layer 2 从 declaration-only 提升为 `active`，并把 active routes 收口为 exact `/triggers` 与 exact `/modifiers`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen`
+- 对两个项目内真实 `InputAction` 样本执行 `inspect_asset` 与 `export_asset_json`，记录基线 trigger/modifier 集合
+- 先分别执行 exact `/triggers` 与 exact `/modifiers` 的 `apply_patch(dry_run=true)`，确认 preview diff 稳定落在 `layer_2` 且 dry-run 不改 live
+- 再分别执行正式 `apply_patch`，随后分别执行 `get_audit(include_snapshots=true)` 验证按层摘要
+- 分别执行 `revert_audit` 并再次导出，确认两个资产都恢复到基线
+- 额外补一条混发拒绝验证：在同一次 `apply_patch` 中同时提交 exact `/triggers` 与 Layer 1 `/triggers/0/properties/ActuationThreshold`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /player_mappable_settings, /triggers, /modifiers]`
+- `inspect_asset.declared_patch_roots = [/defaults, /player_mappable_settings, /triggers, /modifiers]`
+- `inspect_asset.three_layer_model.layers[layer_2].status = active`
+- `inspect_asset.three_layer_model.layers[layer_2].active_route_patterns = [/triggers, /modifiers]`
+- `IA_ChargedAttack` 基线：`triggers = [Pressed(0.5), Released(0.5)]`
+- exact `/triggers`：`dry_run.success = true`、`warnings = []`、`planned_change_count = 1`、`preview_diff.changes[0].path = /triggers`、`layer_id = layer_2`
+- exact `/triggers` dry-run 后导出确认 live 未变：仍为 `Pressed(0.5), Released(0.5)`
+- exact `/triggers` 正式写回：`apply_patch.success = true`、`warnings = []`、`audit_id = b9974787-4906-5f45-0810-edad35eda0b0`
+- exact `/triggers` 写回后：`triggers = [Released(0.6), Pressed(0.35)]`
+- `get_audit`（triggers）：`active_changed_layers = [layer_2]`、`changed_paths = [/triggers]`
+- `revert_audit`（triggers）后导出恢复基线：`Pressed(0.5), Released(0.5)`
+- `IA_Drop` 基线：`modifiers = [DeadZone(Lower=0.2, Upper=1.0, Type=Axial)]`
+- exact `/modifiers`：`dry_run.success = true`、`warnings = []`、`planned_change_count = 1`、`preview_diff.changes[0].path = /modifiers`、`layer_id = layer_2`
+- exact `/modifiers` dry-run 后导出确认 live 未变：仍为 `Lower=0.2, Upper=1.0, Type=Axial`
+- exact `/modifiers` 正式写回：`apply_patch.success = true`、`warnings = []`、`audit_id = c8ecc6d4-4f48-c36a-26e8-b7b0cf3274cf`
+- exact `/modifiers` 写回后：`DeadZone(Lower=0.15, Upper=0.95, Type=Axial)`
+- `get_audit`（modifiers）：`active_changed_layers = [layer_2]`、`changed_paths = [/modifiers]`
+- `revert_audit`（modifiers）后导出恢复基线：`Lower=0.2, Upper=1.0, Type=Axial`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/triggers` 与 exact `/modifiers` 都已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`InputAction` 已从“Layer 1 可执行”推进到“Layer 2 active”
+- `InputAction` 当前正式收口的 Layer 2 contract 是 exact `/triggers|/modifiers`，按完整数组替换执行
+- exact `/triggers|/modifiers` 必须与 Layer 1 `/defaults/*`、`/player_mappable_settings/<field>`、`/triggers/<trigger>/properties/<field>`、`/modifiers/<modifier>/properties/<field>` 分开发送，混发会被显式拒绝

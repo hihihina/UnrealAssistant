@@ -150,7 +150,7 @@
 - 已完成编译、dry-run、真实 apply、导出复查、审计查询、revert 回滚烟测。
 - 已验证 `/Game/Characters/Mannequins/Anims/Unarmed/ABP_Unarmed` 上 `/defaults/warn_about_blueprint_usage` 与 `/graphs/function_graphs/d51f62ac-480e-9259-cf52-ee913cdba90d/nodes/22592943-4d10-4421-14b9-619bce666a10/properties/Tag` 的 live 写入与回滚。
 - 本轮同时把共享图节点属性 writer 改成在 live apply 时补走 `PreEditChange/PostEditChangeProperty`，因此 `AnimGraphNode_Slot.Tag` 这类需要刷新 `AnimBlueprintExtension` 的属性不再出现“导出能看到、真实 apply 编译崩溃”的错位。
-- 2026-03-24 `InputAction` 已完成 Layer 1 收口。
+- 2026-03-24 `InputAction` 已完成 Layer 1 收口；`2026-03-26` 起 exact `/triggers` 与 exact `/modifiers` 也已完成 Layer 2 收口并进入 active。
 - 已激活路由：
   `/defaults/action_description`
   `/defaults/value_type`
@@ -163,7 +163,7 @@
   `/triggers/<trigger>/properties/<field>`
   `/modifiers/<modifier>/properties/<field>`
 - 已完成编译、正确协议格式下的 dry-run、真实 apply、审计查询、revert 回滚烟测。
-- 项目内 `InputAction` 资产当前没有正向 `modifier` 和 `player_mappable_settings` live 样本，因此这两组路由已完成代码接入和能力声明对齐，但当前只能通过实现检查与缺样本限制说明来覆盖，尚未做项目内正向写入烟测。
+- `2026-03-26` 已完成 InputAction Layer 2 真实烟测闭环：`/Game/Variant_Combat/Input/Actions/IA_ChargedAttack` 覆盖 exact `/triggers`，`/Game/Variant_SideScrolling/Input/Actions/IA_Drop` 覆盖 exact `/modifiers`，并额外验证 exact 结构根与 Layer 1 路由混发会显式返回 `INVALID_REQUEST`。
 - 2026-03-24 `World` 已完成 Layer 1 收口。
 - 已激活路由：
   `/world_settings/world_to_meters`
@@ -302,7 +302,7 @@
 
 **A 类：Layer 1 基本成型，后续不用从头重做**
 
--  InputAction：Layer 1 已完成收口，defaults、existing trigger/modifier property、existing player_mappable_settings field 路由均已接入 writer；后续主要进入下一个资产类型。
+-  InputAction：Layer 1 已完成收口，defaults、existing trigger/modifier property、existing player_mappable_settings field 路由均已接入 writer；随后 exact `/triggers` 与 exact `/modifiers` 也已在 Layer 2 正式收口并完成真实烟测闭环，因此不需要回头重做现有 Layer 1。
 -  MaterialInstance bde9b2d：Layer 1 已可写，且没有独立 Layer 2，后续主要是补边角和增强审计。
 -  Texture2D 2ffaa34：Layer 1 已可写，且没有独立 Layer 2，属于比较完整的属性型闭环。
 -  TextureRenderTarget2D：Layer 1 已完成收口，`/defaults` 与 `/sampling` 下的安全路由已接入 writer，并已完成 inspect、dry-run、真实 apply、审计查询与 revert 烟测；当前不需要再回头重做现有 Layer 1。

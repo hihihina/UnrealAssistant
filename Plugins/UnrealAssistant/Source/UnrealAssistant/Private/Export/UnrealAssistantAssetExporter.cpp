@@ -2307,7 +2307,7 @@ namespace
 					TEXT("InputAction now has live defaults, player-mappable settings, and existing trigger/modifier property layer-1 writers. Structural trigger/modifier array edits remain declaration-only.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("active"),
 					{
 						TEXT("trigger collections"),
 						TEXT("modifier collections"),
@@ -2317,8 +2317,11 @@ namespace
 						TEXT("/triggers"),
 						TEXT("/modifiers")
 					},
-					{},
-					TEXT("InputAction structural edits remain declaration-only.")
+					{
+						TEXT("/triggers"),
+						TEXT("/modifiers")
+					},
+					TEXT("InputAction Layer 2 now executes exact /triggers and exact /modifiers full-array replacements. These exact structure routes must be sent separately from Layer 1 /defaults, /player_mappable_settings, and /triggers|/modifiers property routes.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2326,7 +2329,7 @@ namespace
 						TEXT("temporary mapping state")
 					})
 			},
-			TEXT("InputAction now has executable layer-1 writers for defaults, existing player-mappable settings fields, and existing trigger/modifier properties while structural edits remain declaration-only.")
+			TEXT("InputAction now has executable layer-1 writers for defaults, existing player-mappable settings fields, and existing trigger/modifier properties, plus executable exact /triggers and exact /modifiers layer-2 structure writers.")
 		);
 	}
 

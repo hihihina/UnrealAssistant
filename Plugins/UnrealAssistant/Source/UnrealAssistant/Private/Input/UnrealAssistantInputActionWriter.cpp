@@ -1,9 +1,12 @@
 #include "Input/UnrealAssistantInputActionWriter.h"
 
+#include "Algo/Sort.h"
 #include "AssetRegistry/AssetData.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "InputAction.h"
+#include "InputModifiers.h"
+#include "InputTriggers.h"
 #include "JsonObjectConverter.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "PlayerMappableKeySettings.h"
@@ -13,6 +16,7 @@
 namespace
 {
 	constexpr const TCHAR* InputActionPatchHint = TEXT("Use export_asset_json first to inspect writable InputAction routes.");
+	constexpr const TCHAR* InputActionStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /triggers or /modifiers block. Do not mix these exact Layer 2 structure routes with InputAction Layer 1 /defaults|/player_mappable_settings|/triggers/<trigger>/properties/<field>|/modifiers/<modifier>/properties/<field> routes.");
 
 	enum class EInputActionFieldKind : uint8
 	{
@@ -33,10 +37,36 @@ namespace
 		Modifier
 	};
 
+	enum class EInputActionStructureKind : uint8
+	{
+		Triggers,
+		Modifiers
+	};
+
 	struct FInputActionRouteSpec
 	{
 		const TCHAR* Path;
 		EInputActionFieldKind FieldKind;
+	};
+
+	struct FInputActionStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* RootField;
+		EInputActionStructureKind Kind;
+	};
+
+	struct FInputActionStructurePropertySpec
+	{
+		FString PropertyName;
+		TSharedPtr<FJsonValue> CanonicalValue;
+	};
+
+	struct FInputActionStructureEntryDefinition
+	{
+		UClass* EntryClass = nullptr;
+		FString EntryClassPath;
+		TArray<FInputActionStructurePropertySpec> PropertySpecs;
 	};
 
 	struct FResolvedInputActionReflectedBinding
@@ -65,6 +95,14 @@ namespace
 		}
 	};
 
+	struct FUnrealAssistantInputActionStructureStep
+	{
+		const FInputActionStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FInputActionStructureEntryDefinition> Entries;
+	};
+
 	struct FDesiredInputActionState
 	{
 		FString ActionDescription;
@@ -84,6 +122,11 @@ namespace
 		{ TEXT("/defaults/consume_input"), EInputActionFieldKind::ConsumeInput },
 		{ TEXT("/defaults/consumes_action_and_axis_mappings"), EInputActionFieldKind::ConsumesActionAndAxisMappings },
 		{ TEXT("/defaults/reserve_all_mappings"), EInputActionFieldKind::ReserveAllMappings }
+	};
+
+	const FInputActionStructureRouteSpec InputActionStructureRouteSpecs[] = {
+		{ TEXT("/triggers"), TEXT("triggers"), EInputActionStructureKind::Triggers },
+		{ TEXT("/modifiers"), TEXT("modifiers"), EInputActionStructureKind::Modifiers }
 	};
 
 	FString NormalizePatchPath(const FString& Path)
@@ -109,6 +152,20 @@ namespace
 	{
 		const FString NormalizedPath = NormalizePatchPath(Path);
 		for (const FInputActionRouteSpec& Spec : InputActionRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
+	const FInputActionStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FInputActionStructureRouteSpec& Spec : InputActionStructureRouteSpecs)
 		{
 			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
 			{
@@ -285,6 +342,23 @@ namespace
 
 		const TSharedPtr<FJsonValue>* Value = PropertyEntry->Values.Find(TEXT("value"));
 		return Value != nullptr ? UnrealAssistant::Patching::CloneJsonValue(*Value) : MakeShared<FJsonValueNull>();
+	}
+
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const FInputActionStructureRouteSpec& Spec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = Snapshot->Values.Find(Spec.RootField))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
 	}
 
 	bool TryReadBool(const TSharedPtr<FJsonValue>& Value, bool& OutBool)
@@ -894,6 +968,571 @@ namespace
 		return true;
 	}
 
+	void SortStructurePropertySpecs(TArray<FInputActionStructurePropertySpec>& PropertySpecs)
+	{
+		Algo::Sort(PropertySpecs, [](const FInputActionStructurePropertySpec& Left, const FInputActionStructurePropertySpec& Right)
+		{
+			return Left.PropertyName.Compare(Right.PropertyName, ESearchCase::IgnoreCase) < 0;
+		});
+	}
+
+	bool AreStructurePropertySpecsEquivalent(
+		const TArray<FInputActionStructurePropertySpec>& Left,
+		const TArray<FInputActionStructurePropertySpec>& Right)
+	{
+		if (Left.Num() != Right.Num())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < Left.Num(); ++Index)
+		{
+			const FInputActionStructurePropertySpec& LeftSpec = Left[Index];
+			const FInputActionStructurePropertySpec& RightSpec = Right[Index];
+			if (!LeftSpec.PropertyName.Equals(RightSpec.PropertyName, ESearchCase::IgnoreCase) ||
+				!UnrealAssistant::Patching::AreJsonValuesEqual(LeftSpec.CanonicalValue, RightSpec.CanonicalValue))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool AreStructureEntryDefinitionsEquivalent(
+		const TArray<FInputActionStructureEntryDefinition>& Left,
+		const TArray<FInputActionStructureEntryDefinition>& Right)
+	{
+		if (Left.Num() != Right.Num())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < Left.Num(); ++Index)
+		{
+			const FInputActionStructureEntryDefinition& LeftEntry = Left[Index];
+			const FInputActionStructureEntryDefinition& RightEntry = Right[Index];
+			if (!LeftEntry.EntryClassPath.Equals(RightEntry.EntryClassPath, ESearchCase::IgnoreCase) ||
+				!AreStructurePropertySpecsEquivalent(LeftEntry.PropertySpecs, RightEntry.PropertySpecs))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool TryResolveStructureEntryClass(
+		const FString& InputClassPath,
+		const FInputActionStructureRouteSpec& RouteSpec,
+		UClass*& OutClass,
+		FString& OutReason)
+	{
+		OutClass = nullptr;
+
+		FString ClassPath = InputClassPath;
+		ClassPath.TrimStartAndEndInline();
+		if (ClassPath.IsEmpty())
+		{
+			OutReason = FString::Printf(TEXT("InputAction exact %s requires each entry to include a non-empty object_class."), RouteSpec.Path);
+			return false;
+		}
+
+		UClass* LoadedClass = FindObject<UClass>(nullptr, *ClassPath);
+		if (LoadedClass == nullptr)
+		{
+			LoadedClass = LoadObject<UClass>(nullptr, *ClassPath);
+		}
+
+		if (LoadedClass == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("InputAction exact %s could not load object_class '%s'."), RouteSpec.Path, *ClassPath);
+			return false;
+		}
+
+		const UClass* RequiredBaseClass = RouteSpec.Kind == EInputActionStructureKind::Triggers
+			? UInputTrigger::StaticClass()
+			: UInputModifier::StaticClass();
+		const TCHAR* RequiredBaseClassName = RouteSpec.Kind == EInputActionStructureKind::Triggers
+			? TEXT("UInputTrigger")
+			: TEXT("UInputModifier");
+		if (!LoadedClass->IsChildOf(RequiredBaseClass))
+		{
+			OutReason = FString::Printf(TEXT("InputAction exact %s object_class '%s' is not derived from %s."), RouteSpec.Path, *ClassPath, RequiredBaseClassName);
+			return false;
+		}
+
+		if (LoadedClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+		{
+			OutReason = FString::Printf(TEXT("InputAction exact %s object_class '%s' is abstract or deprecated and cannot be instantiated."), RouteSpec.Path, *ClassPath);
+			return false;
+		}
+
+		OutClass = LoadedClass;
+		return true;
+	}
+
+	bool TryBuildStructurePropertySpecsFromArray(
+		UClass* EntryClass,
+		const TArray<TSharedPtr<FJsonValue>>& PropertiesArray,
+		TArray<FInputActionStructurePropertySpec>& OutPropertySpecs,
+		FString& OutReason)
+	{
+		OutPropertySpecs.Reset();
+
+		if (EntryClass == nullptr)
+		{
+			OutReason = TEXT("InputAction structure entry class is null.");
+			return false;
+		}
+
+		UObject* TemplateObject = EntryClass->GetDefaultObject();
+		if (TemplateObject == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Class '%s' has no default object."), *EntryClass->GetPathName());
+			return false;
+		}
+
+		TSet<FString> SeenPropertyNames;
+		for (int32 PropertyIndex = 0; PropertyIndex < PropertiesArray.Num(); ++PropertyIndex)
+		{
+			const TSharedPtr<FJsonValue>& PropertyValue = PropertiesArray[PropertyIndex];
+			if (!PropertyValue.IsValid() || PropertyValue->Type != EJson::Object)
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property entry at index %d must be an object with name and value."), PropertyIndex);
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> PropertyObject = PropertyValue->AsObject();
+			if (!PropertyObject.IsValid())
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property entry at index %d is invalid."), PropertyIndex);
+				return false;
+			}
+
+			FString PropertyName;
+			if (!PropertyObject->TryGetStringField(TEXT("name"), PropertyName))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property entry at index %d is missing name."), PropertyIndex);
+				return false;
+			}
+			PropertyName.TrimStartAndEndInline();
+			if (PropertyName.IsEmpty())
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property entry at index %d has an empty name."), PropertyIndex);
+				return false;
+			}
+
+			const FString PropertyNameKey = PropertyName.ToLower();
+			if (SeenPropertyNames.Contains(PropertyNameKey))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' is duplicated."), *PropertyName);
+				return false;
+			}
+			SeenPropertyNames.Add(PropertyNameKey);
+
+			const TSharedPtr<FJsonValue>* Value = PropertyObject->Values.Find(TEXT("value"));
+			if (Value == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' is missing value."), *PropertyName);
+				return false;
+			}
+
+			FProperty* Property = nullptr;
+			if (!TryResolvePropertyBinding(TemplateObject, PropertyName, Property, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' is invalid. %s"), *PropertyName, *OutReason);
+				return false;
+			}
+
+			TSharedPtr<FJsonValue> CanonicalValue;
+			if (!TryCanonicalizeReflectedPropertyValue(Property, *Value, CanonicalValue, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' has an invalid value. %s"), *PropertyName, *OutReason);
+				return false;
+			}
+
+			FInputActionStructurePropertySpec& PropertySpec = OutPropertySpecs.AddDefaulted_GetRef();
+			PropertySpec.PropertyName = PropertyName;
+			PropertySpec.CanonicalValue = CanonicalValue;
+		}
+
+		SortStructurePropertySpecs(OutPropertySpecs);
+		return true;
+	}
+
+	bool TryBuildStructurePropertySpecsFromObject(
+		UClass* EntryClass,
+		const TSharedPtr<FJsonObject>& PropertiesObject,
+		TArray<FInputActionStructurePropertySpec>& OutPropertySpecs,
+		FString& OutReason)
+	{
+		OutPropertySpecs.Reset();
+
+		if (EntryClass == nullptr)
+		{
+			OutReason = TEXT("InputAction structure entry class is null.");
+			return false;
+		}
+
+		if (!PropertiesObject.IsValid())
+		{
+			OutReason = TEXT("InputAction structure properties object is invalid.");
+			return false;
+		}
+
+		UObject* TemplateObject = EntryClass->GetDefaultObject();
+		if (TemplateObject == nullptr)
+		{
+			OutReason = FString::Printf(TEXT("Class '%s' has no default object."), *EntryClass->GetPathName());
+			return false;
+		}
+
+		TSet<FString> SeenPropertyNames;
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& Entry : PropertiesObject->Values)
+		{
+			FString PropertyName = Entry.Key;
+			PropertyName.TrimStartAndEndInline();
+			if (PropertyName.IsEmpty())
+			{
+				OutReason = TEXT("InputAction structure properties include an empty property name.");
+				return false;
+			}
+
+			const FString PropertyNameKey = PropertyName.ToLower();
+			if (SeenPropertyNames.Contains(PropertyNameKey))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' is duplicated."), *PropertyName);
+				return false;
+			}
+			SeenPropertyNames.Add(PropertyNameKey);
+
+			FProperty* Property = nullptr;
+			if (!TryResolvePropertyBinding(TemplateObject, PropertyName, Property, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' is invalid. %s"), *PropertyName, *OutReason);
+				return false;
+			}
+
+			TSharedPtr<FJsonValue> CanonicalValue;
+			if (!TryCanonicalizeReflectedPropertyValue(Property, Entry.Value, CanonicalValue, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' has an invalid value. %s"), *PropertyName, *OutReason);
+				return false;
+			}
+
+			FInputActionStructurePropertySpec& PropertySpec = OutPropertySpecs.AddDefaulted_GetRef();
+			PropertySpec.PropertyName = PropertyName;
+			PropertySpec.CanonicalValue = CanonicalValue;
+		}
+
+		SortStructurePropertySpecs(OutPropertySpecs);
+		return true;
+	}
+
+	bool TryBuildStructurePropertySpecs(
+		UClass* EntryClass,
+		const TSharedPtr<FJsonValue>& PropertiesValue,
+		TArray<FInputActionStructurePropertySpec>& OutPropertySpecs,
+		FString& OutReason)
+	{
+		OutPropertySpecs.Reset();
+		if (!PropertiesValue.IsValid() || PropertiesValue->Type == EJson::Null || PropertiesValue->Type == EJson::None)
+		{
+			return true;
+		}
+
+		if (PropertiesValue->Type == EJson::Array)
+		{
+			return TryBuildStructurePropertySpecsFromArray(EntryClass, PropertiesValue->AsArray(), OutPropertySpecs, OutReason);
+		}
+
+		if (PropertiesValue->Type == EJson::Object)
+		{
+			return TryBuildStructurePropertySpecsFromObject(EntryClass, PropertiesValue->AsObject(), OutPropertySpecs, OutReason);
+		}
+
+		OutReason = TEXT("InputAction structure entry properties must be an array or object.");
+		return false;
+	}
+
+	bool TryBuildStructureEntryDefinition(
+		const TSharedPtr<FJsonObject>& EntryObject,
+		const FInputActionStructureRouteSpec& RouteSpec,
+		FInputActionStructureEntryDefinition& OutDefinition,
+		FString& OutReason)
+	{
+		OutDefinition = {};
+		if (!EntryObject.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("InputAction exact %s entry must be an object."), RouteSpec.Path);
+			return false;
+		}
+
+		if (!EntryObject->TryGetStringField(TEXT("object_class"), OutDefinition.EntryClassPath))
+		{
+			OutReason = FString::Printf(TEXT("InputAction exact %s requires each entry to include object_class."), RouteSpec.Path);
+			return false;
+		}
+
+		if (!TryResolveStructureEntryClass(OutDefinition.EntryClassPath, RouteSpec, OutDefinition.EntryClass, OutReason))
+		{
+			return false;
+		}
+		OutDefinition.EntryClassPath = OutDefinition.EntryClass->GetPathName();
+
+		const TSharedPtr<FJsonValue>* PropertiesValue = EntryObject->Values.Find(TEXT("properties"));
+		if (PropertiesValue != nullptr)
+		{
+			if (!TryBuildStructurePropertySpecs(OutDefinition.EntryClass, *PropertiesValue, OutDefinition.PropertySpecs, OutReason))
+			{
+				return false;
+			}
+		}
+		else
+		{
+			OutDefinition.PropertySpecs.Reset();
+		}
+
+		return true;
+	}
+
+	bool TryBuildStructureEntryDefinitionsFromValue(
+		const TSharedPtr<FJsonValue>& InputValue,
+		const FInputActionStructureRouteSpec& RouteSpec,
+		TArray<FInputActionStructureEntryDefinition>& OutDefinitions,
+		FString& OutReason)
+	{
+		OutDefinitions.Reset();
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+		{
+			OutReason = FString::Printf(TEXT("InputAction exact %s requires an array value."), RouteSpec.Path);
+			return false;
+		}
+
+		const TArray<TSharedPtr<FJsonValue>>& EntryValues = InputValue->AsArray();
+		OutDefinitions.Reserve(EntryValues.Num());
+		for (int32 EntryIndex = 0; EntryIndex < EntryValues.Num(); ++EntryIndex)
+		{
+			const TSharedPtr<FJsonValue>& EntryValue = EntryValues[EntryIndex];
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = FString::Printf(TEXT("InputAction exact %s entry at index %d must be an object."), RouteSpec.Path, EntryIndex);
+				return false;
+			}
+
+			FInputActionStructureEntryDefinition Definition;
+			if (!TryBuildStructureEntryDefinition(EntryValue->AsObject(), RouteSpec, Definition, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("InputAction exact %s entry at index %d is invalid. %s"), RouteSpec.Path, EntryIndex, *OutReason);
+				return false;
+			}
+
+			OutDefinitions.Add(MoveTemp(Definition));
+		}
+
+		return true;
+	}
+
+	bool TryReadStructureEntryDefinitionsFromSnapshotValue(
+		const TSharedPtr<FJsonValue>& SnapshotValue,
+		const FInputActionStructureRouteSpec& RouteSpec,
+		TArray<FInputActionStructureEntryDefinition>& OutDefinitions)
+	{
+		OutDefinitions.Reset();
+		if (!SnapshotValue.IsValid() || SnapshotValue->Type == EJson::Null || SnapshotValue->Type == EJson::None)
+		{
+			return true;
+		}
+
+		FString ParseReason;
+		return TryBuildStructureEntryDefinitionsFromValue(SnapshotValue, RouteSpec, OutDefinitions, ParseReason);
+	}
+
+	TSharedPtr<FJsonValue> MakeStructureEntryArrayJsonValue(const TArray<FInputActionStructureEntryDefinition>& Definitions)
+	{
+		TArray<TSharedPtr<FJsonValue>> EntryValues;
+		EntryValues.Reserve(Definitions.Num());
+		for (int32 EntryIndex = 0; EntryIndex < Definitions.Num(); ++EntryIndex)
+		{
+			const FInputActionStructureEntryDefinition& Definition = Definitions[EntryIndex];
+			TSharedPtr<FJsonObject> EntryObject = MakeShared<FJsonObject>();
+			EntryObject->SetNumberField(TEXT("index"), EntryIndex);
+			EntryObject->SetStringField(TEXT("object_class"), Definition.EntryClassPath);
+
+			TArray<TSharedPtr<FJsonValue>> PropertyValues;
+			PropertyValues.Reserve(Definition.PropertySpecs.Num());
+			for (const FInputActionStructurePropertySpec& PropertySpec : Definition.PropertySpecs)
+			{
+				TSharedPtr<FJsonObject> PropertyObject = MakeShared<FJsonObject>();
+				PropertyObject->SetStringField(TEXT("name"), PropertySpec.PropertyName);
+				PropertyObject->SetField(TEXT("value"), UnrealAssistant::Patching::CloneJsonValue(PropertySpec.CanonicalValue));
+				PropertyValues.Add(MakeShared<FJsonValueObject>(PropertyObject));
+			}
+
+			EntryObject->SetArrayField(TEXT("properties"), PropertyValues);
+			EntryValues.Add(MakeShared<FJsonValueObject>(EntryObject));
+		}
+
+		return MakeShared<FJsonValueArray>(EntryValues);
+	}
+
+	void BuildStructureDiffFromSteps(
+		const TArray<FUnrealAssistantInputActionStructureStep>& Steps,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		for (const FUnrealAssistantInputActionStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr ||
+				UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				continue;
+			}
+
+			FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+			Change.Op = TEXT("replace");
+			Change.Path = Step.RouteSpec->Path;
+			Change.Before = UnrealAssistant::Patching::CloneJsonValue(Step.OldValue);
+			Change.After = UnrealAssistant::Patching::CloneJsonValue(Step.NewValue);
+		}
+	}
+
+	bool TryGenerateStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantInputActionStructureStep>& Steps,
+		TSharedPtr<FJsonObject>& OutPreviewSnapshot,
+		FString& OutReason)
+	{
+		OutPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(BeforeSnapshot);
+		if (!OutPreviewSnapshot.IsValid())
+		{
+			OutReason = TEXT("InputAction structure preview snapshot is invalid.");
+			return false;
+		}
+
+		for (const FUnrealAssistantInputActionStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				OutReason = TEXT("InputAction structure preview step is missing route metadata.");
+				return false;
+			}
+
+			OutPreviewSnapshot->SetField(Step.RouteSpec->RootField, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+		}
+
+		return true;
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TArray<FUnrealAssistantInputActionStructureStep>& Steps)
+	{
+		for (const FUnrealAssistantInputActionStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue> CurrentValue = GetCurrentStructureValue(Snapshot, *Step.RouteSpec);
+			TArray<FInputActionStructureEntryDefinition> CurrentDefinitions;
+			if (!TryReadStructureEntryDefinitionsFromSnapshotValue(CurrentValue, *Step.RouteSpec, CurrentDefinitions))
+			{
+				return false;
+			}
+
+			if (!AreStructureEntryDefinitionsEquivalent(CurrentDefinitions, Step.Entries))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantInputActionStructureStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		TSet<FString> SeenPaths;
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("InputAction structure route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					InputActionStructurePatchHint));
+				return false;
+			}
+
+			const FString NormalizedPath = NormalizePatchPath(Operation.Path);
+			if (SeenPaths.Contains(NormalizedPath))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_REQUEST"),
+					FString::Printf(TEXT("InputAction structure patch path '%s' appears multiple times in one request."), *NormalizedPath),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					InputActionStructurePatchHint));
+				return false;
+			}
+			SeenPaths.Add(NormalizedPath);
+
+			const FInputActionStructureRouteSpec* RouteSpec = FindStructureRouteSpec(NormalizedPath);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					TEXT("InputAction structure routes currently support only exact /triggers and exact /modifiers."),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					InputActionStructurePatchHint));
+				return false;
+			}
+
+			FUnrealAssistantInputActionStructureStep& Step = OutSteps.AddDefaulted_GetRef();
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString ParseReason;
+			if (!TryBuildStructureEntryDefinitionsFromValue(Operation.Value, *RouteSpec, Step.Entries, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_VALUE"),
+					ParseReason,
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					InputActionStructurePatchHint));
+				return false;
+			}
+			Step.NewValue = MakeStructureEntryArrayJsonValue(Step.Entries);
+
+			TArray<FInputActionStructureEntryDefinition> CurrentDefinitions;
+			if (TryReadStructureEntryDefinitionsFromSnapshotValue(Step.OldValue, *RouteSpec, CurrentDefinitions) &&
+				AreStructureEntryDefinitionsEquivalent(CurrentDefinitions, Step.Entries))
+			{
+				OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current InputAction structure block and was skipped."), RouteSpec->Path));
+				OutSteps.Pop();
+				continue;
+			}
+		}
+
+		return true;
+	}
+
 	bool TryApplyPreviewReflectedValue(
 		const TSharedPtr<FJsonObject>& PreviewSnapshot,
 		const FResolvedInputActionReflectedBinding& Binding,
@@ -1336,6 +1975,142 @@ namespace
 		return false;
 	}
 
+	bool TryApplyStructurePropertySpecs(
+		UObject* TargetObject,
+		const TArray<FInputActionStructurePropertySpec>& PropertySpecs,
+		FString& OutReason)
+	{
+		if (TargetObject == nullptr)
+		{
+			OutReason = TEXT("InputAction structure target object is null.");
+			return false;
+		}
+
+		TargetObject->Modify();
+		for (const FInputActionStructurePropertySpec& PropertySpec : PropertySpecs)
+		{
+			FProperty* Property = nullptr;
+			if (!TryResolvePropertyBinding(TargetObject, PropertySpec.PropertyName, Property, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("InputAction structure property '%s' is invalid. %s"), *PropertySpec.PropertyName, *OutReason);
+				return false;
+			}
+
+			FPropertyChangedEvent PropertyChangedEvent(Property, EPropertyChangeType::ValueSet);
+			TargetObject->PreEditChange(Property);
+
+			void* ValuePtr = Property->ContainerPtrToValuePtr<void>(TargetObject);
+			if (!TryApplyReflectedPropertyValue(Property, ValuePtr, PropertySpec.CanonicalValue, OutReason))
+			{
+				OutReason = FString::Printf(TEXT("Unable to apply InputAction structure property '%s'. %s"), *PropertySpec.PropertyName, *OutReason);
+				return false;
+			}
+
+			TargetObject->PostEditChangeProperty(PropertyChangedEvent);
+		}
+
+		return true;
+	}
+
+	bool TryApplyStructureSteps(
+		UInputAction* InputAction,
+		const TArray<FUnrealAssistantInputActionStructureStep>& StructureSteps,
+		FString& OutReason)
+	{
+		if (InputAction == nullptr)
+		{
+			OutReason = TEXT("InputAction is null.");
+			return false;
+		}
+
+		InputAction->Modify();
+		InputAction->PreEditChange(nullptr);
+
+		for (const FUnrealAssistantInputActionStructureStep& Step : StructureSteps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				OutReason = TEXT("InputAction structure step is missing route metadata.");
+				return false;
+			}
+
+			switch (Step.RouteSpec->Kind)
+			{
+			case EInputActionStructureKind::Triggers:
+			{
+				TArray<TObjectPtr<UInputTrigger>> NewTriggers;
+				NewTriggers.Reserve(Step.Entries.Num());
+				for (const FInputActionStructureEntryDefinition& Entry : Step.Entries)
+				{
+					if (Entry.EntryClass == nullptr || !Entry.EntryClass->IsChildOf(UInputTrigger::StaticClass()))
+					{
+						OutReason = FString::Printf(TEXT("InputAction exact /triggers entry class '%s' is invalid."), *Entry.EntryClassPath);
+						return false;
+					}
+
+					UInputTrigger* Trigger = NewObject<UInputTrigger>(InputAction, Entry.EntryClass, NAME_None, RF_Transactional);
+					if (Trigger == nullptr)
+					{
+						OutReason = FString::Printf(TEXT("Failed to create trigger object of class '%s'."), *Entry.EntryClassPath);
+						return false;
+					}
+
+					if (!TryApplyStructurePropertySpecs(Trigger, Entry.PropertySpecs, OutReason))
+					{
+						OutReason = FString::Printf(TEXT("InputAction exact /triggers apply failed for class '%s'. %s"), *Entry.EntryClassPath, *OutReason);
+						return false;
+					}
+
+					NewTriggers.Add(Trigger);
+				}
+
+				InputAction->Triggers = MoveTemp(NewTriggers);
+				break;
+			}
+
+			case EInputActionStructureKind::Modifiers:
+			{
+				TArray<TObjectPtr<UInputModifier>> NewModifiers;
+				NewModifiers.Reserve(Step.Entries.Num());
+				for (const FInputActionStructureEntryDefinition& Entry : Step.Entries)
+				{
+					if (Entry.EntryClass == nullptr || !Entry.EntryClass->IsChildOf(UInputModifier::StaticClass()))
+					{
+						OutReason = FString::Printf(TEXT("InputAction exact /modifiers entry class '%s' is invalid."), *Entry.EntryClassPath);
+						return false;
+					}
+
+					UInputModifier* Modifier = NewObject<UInputModifier>(InputAction, Entry.EntryClass, NAME_None, RF_Transactional);
+					if (Modifier == nullptr)
+					{
+						OutReason = FString::Printf(TEXT("Failed to create modifier object of class '%s'."), *Entry.EntryClassPath);
+						return false;
+					}
+
+					if (!TryApplyStructurePropertySpecs(Modifier, Entry.PropertySpecs, OutReason))
+					{
+						OutReason = FString::Printf(TEXT("InputAction exact /modifiers apply failed for class '%s'. %s"), *Entry.EntryClassPath, *OutReason);
+						return false;
+					}
+
+					NewModifiers.Add(Modifier);
+				}
+
+				InputAction->Modifiers = MoveTemp(NewModifiers);
+				break;
+			}
+
+			default:
+				OutReason = TEXT("Unsupported InputAction structure route kind.");
+				return false;
+			}
+		}
+
+		InputAction->PostEditChange();
+		InputAction->MarkPackageDirty();
+		return true;
+	}
+
 	bool ExecutePatchInternal(
 		const FAssetData& AssetData,
 		UInputAction* InputAction,
@@ -1464,6 +2239,99 @@ namespace
 
 		return true;
 	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UInputAction* InputAction,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, InputAction, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantInputActionStructureStep> StructureSteps;
+		if (!BuildStructurePatchPlan(AssetData, OutResult.BeforeSnapshot, PatchOperations, StructureSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		FString PreviewReason;
+		if (!TryGenerateStructurePreviewSnapshot(OutResult.BeforeSnapshot, StructureSteps, OutResult.AfterPreviewSnapshot, PreviewReason))
+		{
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), PreviewReason, AssetData.PackageName.ToString(), TEXT("preview"), InputActionStructurePatchHint));
+			return false;
+		}
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromSteps(StructureSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("InputAction assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save InputAction assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective InputAction structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(InputAction, StructureSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), InputActionStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(InputAction, TEXT("InputAction"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("InputAction auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, InputAction, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(OutResult.AfterSnapshot, StructureSteps))
+		{
+			OutResult.Warnings.Add(TEXT("Live InputAction structure result differs from the dry-run preview snapshot after save."));
+		}
+
+		return true;
+	}
 }
 
 bool FUnrealAssistantInputActionWriter::ExecutePatch(
@@ -1477,5 +2345,37 @@ bool FUnrealAssistantInputActionWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasPropertyOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasPropertyOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasPropertyOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add(MakePatchError(
+			TEXT("INVALID_REQUEST"),
+			TEXT("InputAction Layer 2 exact /triggers and /modifiers requests must currently be sent separately from InputAction Layer 1 routes under /defaults, /player_mappable_settings/<field>, /triggers/<trigger>/properties/<field>, and /modifiers/<modifier>/properties/<field>."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			InputActionStructurePatchHint));
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, InputAction, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, InputAction, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

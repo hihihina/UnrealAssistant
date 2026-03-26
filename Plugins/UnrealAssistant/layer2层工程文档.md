@@ -113,7 +113,7 @@
   当前状态：`Layer 1 active`，`Layer 2 partial`；exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成结构 writer、按层审计、回滚与真实烟测，exact `/evaluators` 已完成代码接入并在三层模型中激活；由于当前项目缺少合法非空 evaluator live 样本，`/evaluators` 真实烟测继续保留。另一个本轮已修正的错位点是：`UnrealAssistantPatchLayering.cpp` 中的 `...` 通配符不再把 exact `/states` 误判到 `Layer 1`。
 - `InputAction`
   `Layer 2` 内容：Trigger 集合、Modifier 集合、顺序调整。
-  当前状态：读取与分层声明已清楚，当前仍缺正式结构 writer。
+  当前状态：`Layer 1 active`，`Layer 2 active`；exact `/triggers` 与 exact `/modifiers` 已完成结构 writer、按层审计、回滚与真实烟测闭环，且与 Layer 1 路由混发会被显式拒绝。
 - `InputMappingContext`
   `Layer 2` 内容：Mapping 集合增删改、按键映射关系、顺序结构。
   当前状态：读取与分层声明已清楚，当前仍缺正式结构 writer。
@@ -205,6 +205,7 @@
 补充更新（`2026-03-26`）：`CurveLinearColor` 现已完成 exact `/curves/r`、`/curves/g`、`/curves/b`、`/curves/a` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/curves/*` 与 `Layer 1` `/adjustments/*` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮同时修复了 `revert_audit` 回放时对“完整 channel 对象”输入的兼容与 preview/live 假阳性告警，`apply_patch.warnings` 已恢复为空数组。`CurveLinearColor` 收口后，当前执行位置从第五批 `CurveLinearColor` 顺延到第六批 `MaterialParameterCollection`。
 补充更新（`2026-03-26`）：`MaterialParameterCollection` 现已完成 exact `/parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/parameters` 与 `Layer 1` `/parameters/scalar|vector/<parameter>/default_value` 混发会被显式拒绝为 `INVALID_REQUEST`。本轮同时修复了 preview/live 仅因浮点表示与派生索引字段差异导致的假阳性告警，`apply_patch.warnings` 已恢复为空数组。`MaterialParameterCollection` 收口后，当前执行位置从第六批 `MaterialParameterCollection` 顺延到第七批 `BlackboardData`。
 补充更新（`2026-03-26`）：`BlackboardData` 现已完成 exact `/keys` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/keys` 与 `Layer 1` `/keys/<key>/description|category|instance_synced|key_type/properties/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`BlackboardData` 收口后，当前执行位置从第七批 `BlackboardData` 顺延到第七批 `InputAction`。
+补充更新（`2026-03-26`）：`InputAction` 现已完成 exact `/triggers` 与 exact `/modifiers` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并额外验证 exact `/triggers|/modifiers` 与 `Layer 1` `/defaults|/player_mappable_settings|/triggers/<trigger>/properties/<field>|/modifiers/<modifier>/properties/<field>` 混发会被显式拒绝为 `INVALID_REQUEST`。`InputAction` 收口后，当前执行位置从第七批 `InputAction` 顺延到第七批 `InputMappingContext`。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 
@@ -226,6 +227,7 @@
 补充保留说明：`CurveLinearColor` 当前已把 exact `/curves/r`、`/curves/g`、`/curves/b`、`/curves/a` 纳入正式 Layer 2 contract，且按完整数组替换执行；当前 smoke 基线会由 `UnrealAssistant.CreateCurveLinearColorSmoke` 固定重置到 4 通道基线 key 集合。为避免后续返工，exact `/curves/*` 当前接受“完整 key 数组”或“含 keys 的完整 channel 对象”两种同义输入形状（以兼容审计回放），duplicate time 会被显式拒绝，且不能与 `Layer 1` 的 `/adjustments/*` 在同一次 `apply_patch` 里混发。
 补充保留说明：`MaterialParameterCollection` 当前已把 exact `/parameters` 纳入正式 Layer 2 contract，并按完整 `scalar + vector` 参数定义数组替换执行；当前 contract 要求每个条目提供稳定 `name` 与 `default_value`，`id` 可沿用导出值或由 writer 自动补全，且会显式拒绝重复 `name` 或重复 `id`。为避免后续返工，exact `/parameters` 不能与 `Layer 1` `/parameters/scalar|vector/<parameter>/default_value` 在同一次 `apply_patch` 里混发。
 补充保留说明：`BlackboardData` 当前已把 exact `/keys` 纳入正式 Layer 2 contract，并按完整 key 数组替换执行；当前 contract 要求每个 key 条目提供稳定 `name`、`key_type.class` 与 `key_type.properties`，并显式拒绝重复 key 名。为避免后续返工，`/parent/asset_path` 继续保持 declaration-only，且 exact `/keys` 不能与 `Layer 1` `/keys/<key>/...` 在同一次 `apply_patch` 里混发。
+补充保留说明：`InputAction` 当前已把 exact `/triggers` 与 exact `/modifiers` 纳入正式 Layer 2 contract，并按完整数组替换执行；每个条目必须提供稳定 `object_class`，`properties` 可使用导出同形的属性数组（`name/value`）或对象映射。为避免后续返工，exact `/triggers|/modifiers` 不能与 Layer 1 `/defaults/*`、`/player_mappable_settings/<field>`、`/triggers/<trigger>/properties/<field>`、`/modifiers/<modifier>/properties/<field>` 在同一次 `apply_patch` 里混发。
 
 ## 这条路线的关键原则
 
