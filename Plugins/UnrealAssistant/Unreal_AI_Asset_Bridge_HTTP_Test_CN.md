@@ -176,6 +176,7 @@
 | TC-063 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 PhysicsAsset Layer 2 exact `/bodies`、exact `/constraints` 写能力闭环，并记录数组 canonicalize 约束、body/constraint 引用约束与 Layer 1 路由混发拒绝 | 通过 |
 | TC-064 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 World Layer 2 exact `/streaming_levels` 写能力闭环，并记录 smoke 基线刷新、`package_name` canonicalize 与 Layer 1 路由混发拒绝 | 通过 |
 | TC-065 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 WidgetBlueprint Layer 2 exact `/widget_tree` 写能力闭环，并记录 `bindings`、`animations` 已收口为导出只读摘要 | 通过 |
+| TC-066 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraSystem Layer 2 exact `/emitters` 写能力闭环，并记录 handle 复制源约束与 Layer 1 路由混发拒绝 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -923,6 +924,7 @@ revert 结果：
 - `BlackboardData` 深度结构化导出
 - `StateTree` 深度结构化导出
 - `NiagaraSystem` Layer 1 写能力闭环
+- `NiagaraSystem` Layer 2 exact `/emitters` 写能力闭环
 - `NiagaraSystem` Layer 2 exact `/user_parameters` 写能力闭环
 - `inspect_asset` 返回可供未来写回使用的 `supported_patch_roots`
 - 未专门适配类型的通用兜底导出
@@ -2726,6 +2728,7 @@ Invoke-RestMethod -Method Post `
 - exact `/user_parameters` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`NiagaraSystem` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
 - `NiagaraSystem` 当前正式收口的 Layer 2 contract 只有 exact `/user_parameters`；`/emitters` 继续保持 declaration-only，不在本轮误记为通过
 - 为避免后续返工，exact `/user_parameters` 目前要求复用导出的 canonical `type_name`，并只对稳定的 pin-default-capable exposed parameter 类型开放新增/改值；rename-like 变更按 remove+add 处理，且当前不能与 `Layer 1` 的 `/defaults`、`/fixed_bounds` 在同一次 `apply_patch` 中混发
+- 后续补充进展见 `5.35Z`：exact `/emitters` 已在 `2026-03-27` 完成正式 smoke 收口，`NiagaraSystem` 的 Layer 2 状态已从 `partial` 推进到 `active`
 
 ### 5.35H `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`NiagaraEmitter` Layer 2 exact `/dependencies` 写能力验证
 
@@ -3910,3 +3913,64 @@ Invoke-RestMethod -Method Post `
 - exact `/streaming_levels` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`World` 已从“结构范围已定义”推进到“Layer 2 active”
 - `World` 当前正式收口的 Layer 2 contract 是 exact `/streaming_levels`；该路由按完整数组替换执行、按 `package_name` canonicalize，并在引用现有 World 资产时物化新增 `ULevelStreamingDynamic`
 - exact `/streaming_levels` 必须与 Layer 1 `/world_settings/...`、`/streaming_levels/<level>/properties/...` 分开发送，混发会被显式拒绝
+
+### 5.35Z `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`NiagaraSystem` Layer 2 exact `/emitters` 写能力验证
+
+测试时间：
+
+- `2026-03-27`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/emitters`
+
+测试目的：
+
+- 补齐 `NiagaraSystem` 的第二条正式 Layer 2 结构写回路由，并验证 exact `/emitters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `NiagaraSystem` 的 Layer 2 contract 从“exact `/user_parameters` 可执行、`/emitters` declaration-only”推进到“exact `/emitters` + exact `/user_parameters` 均可执行”，同时明确 emitter 复制源约束与 Layer 1 混发拒绝规则
+
+执行步骤：
+
+- 先扩展 `NiagaraSystem` writer 与三层模型元数据：将 exact `/emitters` 接入正式 Layer 2 structure writer，并把 `supported_patch_roots` 与 `declared_patch_roots` 对齐到 `[/defaults, /fixed_bounds, /emitters, /user_parameters]`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateNiagaraSystemSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/NS_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 exact `/emitters` 已进入 `supported_patch_roots`，并记录基线单发射器 `Fountain`
+- 对 exact `/emitters` 发起真实结构烟测：把基线里的 `Fountain` 保留并改名为 `Layer2SmokeEmitterPrimary`、切换 `enabled = false`，同时复用导出的 `instance_object + version` 复制新增 `Layer2SmokeEmitterCopy`
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认 emitter handle 集合已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/emitters` 已恢复到单发射器 `Fountain` 基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch(dry_run=true)` 请求里同时提交 exact `/emitters` 与 Layer 1 `/defaults/random_seed`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /fixed_bounds, /emitters, /user_parameters]`
+- `inspect_asset.declared_patch_roots = [/defaults, /fixed_bounds, /emitters, /user_parameters]`
+- 基线导出结果：`emitters = [Fountain]`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /emitters`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 0bb8b4c4-470d-99a6-515d-6a878ec9b322`
+- 正式写回后的结构抽样：`emitters = [Layer2SmokeEmitterPrimary, Layer2SmokeEmitterCopy]`；其中 `Layer2SmokeEmitterPrimary.enabled = false`，新增副本 `Layer2SmokeEmitterCopy.enabled = true`
+- 正式写回后的 id 抽样：保留匹配到现有 handle 的 `Layer2SmokeEmitterPrimary.id = 71e025f7-49a6-4554-fd50-5f98775debc0`，新增副本生成新 handle id `168da0eb-43f8-0b8c-4eaa-0c82c2b282d3`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /emitters`
+- `revert_audit.success = true`
+- `revert_audit.warnings = []`
+- `revert_audit.result.audit_id = 06d9d83b-42ae-d456-f5b3-b6a705118f22`
+- `revert_audit.result.source_audit_id = 0bb8b4c4-470d-99a6-515d-6a878ec9b322`
+- 回滚后的再次导出结果：`emitters = [Fountain]`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/emitters` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`NiagaraSystem` 已从“Layer 2 partial”推进到“Layer 2 active”
+- `NiagaraSystem` 当前正式收口的 Layer 2 contract 为 exact `/emitters` 与 exact `/user_parameters`；其中 exact `/emitters` 按完整数组替换执行，新增条目当前要求复用导出的 `instance_object` 或 `source_emitter` 之一并提供稳定 `version`
+- exact `/emitters|/user_parameters` 必须与 Layer 1 `/defaults`、`/fixed_bounds` 分开发送，混发会被显式拒绝

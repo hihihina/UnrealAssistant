@@ -5,6 +5,7 @@
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "INiagaraEditorTypeUtilities.h"
+#include "NiagaraEmitter.h"
 #include "NiagaraSystem.h"
 #include "NiagaraEditorModule.h"
 #include "NiagaraTypeRegistry.h"
@@ -12,12 +13,13 @@
 #include "NiagaraSystemEditorData.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
+#include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 
 namespace
 {
-	constexpr const TCHAR* NiagaraSystemPatchHint = TEXT("Use export_asset_json first and patch supported NiagaraSystem /defaults or /fixed_bounds routes, or replace the exact Layer 2 /user_parameters block.");
-	constexpr const TCHAR* NiagaraSystemStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /user_parameters block. Do not mix this exact Layer 2 structure route with NiagaraSystem Layer 1 routes.");
+	constexpr const TCHAR* NiagaraSystemPatchHint = TEXT("Use export_asset_json first and patch supported NiagaraSystem /defaults or /fixed_bounds routes, or replace the exact Layer 2 /emitters or /user_parameters block.");
+	constexpr const TCHAR* NiagaraSystemStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /emitters or /user_parameters block. Do not mix these exact Layer 2 structure routes with NiagaraSystem Layer 1 routes.");
 
 	enum class ENiagaraSystemFieldKind : uint8
 	{
@@ -38,6 +40,7 @@ namespace
 
 	enum class ENiagaraSystemStructureKind : uint8
 	{
+		Emitters,
 		UserParameters
 	};
 
@@ -74,11 +77,36 @@ namespace
 		FNiagaraTypeDefinition Type;
 	};
 
+	struct FUnrealAssistantNiagaraEmitterHandleSpec
+	{
+		FString Name;
+		FString Id;
+		FString SourceEmitter;
+		FString InstanceObject;
+		FString Version;
+		bool bEnabled = true;
+		ENiagaraEmitterMode Mode = ENiagaraEmitterMode::Standard;
+	};
+
+	struct FUnrealAssistantCurrentNiagaraEmitterHandle
+	{
+		int32 Index = INDEX_NONE;
+		FGuid Id;
+		FString IdString;
+		FString Name;
+		FString SourceEmitter;
+		FString InstanceObject;
+		FString Version;
+		bool bEnabled = true;
+		ENiagaraEmitterMode Mode = ENiagaraEmitterMode::Standard;
+	};
+
 	struct FUnrealAssistantNiagaraSystemStructureStep
 	{
 		const FNiagaraSystemStructureRouteSpec* RouteSpec = nullptr;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+		TArray<FUnrealAssistantNiagaraEmitterHandleSpec> Emitters;
 		TArray<FUnrealAssistantNiagaraUserParameterSpec> UserParameters;
 	};
 
@@ -111,6 +139,7 @@ namespace
 	};
 
 	const FNiagaraSystemStructureRouteSpec NiagaraSystemStructureRouteSpecs[] = {
+		{ TEXT("/emitters"), TEXT("emitters"), ENiagaraSystemStructureKind::Emitters },
 		{ TEXT("/user_parameters"), TEXT("user_parameters"), ENiagaraSystemStructureKind::UserParameters }
 	};
 
@@ -170,6 +199,19 @@ namespace
 		return nullptr;
 	}
 
+	const FNiagaraSystemStructureRouteSpec* FindStructureRouteSpec(ENiagaraSystemStructureKind Kind)
+	{
+		for (const FNiagaraSystemStructureRouteSpec& Spec : NiagaraSystemStructureRouteSpecs)
+		{
+			if (Spec.Kind == Kind)
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
 	TSharedPtr<FJsonValue> GetCurrentStructureValue(const TSharedPtr<FJsonObject>& Snapshot, const FNiagaraSystemStructureRouteSpec& Spec)
 	{
 		if (!Snapshot.IsValid())
@@ -189,6 +231,41 @@ namespace
 	{
 		OutValue.Reset();
 		return Object.IsValid() && Object->TryGetStringField(FieldName, OutValue);
+	}
+
+	FString CanonicalizeGuidString(const FGuid& Guid)
+	{
+		return Guid.IsValid() ? Guid.ToString(EGuidFormats::DigitsWithHyphensLower) : FString();
+	}
+
+	FString GetNiagaraEmitterModeString(const ENiagaraEmitterMode Mode)
+	{
+		const UEnum* Enum = StaticEnum<ENiagaraEmitterMode>();
+		return Enum != nullptr ? Enum->GetNameStringByValue(static_cast<int64>(Mode)) : FString();
+	}
+
+	bool TryParseGuidString(const FString& GuidString, FGuid& OutGuid)
+	{
+		OutGuid.Invalidate();
+		return !GuidString.IsEmpty() && FGuid::Parse(GuidString, OutGuid);
+	}
+
+	bool TryResolveEmitterModeByName(const FString& ModeName, ENiagaraEmitterMode& OutMode)
+	{
+		const UEnum* Enum = StaticEnum<ENiagaraEmitterMode>();
+		if (Enum == nullptr || ModeName.IsEmpty())
+		{
+			return false;
+		}
+
+		const int64 EnumValue = Enum->GetValueByNameString(ModeName, EGetByNameFlags::CaseSensitive);
+		if (EnumValue == INDEX_NONE)
+		{
+			return false;
+		}
+
+		OutMode = static_cast<ENiagaraEmitterMode>(EnumValue);
+		return true;
 	}
 
 	bool TryResolveNiagaraTypeByIdentifier(const FString& TypeIdentifier, FNiagaraTypeDefinition& OutType)
@@ -317,6 +394,8 @@ namespace
 		return MakeShared<FJsonValueArray>(JsonParameters);
 	}
 
+	bool TryReadBool(const TSharedPtr<FJsonValue>& Value, bool& OutBool);
+
 	bool TryParseUserParametersValue(
 		const TSharedPtr<FJsonValue>& InputValue,
 		TArray<FUnrealAssistantNiagaraUserParameterSpec>& OutParameters,
@@ -360,6 +439,244 @@ namespace
 			return Left.Name < Right.Name;
 		});
 		return true;
+	}
+
+	bool TryBuildCanonicalEmitterHandleSpec(
+		const TSharedPtr<FJsonObject>& EmitterObject,
+		FUnrealAssistantNiagaraEmitterHandleSpec& OutSpec,
+		FString& OutReason)
+	{
+		OutSpec = {};
+		OutReason.Reset();
+
+		if (!EmitterObject.IsValid())
+		{
+			OutReason = TEXT("NiagaraSystem exact /emitters requires each array entry to be an object.");
+			return false;
+		}
+
+		if (!TryGetStringField(EmitterObject, TEXT("name"), OutSpec.Name) || OutSpec.Name.IsEmpty())
+		{
+			OutReason = TEXT("NiagaraSystem exact /emitters requires every entry to provide a non-empty string 'name'.");
+			return false;
+		}
+
+		if (!EmitterObject->TryGetBoolField(TEXT("enabled"), OutSpec.bEnabled))
+		{
+			const TSharedPtr<FJsonValue>* EnabledValue = EmitterObject->Values.Find(TEXT("enabled"));
+			if (EnabledValue == nullptr || !TryReadBool(*EnabledValue, OutSpec.bEnabled))
+			{
+				OutReason = FString::Printf(TEXT("NiagaraSystem emitter '%s' requires a boolean 'enabled' field."), *OutSpec.Name);
+				return false;
+			}
+		}
+
+		FString ModeName;
+		if (!TryGetStringField(EmitterObject, TEXT("mode"), ModeName) || !TryResolveEmitterModeByName(ModeName, OutSpec.Mode))
+		{
+			OutReason = FString::Printf(TEXT("NiagaraSystem emitter '%s' requires a valid Niagara emitter mode string in 'mode'."), *OutSpec.Name);
+			return false;
+		}
+
+		TryGetStringField(EmitterObject, TEXT("id"), OutSpec.Id);
+		TryGetStringField(EmitterObject, TEXT("source_emitter"), OutSpec.SourceEmitter);
+		if (!TryGetStringField(EmitterObject, TEXT("instance_object"), OutSpec.InstanceObject) || OutSpec.InstanceObject.IsEmpty())
+		{
+			TryGetStringField(EmitterObject, TEXT("source_object"), OutSpec.InstanceObject);
+		}
+
+		FString VersionString;
+		TryGetStringField(EmitterObject, TEXT("version"), VersionString);
+		if (!VersionString.IsEmpty())
+		{
+			FGuid VersionGuid;
+			if (!TryParseGuidString(VersionString, VersionGuid))
+			{
+				OutReason = FString::Printf(TEXT("NiagaraSystem emitter '%s' has an invalid version guid '%s'."), *OutSpec.Name, *VersionString);
+				return false;
+			}
+
+			OutSpec.Version = CanonicalizeGuidString(VersionGuid);
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonValue> MakeEmitterHandleJsonValue(const FUnrealAssistantNiagaraEmitterHandleSpec& Emitter)
+	{
+		TSharedPtr<FJsonObject> EmitterObject = MakeShared<FJsonObject>();
+		EmitterObject->SetStringField(TEXT("name"), Emitter.Name);
+		EmitterObject->SetBoolField(TEXT("enabled"), Emitter.bEnabled);
+		EmitterObject->SetStringField(TEXT("mode"), GetNiagaraEmitterModeString(Emitter.Mode));
+		if (!Emitter.SourceEmitter.IsEmpty())
+		{
+			EmitterObject->SetStringField(TEXT("source_emitter"), Emitter.SourceEmitter);
+		}
+		if (!Emitter.InstanceObject.IsEmpty())
+		{
+			EmitterObject->SetStringField(TEXT("instance_object"), Emitter.InstanceObject);
+		}
+		if (!Emitter.Version.IsEmpty())
+		{
+			EmitterObject->SetStringField(TEXT("version"), Emitter.Version);
+		}
+		return MakeShared<FJsonValueObject>(EmitterObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeEmittersJsonValue(const TArray<FUnrealAssistantNiagaraEmitterHandleSpec>& Emitters)
+	{
+		TArray<TSharedPtr<FJsonValue>> JsonEmitters;
+		JsonEmitters.Reserve(Emitters.Num());
+		for (const FUnrealAssistantNiagaraEmitterHandleSpec& Emitter : Emitters)
+		{
+			JsonEmitters.Add(MakeEmitterHandleJsonValue(Emitter));
+		}
+
+		return MakeShared<FJsonValueArray>(JsonEmitters);
+	}
+
+	bool TryParseEmittersValue(
+		const TSharedPtr<FJsonValue>& InputValue,
+		TArray<FUnrealAssistantNiagaraEmitterHandleSpec>& OutEmitters,
+		FString& OutReason)
+	{
+		OutEmitters.Reset();
+		OutReason.Reset();
+
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+		{
+			OutReason = TEXT("NiagaraSystem exact /emitters expects an array value.");
+			return false;
+		}
+
+		TSet<FString> SeenEmitterNames;
+		for (const TSharedPtr<FJsonValue>& EntryValue : InputValue->AsArray())
+		{
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = TEXT("NiagaraSystem exact /emitters requires each array entry to be an object.");
+				return false;
+			}
+
+			FUnrealAssistantNiagaraEmitterHandleSpec Emitter;
+			if (!TryBuildCanonicalEmitterHandleSpec(EntryValue->AsObject(), Emitter, OutReason))
+			{
+				return false;
+			}
+
+			if (SeenEmitterNames.Contains(Emitter.Name))
+			{
+				OutReason = FString::Printf(TEXT("NiagaraSystem emitter '%s' is duplicated inside exact /emitters."), *Emitter.Name);
+				return false;
+			}
+
+			SeenEmitterNames.Add(Emitter.Name);
+			OutEmitters.Add(MoveTemp(Emitter));
+		}
+
+		return true;
+	}
+
+	bool AreEmitterSpecsEquivalent(
+		const TArray<FUnrealAssistantNiagaraEmitterHandleSpec>& LeftEmitters,
+		const TArray<FUnrealAssistantNiagaraEmitterHandleSpec>& RightEmitters)
+	{
+		if (LeftEmitters.Num() != RightEmitters.Num())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < LeftEmitters.Num(); ++Index)
+		{
+			const FUnrealAssistantNiagaraEmitterHandleSpec& Left = LeftEmitters[Index];
+			const FUnrealAssistantNiagaraEmitterHandleSpec& Right = RightEmitters[Index];
+			if (!Left.Name.Equals(Right.Name, ESearchCase::CaseSensitive) ||
+				Left.bEnabled != Right.bEnabled ||
+				Left.Mode != Right.Mode ||
+				!Left.SourceEmitter.Equals(Right.SourceEmitter, ESearchCase::CaseSensitive) ||
+				!Left.InstanceObject.Equals(Right.InstanceObject, ESearchCase::CaseSensitive) ||
+				!Left.Version.Equals(Right.Version, ESearchCase::CaseSensitive))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	bool AreAppliedEmitterSpecsCompatible(
+		const TArray<FUnrealAssistantNiagaraEmitterHandleSpec>& ExpectedEmitters,
+		const TArray<FUnrealAssistantNiagaraEmitterHandleSpec>& ActualEmitters)
+	{
+		if (ExpectedEmitters.Num() != ActualEmitters.Num())
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < ExpectedEmitters.Num(); ++Index)
+		{
+			const FUnrealAssistantNiagaraEmitterHandleSpec& Expected = ExpectedEmitters[Index];
+			const FUnrealAssistantNiagaraEmitterHandleSpec& Actual = ActualEmitters[Index];
+			if (!Expected.Name.Equals(Actual.Name, ESearchCase::CaseSensitive) ||
+				Expected.bEnabled != Actual.bEnabled ||
+				Expected.Mode != Actual.Mode ||
+				!Expected.SourceEmitter.Equals(Actual.SourceEmitter, ESearchCase::CaseSensitive) ||
+				!Expected.Version.Equals(Actual.Version, ESearchCase::CaseSensitive))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	void CollectCurrentEmitterHandles(
+		UNiagaraSystem* NiagaraSystem,
+		TArray<FUnrealAssistantCurrentNiagaraEmitterHandle>& OutEmitters)
+	{
+		OutEmitters.Reset();
+		if (NiagaraSystem == nullptr)
+		{
+			return;
+		}
+
+		const TArray<FNiagaraEmitterHandle>& EmitterHandles = NiagaraSystem->GetEmitterHandles();
+		OutEmitters.Reserve(EmitterHandles.Num());
+		for (int32 Index = 0; Index < EmitterHandles.Num(); ++Index)
+		{
+			const FNiagaraEmitterHandle& EmitterHandle = EmitterHandles[Index];
+			const FVersionedNiagaraEmitter Instance = EmitterHandle.GetInstance();
+
+			FUnrealAssistantCurrentNiagaraEmitterHandle& Current = OutEmitters.AddDefaulted_GetRef();
+			Current.Index = Index;
+			Current.Id = EmitterHandle.GetId();
+			Current.IdString = CanonicalizeGuidString(Current.Id);
+			Current.Name = EmitterHandle.GetName().ToString();
+			Current.InstanceObject = Instance.Emitter != nullptr ? Instance.Emitter->GetPathName() : FString();
+			Current.Version = CanonicalizeGuidString(Instance.Version);
+			Current.bEnabled = EmitterHandle.GetIsEnabled();
+			Current.Mode = EmitterHandle.GetEmitterMode();
+
+			if (const FVersionedNiagaraEmitterData* EmitterData = EmitterHandle.GetEmitterData())
+			{
+#if WITH_EDITORONLY_DATA
+				Current.SourceEmitter = EmitterData->GetParent().Emitter != nullptr ? EmitterData->GetParent().Emitter->GetPathName() : FString();
+#endif
+			}
+		}
+	}
+
+	FUnrealAssistantNiagaraEmitterHandleSpec MakeEmitterSpecFromCurrent(const FUnrealAssistantCurrentNiagaraEmitterHandle& CurrentEmitter)
+	{
+		FUnrealAssistantNiagaraEmitterHandleSpec Result;
+		Result.Name = CurrentEmitter.Name;
+		Result.Id = CurrentEmitter.IdString;
+		Result.SourceEmitter = CurrentEmitter.SourceEmitter;
+		Result.InstanceObject = CurrentEmitter.InstanceObject;
+		Result.Version = CurrentEmitter.Version;
+		Result.bEnabled = CurrentEmitter.bEnabled;
+		Result.Mode = CurrentEmitter.Mode;
+		return Result;
 	}
 
 	bool TryReadBool(const TSharedPtr<FJsonValue>& Value, bool& OutBool)
@@ -875,7 +1192,14 @@ namespace
 		OutCurrentJsonByName.Reset();
 		OutReason.Reset();
 
-		const TSharedPtr<FJsonValue> CurrentValue = GetCurrentStructureValue(BeforeSnapshot, NiagaraSystemStructureRouteSpecs[0]);
+		const FNiagaraSystemStructureRouteSpec* UserParametersSpec = FindStructureRouteSpec(ENiagaraSystemStructureKind::UserParameters);
+		if (UserParametersSpec == nullptr)
+		{
+			OutReason = TEXT("NiagaraSystem /user_parameters route metadata is missing.");
+			return false;
+		}
+
+		const TSharedPtr<FJsonValue> CurrentValue = GetCurrentStructureValue(BeforeSnapshot, *UserParametersSpec);
 		if (!CurrentValue.IsValid() || CurrentValue->Type == EJson::Null)
 		{
 			return true;
@@ -911,6 +1235,82 @@ namespace
 		}
 
 		return true;
+	}
+
+	const FUnrealAssistantNiagaraEmitterHandleSpec* FindMatchingCurrentEmitterSpec(
+		const FUnrealAssistantNiagaraEmitterHandleSpec& DesiredEmitter,
+		const TArray<FUnrealAssistantNiagaraEmitterHandleSpec>& CurrentEmitters)
+	{
+		const FUnrealAssistantNiagaraEmitterHandleSpec* MatchById = nullptr;
+		const FUnrealAssistantNiagaraEmitterHandleSpec* MatchByInstanceObject = nullptr;
+		const FUnrealAssistantNiagaraEmitterHandleSpec* MatchByName = nullptr;
+
+		for (const FUnrealAssistantNiagaraEmitterHandleSpec& CurrentEmitter : CurrentEmitters)
+		{
+			if (!DesiredEmitter.Id.IsEmpty() &&
+				DesiredEmitter.Id.Equals(CurrentEmitter.Id, ESearchCase::CaseSensitive))
+			{
+				MatchById = &CurrentEmitter;
+			}
+
+			if (!DesiredEmitter.InstanceObject.IsEmpty() &&
+				DesiredEmitter.InstanceObject.Equals(CurrentEmitter.InstanceObject, ESearchCase::CaseSensitive))
+			{
+				MatchByInstanceObject = &CurrentEmitter;
+			}
+
+			if (DesiredEmitter.Name.Equals(CurrentEmitter.Name, ESearchCase::CaseSensitive))
+			{
+				MatchByName = &CurrentEmitter;
+			}
+		}
+
+		const FUnrealAssistantNiagaraEmitterHandleSpec* Match = MatchById != nullptr ? MatchById : (MatchByInstanceObject != nullptr ? MatchByInstanceObject : MatchByName);
+		if (Match == nullptr)
+		{
+			return nullptr;
+		}
+
+		if ((!DesiredEmitter.SourceEmitter.IsEmpty() && !DesiredEmitter.SourceEmitter.Equals(Match->SourceEmitter, ESearchCase::CaseSensitive)) ||
+			(!DesiredEmitter.Version.IsEmpty() && !DesiredEmitter.Version.Equals(Match->Version, ESearchCase::CaseSensitive)))
+		{
+			return nullptr;
+		}
+
+		return Match;
+	}
+
+	bool AreStructureValuesEquivalent(
+		const TSharedPtr<FJsonValue>& LeftValue,
+		const TSharedPtr<FJsonValue>& RightValue,
+		const FNiagaraSystemStructureRouteSpec& Spec,
+		FString& OutReason)
+	{
+		OutReason.Reset();
+
+		if (Spec.Kind == ENiagaraSystemStructureKind::UserParameters)
+		{
+			return UnrealAssistant::Patching::AreJsonValuesEqual(LeftValue, RightValue);
+		}
+
+		if (Spec.Kind == ENiagaraSystemStructureKind::Emitters)
+		{
+			TArray<FUnrealAssistantNiagaraEmitterHandleSpec> LeftEmitters;
+			if (!TryParseEmittersValue(LeftValue, LeftEmitters, OutReason))
+			{
+				return false;
+			}
+
+			TArray<FUnrealAssistantNiagaraEmitterHandleSpec> RightEmitters;
+			if (!TryParseEmittersValue(RightValue, RightEmitters, OutReason))
+			{
+				return false;
+			}
+
+			return AreEmitterSpecsEquivalent(LeftEmitters, RightEmitters);
+		}
+
+		return UnrealAssistant::Patching::AreJsonValuesEqual(LeftValue, RightValue);
 	}
 
 	void ApplyStructurePreviewSnapshot(
@@ -983,9 +1383,35 @@ namespace
 				continue;
 			}
 
-			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
+			if (Step.RouteSpec->Kind == ENiagaraSystemStructureKind::Emitters)
+			{
+				FString ParseReason;
+				TArray<FUnrealAssistantNiagaraEmitterHandleSpec> ExpectedEmitters;
+				if (!TryParseEmittersValue(GetCurrentStructureValue(ExpectedSnapshot, *Step.RouteSpec), ExpectedEmitters, ParseReason))
+				{
+					return false;
+				}
+
+				TArray<FUnrealAssistantNiagaraEmitterHandleSpec> ActualEmitters;
+				if (!TryParseEmittersValue(GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec), ActualEmitters, ParseReason))
+				{
+					return false;
+				}
+
+				if (!AreAppliedEmitterSpecsCompatible(ExpectedEmitters, ActualEmitters))
+				{
+					return false;
+				}
+
+				continue;
+			}
+
+			FString CompareReason;
+			if (!AreStructureValuesEquivalent(
 				GetCurrentStructureValue(ExpectedSnapshot, *Step.RouteSpec),
-				GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec)))
+				GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec),
+				*Step.RouteSpec,
+				CompareReason))
 			{
 				return false;
 			}
@@ -1020,6 +1446,9 @@ namespace
 			return false;
 		}
 
+		TArray<FUnrealAssistantNiagaraEmitterHandleSpec> CurrentEmitters;
+		bool bCurrentEmittersLoaded = false;
+
 		TSet<FString> SeenPaths;
 		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
 		{
@@ -1039,7 +1468,7 @@ namespace
 			{
 				OutErrors.Add(MakePatchError(
 					TEXT("INVALID_PATCH_PATH"),
-					FString::Printf(TEXT("NiagaraSystem Layer 2 exact structure requests only accept /user_parameters. '%s' is not a structure route."), *Operation.Path),
+					FString::Printf(TEXT("NiagaraSystem Layer 2 exact structure requests only accept /emitters or /user_parameters. '%s' is not a structure route."), *Operation.Path),
 					AssetData.PackageName.ToString(),
 					Operation.Path,
 					NiagaraSystemStructurePatchHint));
@@ -1064,97 +1493,187 @@ namespace
 			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
 
 			FString ParseReason;
-			if (!TryParseUserParametersValue(Operation.Value, Step.UserParameters, ParseReason))
+			if (RouteSpec->Kind == ENiagaraSystemStructureKind::UserParameters)
 			{
-				OutErrors.Add(MakePatchError(
-					TEXT("INVALID_PATCH_VALUE"),
-					ParseReason,
-					AssetData.PackageName.ToString(),
-					Operation.Path,
-					NiagaraSystemStructurePatchHint));
-				return false;
-			}
-
-			TSet<FString> DesiredNames;
-			int32 AddedParameterCount = 0;
-			int32 RemovedParameterCount = 0;
-			for (const FUnrealAssistantNiagaraUserParameterSpec& DesiredParameter : Step.UserParameters)
-			{
-				DesiredNames.Add(DesiredParameter.Name);
-
-				const FUnrealAssistantNiagaraUserParameterSpec* CurrentSpec = CurrentSpecsByName.Find(DesiredParameter.Name);
-				if (CurrentSpec == nullptr)
-				{
-					if (!DesiredParameter.bWriteSupported)
-					{
-						OutErrors.Add(MakePatchError(
-							TEXT("INVALID_PATCH_VALUE"),
-							FString::Printf(
-								TEXT("NiagaraSystem exact /user_parameters cannot add unsupported parameter type '%s' for '%s'."),
-								*DesiredParameter.TypeDisplayName,
-								*DesiredParameter.Name),
-							AssetData.PackageName.ToString(),
-							Operation.Path,
-							NiagaraSystemStructurePatchHint));
-						return false;
-					}
-
-					++AddedParameterCount;
-					continue;
-				}
-
-				if (!CurrentSpec->TypeName.Equals(DesiredParameter.TypeName, ESearchCase::CaseSensitive))
+				if (!TryParseUserParametersValue(Operation.Value, Step.UserParameters, ParseReason))
 				{
 					OutErrors.Add(MakePatchError(
 						TEXT("INVALID_PATCH_VALUE"),
-						FString::Printf(
-							TEXT("NiagaraSystem exact /user_parameters does not support changing parameter '%s' from type '%s' to '%s'. Remove the old parameter and add a new one explicitly."),
-							*DesiredParameter.Name,
-							*CurrentSpec->TypeDisplayName,
-							*DesiredParameter.TypeDisplayName),
+						ParseReason,
 						AssetData.PackageName.ToString(),
 						Operation.Path,
 						NiagaraSystemStructurePatchHint));
 					return false;
 				}
 
-				if (!DesiredParameter.bWriteSupported)
+				TSet<FString> DesiredNames;
+				int32 AddedParameterCount = 0;
+				int32 RemovedParameterCount = 0;
+				for (const FUnrealAssistantNiagaraUserParameterSpec& DesiredParameter : Step.UserParameters)
 				{
-					const TSharedPtr<FJsonValue>* CurrentJsonValue = CurrentJsonByName.Find(DesiredParameter.Name);
-					const TSharedPtr<FJsonValue> DesiredJsonValue = MakeUserParameterJsonValue(DesiredParameter);
-					if (CurrentJsonValue == nullptr || !UnrealAssistant::Patching::AreJsonValuesEqual(*CurrentJsonValue, DesiredJsonValue))
+					DesiredNames.Add(DesiredParameter.Name);
+
+					const FUnrealAssistantNiagaraUserParameterSpec* CurrentSpec = CurrentSpecsByName.Find(DesiredParameter.Name);
+					if (CurrentSpec == nullptr)
+					{
+						if (!DesiredParameter.bWriteSupported)
+						{
+							OutErrors.Add(MakePatchError(
+								TEXT("INVALID_PATCH_VALUE"),
+								FString::Printf(
+									TEXT("NiagaraSystem exact /user_parameters cannot add unsupported parameter type '%s' for '%s'."),
+									*DesiredParameter.TypeDisplayName,
+									*DesiredParameter.Name),
+								AssetData.PackageName.ToString(),
+								Operation.Path,
+								NiagaraSystemStructurePatchHint));
+							return false;
+						}
+
+						++AddedParameterCount;
+						continue;
+					}
+
+					if (!CurrentSpec->TypeName.Equals(DesiredParameter.TypeName, ESearchCase::CaseSensitive))
 					{
 						OutErrors.Add(MakePatchError(
 							TEXT("INVALID_PATCH_VALUE"),
 							FString::Printf(
-								TEXT("NiagaraSystem exact /user_parameters currently requires unsupported parameter '%s' to remain byte-for-byte identical in the payload or be removed."),
-								*DesiredParameter.Name),
+								TEXT("NiagaraSystem exact /user_parameters does not support changing parameter '%s' from type '%s' to '%s'. Remove the old parameter and add a new one explicitly."),
+								*DesiredParameter.Name,
+								*CurrentSpec->TypeDisplayName,
+								*DesiredParameter.TypeDisplayName),
 							AssetData.PackageName.ToString(),
 							Operation.Path,
 							NiagaraSystemStructurePatchHint));
 						return false;
 					}
-				}
-			}
 
-			for (const TPair<FString, FUnrealAssistantNiagaraUserParameterSpec>& CurrentPair : CurrentSpecsByName)
-			{
-				if (!DesiredNames.Contains(CurrentPair.Key))
+					if (!DesiredParameter.bWriteSupported)
+					{
+						const TSharedPtr<FJsonValue>* CurrentJsonValue = CurrentJsonByName.Find(DesiredParameter.Name);
+						const TSharedPtr<FJsonValue> DesiredJsonValue = MakeUserParameterJsonValue(DesiredParameter);
+						if (CurrentJsonValue == nullptr || !UnrealAssistant::Patching::AreJsonValuesEqual(*CurrentJsonValue, DesiredJsonValue))
+						{
+							OutErrors.Add(MakePatchError(
+								TEXT("INVALID_PATCH_VALUE"),
+								FString::Printf(
+									TEXT("NiagaraSystem exact /user_parameters currently requires unsupported parameter '%s' to remain byte-for-byte identical in the payload or be removed."),
+									*DesiredParameter.Name),
+								AssetData.PackageName.ToString(),
+								Operation.Path,
+								NiagaraSystemStructurePatchHint));
+							return false;
+						}
+					}
+				}
+
+				for (const TPair<FString, FUnrealAssistantNiagaraUserParameterSpec>& CurrentPair : CurrentSpecsByName)
 				{
-					++RemovedParameterCount;
+					if (!DesiredNames.Contains(CurrentPair.Key))
+					{
+						++RemovedParameterCount;
+					}
 				}
+
+				if (AddedParameterCount > 0 && RemovedParameterCount > 0)
+				{
+					OutWarnings.Add(TEXT("NiagaraSystem exact /user_parameters request both adds and removes parameters. Rename-like edits are treated as remove+add and do not preserve existing graph references."));
+				}
+
+				Step.NewValue = MakeUserParametersJsonValue(Step.UserParameters);
+			}
+			else if (RouteSpec->Kind == ENiagaraSystemStructureKind::Emitters)
+			{
+				if (!bCurrentEmittersLoaded)
+				{
+					if (!TryParseEmittersValue(Step.OldValue, CurrentEmitters, ParseReason))
+					{
+						OutErrors.Add(MakePatchError(
+							TEXT("INTERNAL_ERROR"),
+							ParseReason,
+							AssetData.PackageName.ToString(),
+							TEXT("/emitters"),
+							NiagaraSystemStructurePatchHint));
+						return false;
+					}
+
+					bCurrentEmittersLoaded = true;
+				}
+
+				if (!TryParseEmittersValue(Operation.Value, Step.Emitters, ParseReason))
+				{
+					OutErrors.Add(MakePatchError(
+						TEXT("INVALID_PATCH_VALUE"),
+						ParseReason,
+						AssetData.PackageName.ToString(),
+						Operation.Path,
+						NiagaraSystemStructurePatchHint));
+					return false;
+				}
+
+				int32 AddedEmitterCount = 0;
+				TSet<const FUnrealAssistantNiagaraEmitterHandleSpec*> MatchedCurrentEmitters;
+				for (const FUnrealAssistantNiagaraEmitterHandleSpec& DesiredEmitter : Step.Emitters)
+				{
+					const FUnrealAssistantNiagaraEmitterHandleSpec* CurrentEmitter = FindMatchingCurrentEmitterSpec(DesiredEmitter, CurrentEmitters);
+					if (CurrentEmitter != nullptr)
+					{
+						MatchedCurrentEmitters.Add(CurrentEmitter);
+						continue;
+					}
+
+					if (DesiredEmitter.SourceEmitter.IsEmpty() && DesiredEmitter.InstanceObject.IsEmpty())
+					{
+						OutErrors.Add(MakePatchError(
+							TEXT("INVALID_PATCH_VALUE"),
+							FString::Printf(
+								TEXT("NiagaraSystem exact /emitters needs 'source_emitter' or 'instance_object' when emitter '%s' does not match an existing handle."),
+								*DesiredEmitter.Name),
+							AssetData.PackageName.ToString(),
+							Operation.Path,
+							NiagaraSystemStructurePatchHint));
+						return false;
+					}
+
+					++AddedEmitterCount;
+				}
+
+				const int32 RemovedEmitterCount = CurrentEmitters.Num() - MatchedCurrentEmitters.Num();
+				if (AddedEmitterCount > 0 && RemovedEmitterCount > 0)
+				{
+					OutWarnings.Add(TEXT("NiagaraSystem exact /emitters request both adds and removes emitters. Replacement-like edits may generate new handle ids and unique instance names."));
+				}
+
+				Step.NewValue = MakeEmittersJsonValue(Step.Emitters);
+			}
+			else
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					FString::Printf(TEXT("NiagaraSystem structure route '%s' is not supported."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraSystemStructurePatchHint));
+				return false;
 			}
 
-			if (AddedParameterCount > 0 && RemovedParameterCount > 0)
+			FString CompareReason;
+			if (AreStructureValuesEquivalent(Step.OldValue, Step.NewValue, *RouteSpec, CompareReason))
 			{
-				OutWarnings.Add(TEXT("NiagaraSystem exact /user_parameters request both adds and removes parameters. Rename-like edits are treated as remove+add and do not preserve existing graph references."));
-			}
-
-			Step.NewValue = MakeUserParametersJsonValue(Step.UserParameters);
-			if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
-			{
-				OutWarnings.Add(TEXT("Patch '/user_parameters' does not change the current NiagaraSystem user parameter block and was skipped."));
+				OutWarnings.Add(FString::Printf(TEXT("Patch '%s' does not change the current NiagaraSystem structure block and was skipped."), RouteSpec->Path));
 				continue;
+			}
+
+			if (!CompareReason.IsEmpty())
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INTERNAL_ERROR"),
+					CompareReason,
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraSystemStructurePatchHint));
+				return false;
 			}
 
 			OutSteps.Add(MoveTemp(Step));
@@ -1283,6 +1802,173 @@ namespace
 		});
 	}
 
+	const FUnrealAssistantCurrentNiagaraEmitterHandle* FindMatchingCurrentEmitterHandle(
+		const FUnrealAssistantNiagaraEmitterHandleSpec& DesiredEmitter,
+		const TArray<FUnrealAssistantCurrentNiagaraEmitterHandle>& CurrentEmitters)
+	{
+		const FUnrealAssistantCurrentNiagaraEmitterHandle* MatchById = nullptr;
+		const FUnrealAssistantCurrentNiagaraEmitterHandle* MatchByInstanceObject = nullptr;
+		const FUnrealAssistantCurrentNiagaraEmitterHandle* MatchByName = nullptr;
+
+		for (const FUnrealAssistantCurrentNiagaraEmitterHandle& CurrentEmitter : CurrentEmitters)
+		{
+			if (!DesiredEmitter.Id.IsEmpty() &&
+				DesiredEmitter.Id.Equals(CurrentEmitter.IdString, ESearchCase::CaseSensitive))
+			{
+				MatchById = &CurrentEmitter;
+			}
+
+			if (!DesiredEmitter.InstanceObject.IsEmpty() &&
+				DesiredEmitter.InstanceObject.Equals(CurrentEmitter.InstanceObject, ESearchCase::CaseSensitive))
+			{
+				MatchByInstanceObject = &CurrentEmitter;
+			}
+
+			if (DesiredEmitter.Name.Equals(CurrentEmitter.Name, ESearchCase::CaseSensitive))
+			{
+				MatchByName = &CurrentEmitter;
+			}
+		}
+
+		const FUnrealAssistantCurrentNiagaraEmitterHandle* Match = MatchById != nullptr ? MatchById : (MatchByInstanceObject != nullptr ? MatchByInstanceObject : MatchByName);
+		if (Match == nullptr)
+		{
+			return nullptr;
+		}
+
+		if ((!DesiredEmitter.SourceEmitter.IsEmpty() && !DesiredEmitter.SourceEmitter.Equals(Match->SourceEmitter, ESearchCase::CaseSensitive)) ||
+			(!DesiredEmitter.Version.IsEmpty() && !DesiredEmitter.Version.Equals(Match->Version, ESearchCase::CaseSensitive)))
+		{
+			return nullptr;
+		}
+
+		return Match;
+	}
+
+	FNiagaraEmitterHandle* FindLiveEmitterHandleById(UNiagaraSystem* NiagaraSystem, const FGuid& HandleId)
+	{
+		if (NiagaraSystem == nullptr || !HandleId.IsValid())
+		{
+			return nullptr;
+		}
+
+		for (FNiagaraEmitterHandle& EmitterHandle : NiagaraSystem->GetEmitterHandles())
+		{
+			if (EmitterHandle.GetId() == HandleId)
+			{
+				return &EmitterHandle;
+			}
+		}
+
+		return nullptr;
+	}
+
+	FString MakeUniqueTemporaryEmitterName(const TSet<FString>& ReservedNames, int32& InOutCounter)
+	{
+		for (;;)
+		{
+			const FString Candidate = FString::Printf(TEXT("__UA_TempEmitter_%d"), ++InOutCounter);
+			if (!ReservedNames.Contains(Candidate))
+			{
+				return Candidate;
+			}
+		}
+	}
+
+	bool TryResolveEmitterCreationSource(
+		const FUnrealAssistantNiagaraEmitterHandleSpec& DesiredEmitter,
+		const TArray<FUnrealAssistantCurrentNiagaraEmitterHandle>& CurrentEmitters,
+		const FUnrealAssistantCurrentNiagaraEmitterHandle*& OutDuplicateSource,
+		UNiagaraEmitter*& OutSourceEmitter,
+		FGuid& OutVersionGuid,
+		FString& OutReason)
+	{
+		OutDuplicateSource = nullptr;
+		OutSourceEmitter = nullptr;
+		OutVersionGuid.Invalidate();
+		OutReason.Reset();
+
+		if (!DesiredEmitter.InstanceObject.IsEmpty())
+		{
+			for (const FUnrealAssistantCurrentNiagaraEmitterHandle& CurrentEmitter : CurrentEmitters)
+			{
+				if (DesiredEmitter.InstanceObject.Equals(CurrentEmitter.InstanceObject, ESearchCase::CaseSensitive))
+				{
+					OutDuplicateSource = &CurrentEmitter;
+					break;
+				}
+			}
+
+			if (OutDuplicateSource == nullptr)
+			{
+				OutSourceEmitter = LoadObject<UNiagaraEmitter>(nullptr, *DesiredEmitter.InstanceObject);
+				if (OutSourceEmitter == nullptr)
+				{
+					OutReason = FString::Printf(
+						TEXT("NiagaraSystem exact /emitters could not load instance_object '%s' for emitter '%s'."),
+						*DesiredEmitter.InstanceObject,
+						*DesiredEmitter.Name);
+					return false;
+				}
+			}
+		}
+
+		if (OutDuplicateSource == nullptr && OutSourceEmitter == nullptr && !DesiredEmitter.SourceEmitter.IsEmpty())
+		{
+			OutSourceEmitter = LoadObject<UNiagaraEmitter>(nullptr, *DesiredEmitter.SourceEmitter);
+			if (OutSourceEmitter == nullptr)
+			{
+				OutReason = FString::Printf(
+					TEXT("NiagaraSystem exact /emitters could not load source_emitter '%s' for emitter '%s'."),
+					*DesiredEmitter.SourceEmitter,
+					*DesiredEmitter.Name);
+				return false;
+			}
+		}
+
+		if (OutDuplicateSource == nullptr && OutSourceEmitter == nullptr)
+		{
+			OutReason = FString::Printf(
+				TEXT("NiagaraSystem exact /emitters needs a resolvable 'instance_object' or 'source_emitter' for emitter '%s'."),
+				*DesiredEmitter.Name);
+			return false;
+		}
+
+		if (!DesiredEmitter.Version.IsEmpty())
+		{
+			if (!TryParseGuidString(DesiredEmitter.Version, OutVersionGuid))
+			{
+				OutReason = FString::Printf(
+					TEXT("NiagaraSystem exact /emitters received an invalid version guid '%s' for emitter '%s'."),
+					*DesiredEmitter.Version,
+					*DesiredEmitter.Name);
+				return false;
+			}
+		}
+		else if (OutDuplicateSource != nullptr)
+		{
+			if (!TryParseGuidString(OutDuplicateSource->Version, OutVersionGuid))
+			{
+				OutReason = FString::Printf(
+					TEXT("NiagaraSystem current emitter '%s' is missing a valid source version for duplication."),
+					*OutDuplicateSource->Name);
+				return false;
+			}
+		}
+		else if (OutSourceEmitter != nullptr)
+		{
+			OutVersionGuid = OutSourceEmitter->GetExposedVersion().VersionGuid;
+		}
+
+		if (!OutVersionGuid.IsValid())
+		{
+			OutReason = FString::Printf(TEXT("NiagaraSystem emitter '%s' requires a valid source version."), *DesiredEmitter.Name);
+			return false;
+		}
+
+		return true;
+	}
+
 	bool TryApplyUserParametersStructureStep(
 		UNiagaraSystem* NiagaraSystem,
 		const FUnrealAssistantNiagaraSystemStructureStep& Step,
@@ -1376,6 +2062,190 @@ namespace
 		return true;
 	}
 
+	bool TryApplyEmittersStructureStep(
+		UNiagaraSystem* NiagaraSystem,
+		const FUnrealAssistantNiagaraSystemStructureStep& Step,
+		FString& OutReason)
+	{
+		if (NiagaraSystem == nullptr)
+		{
+			OutReason = TEXT("NiagaraSystem is null.");
+			return false;
+		}
+
+		TArray<FUnrealAssistantCurrentNiagaraEmitterHandle> OriginalEmitters;
+		CollectCurrentEmitterHandles(NiagaraSystem, OriginalEmitters);
+
+		TMap<int32, FGuid> PreservedEmitterIdsByDesiredIndex;
+		TMap<FGuid, FString> PreservedFinalNames;
+		TSet<FGuid> ClaimedOriginalEmitterIds;
+		TSet<FString> DesiredNames;
+		for (const FUnrealAssistantNiagaraEmitterHandleSpec& DesiredEmitter : Step.Emitters)
+		{
+			DesiredNames.Add(DesiredEmitter.Name);
+		}
+
+		for (int32 DesiredIndex = 0; DesiredIndex < Step.Emitters.Num(); ++DesiredIndex)
+		{
+			const FUnrealAssistantNiagaraEmitterHandleSpec& DesiredEmitter = Step.Emitters[DesiredIndex];
+			const FUnrealAssistantCurrentNiagaraEmitterHandle* Match = FindMatchingCurrentEmitterHandle(DesiredEmitter, OriginalEmitters);
+			if (Match != nullptr && !ClaimedOriginalEmitterIds.Contains(Match->Id))
+			{
+				ClaimedOriginalEmitterIds.Add(Match->Id);
+				PreservedEmitterIdsByDesiredIndex.Add(DesiredIndex, Match->Id);
+				PreservedFinalNames.Add(Match->Id, DesiredEmitter.Name);
+			}
+		}
+
+		TSet<FString> ReservedNames;
+		for (const FUnrealAssistantCurrentNiagaraEmitterHandle& CurrentEmitter : OriginalEmitters)
+		{
+			ReservedNames.Add(CurrentEmitter.Name);
+		}
+		for (const FString& DesiredName : DesiredNames)
+		{
+			ReservedNames.Add(DesiredName);
+		}
+
+		int32 TempNameCounter = 0;
+		for (const FUnrealAssistantCurrentNiagaraEmitterHandle& CurrentEmitter : OriginalEmitters)
+		{
+			const FString* PreservedName = PreservedFinalNames.Find(CurrentEmitter.Id);
+			const bool bWillBeRemoved = PreservedName == nullptr;
+			const bool bNeedsTemporaryRename =
+				(PreservedName != nullptr && !CurrentEmitter.Name.Equals(*PreservedName, ESearchCase::CaseSensitive)) ||
+				(bWillBeRemoved && DesiredNames.Contains(CurrentEmitter.Name));
+
+			if (!bNeedsTemporaryRename)
+			{
+				continue;
+			}
+
+			FNiagaraEmitterHandle* LiveHandle = FindLiveEmitterHandleById(NiagaraSystem, CurrentEmitter.Id);
+			if (LiveHandle == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("NiagaraSystem could not resolve emitter '%s' for temporary rename."), *CurrentEmitter.Name);
+				return false;
+			}
+
+			const FString TempName = MakeUniqueTemporaryEmitterName(ReservedNames, TempNameCounter);
+			ReservedNames.Add(TempName);
+			LiveHandle->SetName(FName(*TempName), *NiagaraSystem);
+		}
+
+		TArray<FGuid> DesiredOrderIds;
+		DesiredOrderIds.Reserve(Step.Emitters.Num());
+
+		for (int32 DesiredIndex = 0; DesiredIndex < Step.Emitters.Num(); ++DesiredIndex)
+		{
+			const FUnrealAssistantNiagaraEmitterHandleSpec& DesiredEmitter = Step.Emitters[DesiredIndex];
+			if (const FGuid* PreservedId = PreservedEmitterIdsByDesiredIndex.Find(DesiredIndex))
+			{
+				FNiagaraEmitterHandle* LiveHandle = FindLiveEmitterHandleById(NiagaraSystem, *PreservedId);
+				if (LiveHandle == nullptr)
+				{
+					OutReason = FString::Printf(TEXT("NiagaraSystem could not resolve preserved emitter '%s'."), *DesiredEmitter.Name);
+					return false;
+				}
+
+				LiveHandle->SetIsEnabled(DesiredEmitter.bEnabled, *NiagaraSystem, false);
+				if (LiveHandle->GetEmitterMode() != DesiredEmitter.Mode)
+				{
+					LiveHandle->SetEmitterMode(*NiagaraSystem, DesiredEmitter.Mode);
+				}
+
+				DesiredOrderIds.Add(*PreservedId);
+				continue;
+			}
+
+			const FUnrealAssistantCurrentNiagaraEmitterHandle* DuplicateSource = nullptr;
+			UNiagaraEmitter* SourceEmitter = nullptr;
+			FGuid VersionGuid;
+			if (!TryResolveEmitterCreationSource(DesiredEmitter, OriginalEmitters, DuplicateSource, SourceEmitter, VersionGuid, OutReason))
+			{
+				return false;
+			}
+
+			FNiagaraEmitterHandle NewHandle;
+			if (DuplicateSource != nullptr)
+			{
+				FNiagaraEmitterHandle* LiveSourceHandle = FindLiveEmitterHandleById(NiagaraSystem, DuplicateSource->Id);
+				if (LiveSourceHandle == nullptr)
+				{
+					OutReason = FString::Printf(TEXT("NiagaraSystem could not resolve emitter source '%s' for duplication."), *DuplicateSource->Name);
+					return false;
+				}
+
+				NewHandle = NiagaraSystem->DuplicateEmitterHandle(*LiveSourceHandle, FName(*DesiredEmitter.Name));
+			}
+			else
+			{
+				NewHandle = NiagaraSystem->AddEmitterHandle(*SourceEmitter, FName(*DesiredEmitter.Name), VersionGuid);
+			}
+
+			FNiagaraEmitterHandle* LiveNewHandle = FindLiveEmitterHandleById(NiagaraSystem, NewHandle.GetId());
+			if (LiveNewHandle == nullptr)
+			{
+				OutReason = FString::Printf(TEXT("NiagaraSystem failed to resolve newly added emitter '%s'."), *DesiredEmitter.Name);
+				return false;
+			}
+
+			LiveNewHandle->SetIsEnabled(DesiredEmitter.bEnabled, *NiagaraSystem, false);
+			if (LiveNewHandle->GetEmitterMode() != DesiredEmitter.Mode)
+			{
+				LiveNewHandle->SetEmitterMode(*NiagaraSystem, DesiredEmitter.Mode);
+			}
+
+			DesiredOrderIds.Add(LiveNewHandle->GetId());
+		}
+
+		for (const TPair<FGuid, FString>& FinalNamePair : PreservedFinalNames)
+		{
+			FNiagaraEmitterHandle* LiveHandle = FindLiveEmitterHandleById(NiagaraSystem, FinalNamePair.Key);
+			if (LiveHandle == nullptr)
+			{
+				OutReason = TEXT("NiagaraSystem could not restore preserved emitter names.");
+				return false;
+			}
+
+			if (!LiveHandle->GetName().ToString().Equals(FinalNamePair.Value, ESearchCase::CaseSensitive))
+			{
+				LiveHandle->SetName(FName(*FinalNamePair.Value), *NiagaraSystem);
+			}
+		}
+
+		TSet<FGuid> EmitterIdsToRemove;
+		for (const FUnrealAssistantCurrentNiagaraEmitterHandle& CurrentEmitter : OriginalEmitters)
+		{
+			if (!ClaimedOriginalEmitterIds.Contains(CurrentEmitter.Id))
+			{
+				EmitterIdsToRemove.Add(CurrentEmitter.Id);
+			}
+		}
+
+		if (!EmitterIdsToRemove.IsEmpty())
+		{
+			NiagaraSystem->RemoveEmitterHandlesById(EmitterIdsToRemove);
+		}
+
+		TArray<FNiagaraEmitterHandle> ReorderedHandles;
+		ReorderedHandles.Reserve(DesiredOrderIds.Num());
+		for (const FGuid& DesiredId : DesiredOrderIds)
+		{
+			FNiagaraEmitterHandle* LiveHandle = FindLiveEmitterHandleById(NiagaraSystem, DesiredId);
+			if (LiveHandle == nullptr)
+			{
+				OutReason = TEXT("NiagaraSystem could not reorder emitters after applying exact /emitters.");
+				return false;
+			}
+
+			ReorderedHandles.Add(*LiveHandle);
+		}
+
+		NiagaraSystem->GetEmitterHandles() = MoveTemp(ReorderedHandles);
+		return true;
+	}
+
 	bool TryApplyStructureSteps(
 		UNiagaraSystem* NiagaraSystem,
 		const TArray<FUnrealAssistantNiagaraSystemStructureStep>& Steps,
@@ -1401,6 +2271,12 @@ namespace
 			if (Step.RouteSpec == nullptr)
 			{
 				continue;
+			}
+
+			if (Step.RouteSpec->Kind == ENiagaraSystemStructureKind::Emitters &&
+				!TryApplyEmittersStructureStep(NiagaraSystem, Step, OutReason))
+			{
+				return false;
 			}
 
 			if (Step.RouteSpec->Kind == ENiagaraSystemStructureKind::UserParameters &&
@@ -1718,7 +2594,7 @@ bool FUnrealAssistantNiagaraSystemWriter::ExecutePatch(
 		OutResult = {};
 		OutResult.Errors.Add({
 			TEXT("INVALID_REQUEST"),
-			TEXT("NiagaraSystem Layer 2 exact /user_parameters requests must currently be sent separately from NiagaraSystem Layer 1 routes under /defaults and /fixed_bounds."),
+			TEXT("NiagaraSystem Layer 2 exact /emitters and /user_parameters requests must currently be sent separately from NiagaraSystem Layer 1 routes under /defaults and /fixed_bounds."),
 			AssetData.PackageName.ToString(),
 			TEXT("patch"),
 			NiagaraSystemStructurePatchHint

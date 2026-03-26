@@ -2766,10 +2766,10 @@ namespace
 						TEXT("/fixed_bounds/box/max/y"),
 						TEXT("/fixed_bounds/box/max/z")
 					},
-					TEXT("NiagaraSystem now has a live layer-1 writer for stable defaults and fixed_bounds routes. exact /user_parameters now executes in Layer 2, while emitters remain declaration-only.")
+					TEXT("NiagaraSystem now has a live layer-1 writer for stable defaults and fixed_bounds routes. exact /emitters and exact /user_parameters now execute in Layer 2.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("partial"),
+					TEXT("active"),
 					{
 						TEXT("emitter handle collections"),
 						TEXT("existing exposed parameter collections"),
@@ -2780,9 +2780,10 @@ namespace
 						TEXT("/user_parameters")
 					},
 					{
+						TEXT("/emitters"),
 						TEXT("/user_parameters")
 					},
-					TEXT("NiagaraSystem now has an exact Layer 2 writer for /user_parameters on stable pin-default-capable exposed parameter types. emitters remain declaration-only, and rename-like parameter replacements are treated as remove+add without reference preservation.")
+					TEXT("NiagaraSystem now has exact Layer 2 writers for /emitters and /user_parameters. /emitters performs full-array emitter-handle replacement over the exported collection while /user_parameters keeps stable pin-default-capable exposed parameter types and treats rename-like replacements as remove+add without reference preservation.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2791,7 +2792,7 @@ namespace
 						TEXT("runtime rapid-iteration cache")
 					})
 			},
-			TEXT("NiagaraSystem now has executable layer-1 defaults and fixed_bounds routes plus an exact Layer 2 /user_parameters writer. emitters remain declaration-only.")
+			TEXT("NiagaraSystem now has executable layer-1 defaults and fixed_bounds routes plus exact Layer 2 writers for /emitters and /user_parameters.")
 		);
 	}
 
@@ -3523,6 +3524,7 @@ namespace
 				{
 					TEXT("/defaults"),
 					TEXT("/fixed_bounds"),
+					TEXT("/emitters"),
 					TEXT("/user_parameters")
 				},
 				MakeNiagaraSystemThreeLayerModel());
