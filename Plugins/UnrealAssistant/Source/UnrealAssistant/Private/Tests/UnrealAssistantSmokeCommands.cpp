@@ -658,6 +658,7 @@ namespace
 		EmitterData->bRequiresPersistentIDs = 0u;
 		EmitterData->AllocationMode = EParticleAllocationMode::AutomaticEstimate;
 		EmitterData->PreAllocationCount = 0;
+		EmitterData->EmitterDependencies.Reset();
 		EmitterData->FixedBounds = FBox(FVector(-10.0f, -20.0f, -30.0f), FVector(40.0f, 50.0f, 60.0f));
 		NiagaraEmitter->PostEditChange();
 		NiagaraEmitter->MarkPackageDirty();

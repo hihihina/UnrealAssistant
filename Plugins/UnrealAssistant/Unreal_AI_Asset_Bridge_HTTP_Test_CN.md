@@ -138,6 +138,7 @@
 | TC-044 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 ControlRigBlueprint Layer 2 exact `/hierarchy/elements` 写能力闭环，并记录 exact `/modules/references` 因缺少合法 `ModularRig` 样本而保留 live 补测；`/graphs/model_graphs` 改为导出只读摘要 | 通过 |
 | TC-045 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 LevelSequence Layer 2 exact `/folders` 与 exact `/marked_frames` 写能力闭环，并将 `bindings`、`tracks` 调整为导出只读摘要 | 通过 |
 | TC-046 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraSystem Layer 2 exact `/user_parameters` 写能力闭环，并记录 `/emitters` 继续保持 declaration-only | 通过 |
+| TC-047 | build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit | 验证 NiagaraEmitter Layer 2 exact `/dependencies` 写能力闭环，并记录其余复杂结构块已收口为导出只读摘要 | 通过 |
 
 ## 5. 详细测试记录
 
@@ -523,7 +524,7 @@ $export
 - `World`：`/defaults`、`/world_settings`、`/streaming_levels`
 - `PhysicsAsset`：`/defaults`、`/bodies`、`/constraints`
 - `WidgetBlueprint`：`/defaults`、`/variables`、`/widget_tree`、`/bindings`、`/animations`
-- `NiagaraEmitter`：`/defaults`、`/fixed_bounds`
+- `NiagaraEmitter`：`/defaults`、`/fixed_bounds`、`/dependencies`
 - `NiagaraParameterCollection`：`/defaults`、`/parameters`、`/default_instance`
 - `NiagaraSystem`：`/defaults`、`/fixed_bounds`、`/emitters`、`/user_parameters`
 - `LevelSequence`：Layer 1 已执行 `/defaults`；Layer 2 已执行 exact `/folders`、exact `/marked_frames`；`bindings` 与 `tracks` 已回收为导出只读摘要，不再作为正式 patch root
@@ -873,6 +874,7 @@ revert 结果：
 - `MaterialParameterCollection` 深度结构化导出
 - `TextureRenderTarget2D` 深度结构化导出
 - `NiagaraEmitter` 深度结构化导出
+- `NiagaraEmitter` Layer 2 exact `/dependencies` 写能力闭环
 - `NiagaraParameterCollection` 深度结构化导出
 - `CurveFloat` 深度结构化导出
 - `CurveLinearColor` 深度结构化导出
@@ -2605,3 +2607,68 @@ Invoke-RestMethod -Method Post `
 - exact `/user_parameters` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`NiagaraSystem` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
 - `NiagaraSystem` 当前正式收口的 Layer 2 contract 只有 exact `/user_parameters`；`/emitters` 继续保持 declaration-only，不在本轮误记为通过
 - 为避免后续返工，exact `/user_parameters` 目前要求复用导出的 canonical `type_name`，并只对稳定的 pin-default-capable exposed parameter 类型开放新增/改值；rename-like 变更按 remove+add 处理，且当前不能与 `Layer 1` 的 `/defaults`、`/fixed_bounds` 在同一次 `apply_patch` 中混发
+
+### 5.35H `build + inspect_asset + export_asset_json + apply_patch + get_audit + revert_audit`：`NiagaraEmitter` Layer 2 exact `/dependencies` 写能力验证
+
+测试时间：
+
+- `2026-03-26`
+
+测试资产：
+
+- `/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke`
+
+测试写入路径：
+
+- exact `/dependencies`
+
+测试目的：
+
+- 完成 `NiagaraEmitter` Layer 2 contract 的第一条正式结构写回路由，并验证 exact `/dependencies` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环
+- 将 `NiagaraEmitter` 的 Layer 2 contract 收口为“exact `/dependencies` 可执行，其余复杂结构块统一保留为导出只读摘要”，避免在当前阶段对 Renderer / SimulationStage / EventHandler / Script 图关系承诺不可稳定重建的对象身份与子类初始化规则
+
+执行步骤：
+
+- 先扩展 `NiagaraEmitter` 导出与 writer：exact `/dependencies` 通过完整数组替换执行结构写回，并把正式 patch root 收口为 `[/defaults, /fixed_bounds, /dependencies]`
+- 将 `UnrealAssistant.CreateNiagaraEmitterSmoke` 的基线刷新逻辑补齐为“清空 `EmitterDependencies`”，确保烟测资产每次都回到 `dependency_count = 0`
+- 重新执行 `F:\ue5\UE_5.6\Engine\Build\BatchFiles\Build.bat Pluging_Test_ProjectEditor Win64 Development e:\Users\saber\Desktop\Pluging_Test_Project\Pluging_Test_Project.uproject -WaitMutex -NoHotReloadFromIDE`
+- 以后台模式启动 Unreal Editor：`-NoSplash -NullRHI -Unattended -NoSound -NoLoadingScreen -ExecCmds="UnrealAssistant.CreateNiagaraEmitterSmoke"`
+- 先对 `/Game/UnrealAssistantSmoke/NE_UnrealAssistantSmoke` 执行 `inspect_asset` 与 `export_asset_json`，确认 `supported_patch_roots` / `declared_patch_roots` 已同步对齐到 `[/defaults, /fixed_bounds, /dependencies]`
+- 对 exact `/dependencies` 发起真实结构烟测：从空数组基线新增一条 `binding_mode = Self` 的依赖项；导出中的 canonical 结果会稳定显示为 `emitter_name = None`
+- 先执行 `apply_patch(dry_run=true)` 验证结构预览、按层 diff 和计划变更数量；再执行正式 `apply_patch`
+- 正式写回后再次导出，确认依赖数组已真实落盘；随后执行 `get_audit(include_snapshots=true)` 读取按层审计摘要、diff 路径和前后快照
+- 最后执行 `revert_audit`，再次导出确认 `/dependencies` 已恢复到空数组基线
+- 额外补一条混发拒绝验证：在同一 `apply_patch(dry_run=true)` 请求里同时提交 exact `/dependencies` 与 `Layer 1` 的 `/defaults/local_space`，确认返回 `INVALID_REQUEST`
+
+关键结果：
+
+- `inspect_asset.supported_patch_roots = [/defaults, /fixed_bounds, /dependencies]`
+- `inspect_asset.declared_patch_roots = [/defaults, /fixed_bounds, /dependencies]`
+- `inspect_asset.three_layer_model.status = active`
+- `inspect_asset.three_layer_model.layer_2.status = partial`
+- 基线导出结果：`dependency_count = 0`
+- `dry_run.success = true`
+- `dry_run.warnings = []`
+- `dry_run.result.planned_change_count = 1`
+- `dry_run.result.preview_diff.changes[0].path = /dependencies`
+- `dry_run.result.preview_diff.changes[0].layer_id = layer_2`
+- `apply_patch.success = true`
+- `apply_patch.warnings = []`
+- `apply_patch.result.audit_id = 632f8c2e-4636-07f9-a83c-afab983ba795`
+- 正式写回后的再次导出结果：`dependency_count = 1`
+- 正式写回后的结构抽样：`binding_mode = Self`、`emitter_name = None`
+- `get_audit.success = true`
+- `get_audit.result.items[0].layer_summary.active_changed_layers = [layer_2]`
+- `get_audit.result.items[0].diff.changes[0].path = /dependencies`
+- `get_audit.result.items[0].diff.changes[0].layer_id = layer_2`
+- `revert_audit.success = true`
+- `revert_audit.result.audit_id = 1fe33042-4b34-901a-32bd-dfafc5aaa4f7`
+- `revert_audit.result.source_audit_id = 632f8c2e-4636-07f9-a83c-afab983ba795`
+- 回滚后的再次导出结果：`dependency_count = 0`
+- 混发拒绝结果：`apply_patch.success = false`、`errors[0].code = INVALID_REQUEST`
+
+结论：
+
+- exact `/dependencies` 已具备 `dry_run -> 正式写入 -> 审计 -> 回滚 -> 导出复查` 的完整链路，`NiagaraEmitter` 已从“Layer 1 可执行”推进到“Layer 2 partial 可执行”
+- `NiagaraEmitter` 当前正式收口的 Layer 2 contract 只有 exact `/dependencies`；`scripts`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings` 与 `versioning` 已统一改记为导出只读摘要，不再作为正式 patch root
+- exact `/dependencies` 当前按完整数组替换执行，`Self` 依赖在导出里会稳定显示为 `emitter_name = None`；同时它必须与 `Layer 1` 的 `/defaults`、`/fixed_bounds` 分开发送，混发会被显式拒绝

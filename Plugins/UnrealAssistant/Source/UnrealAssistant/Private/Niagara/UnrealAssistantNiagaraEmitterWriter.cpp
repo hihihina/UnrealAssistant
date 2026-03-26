@@ -4,13 +4,16 @@
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "NiagaraCommon.h"
+#include "NiagaraDataInterfaceEmitterBinding.h"
 #include "NiagaraEmitter.h"
+#include "NiagaraSystem.h"
 #include "Patching/UnrealAssistantPatchJsonUtils.h"
 #include "ScopedTransaction.h"
 
 namespace
 {
-	constexpr const TCHAR* NiagaraEmitterPatchHint = TEXT("Use export_asset_json first and patch supported NiagaraEmitter /defaults or /fixed_bounds routes.");
+	constexpr const TCHAR* NiagaraEmitterPatchHint = TEXT("Use export_asset_json first and patch supported NiagaraEmitter /defaults or /fixed_bounds routes, or replace the exact Layer 2 /dependencies block.");
+	constexpr const TCHAR* NiagaraEmitterStructurePatchHint = TEXT("Use export_asset_json first and replace the full exported /dependencies block. Do not mix this exact Layer 2 structure route with NiagaraEmitter Layer 1 routes.");
 
 	enum class ENiagaraEmitterFieldKind : uint8
 	{
@@ -29,6 +32,11 @@ namespace
 		FixedBoundsMaxZ
 	};
 
+	enum class ENiagaraEmitterStructureKind : uint8
+	{
+		Dependencies
+	};
+
 	struct FNiagaraEmitterRouteSpec
 	{
 		const TCHAR* Path;
@@ -42,6 +50,28 @@ namespace
 		const FNiagaraEmitterRouteSpec* RouteSpec = nullptr;
 		TSharedPtr<FJsonValue> OldValue;
 		TSharedPtr<FJsonValue> NewValue;
+	};
+
+	struct FNiagaraEmitterStructureRouteSpec
+	{
+		const TCHAR* Path;
+		const TCHAR* RootField;
+		ENiagaraEmitterStructureKind Kind;
+	};
+
+	struct FUnrealAssistantNiagaraEmitterDependencySpec
+	{
+		ENiagaraDataInterfaceEmitterBindingMode BindingMode = ENiagaraDataInterfaceEmitterBindingMode::Other;
+		FString BindingModeName;
+		FString EmitterName;
+	};
+
+	struct FUnrealAssistantNiagaraEmitterStructureStep
+	{
+		const FNiagaraEmitterStructureRouteSpec* RouteSpec = nullptr;
+		TSharedPtr<FJsonValue> OldValue;
+		TSharedPtr<FJsonValue> NewValue;
+		TArray<FUnrealAssistantNiagaraEmitterDependencySpec> Dependencies;
 	};
 
 	struct FDesiredNiagaraEmitterState
@@ -72,6 +102,10 @@ namespace
 		{ TEXT("/fixed_bounds/box/max/z"), TEXT("fixed_bounds/box/max"), TEXT("z"), ENiagaraEmitterFieldKind::FixedBoundsMaxZ }
 	};
 
+	const FNiagaraEmitterStructureRouteSpec NiagaraEmitterStructureRouteSpecs[] = {
+		{ TEXT("/dependencies"), TEXT("dependencies"), ENiagaraEmitterStructureKind::Dependencies }
+	};
+
 	FString NormalizePatchPath(const FString& Path)
 	{
 		FString Normalized = Path;
@@ -96,6 +130,41 @@ namespace
 		}
 
 		return nullptr;
+	}
+
+	const FNiagaraEmitterStructureRouteSpec* FindStructureRouteSpec(const FString& Path)
+	{
+		const FString NormalizedPath = NormalizePatchPath(Path);
+		for (const FNiagaraEmitterStructureRouteSpec& Spec : NiagaraEmitterStructureRouteSpecs)
+		{
+			if (NormalizedPath.Equals(Spec.Path, ESearchCase::CaseSensitive))
+			{
+				return &Spec;
+			}
+		}
+
+		return nullptr;
+	}
+
+	TSharedPtr<FJsonValue> GetCurrentStructureValue(const TSharedPtr<FJsonObject>& Snapshot, const FNiagaraEmitterStructureRouteSpec& Spec)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return MakeShared<FJsonValueNull>();
+		}
+
+		if (const TSharedPtr<FJsonValue>* Value = Snapshot->Values.Find(Spec.RootField))
+		{
+			return UnrealAssistant::Patching::CloneJsonValue(*Value);
+		}
+
+		return MakeShared<FJsonValueNull>();
+	}
+
+	bool TryGetStringField(const TSharedPtr<FJsonObject>& Object, const TCHAR* FieldName, FString& OutValue)
+	{
+		OutValue.Reset();
+		return Object.IsValid() && Object->TryGetStringField(FieldName, OutValue);
 	}
 
 	FUnrealAssistantCommandError MakePatchError(
@@ -436,6 +505,185 @@ namespace
 		}
 	}
 
+	bool TryBuildCanonicalDependencySpec(
+		const TSharedPtr<FJsonObject>& DependencyObject,
+		FUnrealAssistantNiagaraEmitterDependencySpec& OutSpec,
+		FString& OutReason)
+	{
+		OutSpec = {};
+		OutReason.Reset();
+
+		if (!DependencyObject.IsValid())
+		{
+			OutReason = TEXT("NiagaraEmitter exact /dependencies requires each array entry to be an object.");
+			return false;
+		}
+
+		FString RequestedBindingMode;
+		if (!TryGetStringField(DependencyObject, TEXT("binding_mode"), RequestedBindingMode) || RequestedBindingMode.IsEmpty())
+		{
+			OutReason = TEXT("NiagaraEmitter exact /dependencies requires every entry to provide a non-empty string 'binding_mode'.");
+			return false;
+		}
+
+		if (!TryResolveEnumValueByName(RequestedBindingMode, OutSpec.BindingMode, OutSpec.BindingModeName))
+		{
+			OutReason = FString::Printf(
+				TEXT("NiagaraEmitter dependency binding_mode '%s' is invalid. Expected Self or Other."),
+				*RequestedBindingMode);
+			return false;
+		}
+
+		TryGetStringField(DependencyObject, TEXT("emitter_name"), OutSpec.EmitterName);
+		OutSpec.EmitterName.TrimStartAndEndInline();
+		if (OutSpec.BindingMode == ENiagaraDataInterfaceEmitterBindingMode::Self)
+		{
+			OutSpec.EmitterName = TEXT("None");
+		}
+		else if (OutSpec.EmitterName.IsEmpty())
+		{
+			OutReason = TEXT("NiagaraEmitter exact /dependencies requires 'emitter_name' when binding_mode is Other.");
+			return false;
+		}
+
+		return true;
+	}
+
+	TSharedPtr<FJsonValue> MakeDependencyJsonValue(const FUnrealAssistantNiagaraEmitterDependencySpec& Dependency)
+	{
+		TSharedPtr<FJsonObject> DependencyObject = MakeShared<FJsonObject>();
+		DependencyObject->SetStringField(TEXT("binding_mode"), Dependency.BindingModeName);
+		DependencyObject->SetStringField(TEXT("emitter_name"), Dependency.EmitterName);
+		return MakeShared<FJsonValueObject>(DependencyObject);
+	}
+
+	TSharedPtr<FJsonValue> MakeDependenciesJsonValue(const TArray<FUnrealAssistantNiagaraEmitterDependencySpec>& Dependencies)
+	{
+		TArray<TSharedPtr<FJsonValue>> JsonDependencies;
+		JsonDependencies.Reserve(Dependencies.Num());
+		for (const FUnrealAssistantNiagaraEmitterDependencySpec& Dependency : Dependencies)
+		{
+			JsonDependencies.Add(MakeDependencyJsonValue(Dependency));
+		}
+
+		return MakeShared<FJsonValueArray>(JsonDependencies);
+	}
+
+	bool TryParseDependenciesValue(
+		const TSharedPtr<FJsonValue>& InputValue,
+		TArray<FUnrealAssistantNiagaraEmitterDependencySpec>& OutDependencies,
+		FString& OutReason)
+	{
+		OutDependencies.Reset();
+		OutReason.Reset();
+
+		if (!InputValue.IsValid() || InputValue->Type != EJson::Array)
+		{
+			OutReason = TEXT("NiagaraEmitter exact /dependencies expects an array value.");
+			return false;
+		}
+
+		for (const TSharedPtr<FJsonValue>& EntryValue : InputValue->AsArray())
+		{
+			if (!EntryValue.IsValid() || EntryValue->Type != EJson::Object)
+			{
+				OutReason = TEXT("NiagaraEmitter exact /dependencies requires each array entry to be an object.");
+				return false;
+			}
+
+			FUnrealAssistantNiagaraEmitterDependencySpec Dependency;
+			if (!TryBuildCanonicalDependencySpec(EntryValue->AsObject(), Dependency, OutReason))
+			{
+				return false;
+			}
+
+			OutDependencies.Add(MoveTemp(Dependency));
+		}
+
+		return true;
+	}
+
+	void ApplyStructurePreviewSnapshot(
+		const TSharedPtr<FJsonObject>& Snapshot,
+		const TArray<FUnrealAssistantNiagaraEmitterStructureStep>& Steps)
+	{
+		if (!Snapshot.IsValid())
+		{
+			return;
+		}
+
+		for (const FUnrealAssistantNiagaraEmitterStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			Snapshot->SetField(Step.RouteSpec->RootField, UnrealAssistant::Patching::CloneJsonValue(Step.NewValue));
+		}
+	}
+
+	void AddStructureDiffIfRouteChanged(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterSnapshot,
+		const FNiagaraEmitterStructureRouteSpec& Spec,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		const TSharedPtr<FJsonValue> BeforeValue = GetCurrentStructureValue(BeforeSnapshot, Spec);
+		const TSharedPtr<FJsonValue> AfterValue = GetCurrentStructureValue(AfterSnapshot, Spec);
+		if (UnrealAssistant::Patching::AreJsonValuesEqual(BeforeValue, AfterValue))
+		{
+			return;
+		}
+
+		FUnrealAssistantJsonPatchChange& Change = OutChanges.AddDefaulted_GetRef();
+		Change.Op = TEXT("replace");
+		Change.Path = Spec.Path;
+		Change.Before = UnrealAssistant::Patching::CloneJsonValue(BeforeValue);
+		Change.After = UnrealAssistant::Patching::CloneJsonValue(AfterValue);
+	}
+
+	void BuildStructureDiffFromSnapshots(
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TSharedPtr<FJsonObject>& AfterPreviewSnapshot,
+		const TArray<FUnrealAssistantNiagaraEmitterStructureStep>& Steps,
+		TArray<FUnrealAssistantJsonPatchChange>& OutChanges)
+	{
+		OutChanges.Reset();
+		for (const FUnrealAssistantNiagaraEmitterStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			AddStructureDiffIfRouteChanged(BeforeSnapshot, AfterPreviewSnapshot, *Step.RouteSpec, OutChanges);
+		}
+	}
+
+	bool DoStructureRouteValuesMatch(
+		const TSharedPtr<FJsonObject>& ExpectedSnapshot,
+		const TSharedPtr<FJsonObject>& ActualSnapshot,
+		const TArray<FUnrealAssistantNiagaraEmitterStructureStep>& Steps)
+	{
+		for (const FUnrealAssistantNiagaraEmitterStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (!UnrealAssistant::Patching::AreJsonValuesEqual(
+				GetCurrentStructureValue(ExpectedSnapshot, *Step.RouteSpec),
+				GetCurrentStructureValue(ActualSnapshot, *Step.RouteSpec)))
+			{
+				return false;
+			}
+		}
+
+		return true;
+	}
+
 	bool TryInitializeDesiredState(UNiagaraEmitter* NiagaraEmitter, FDesiredNiagaraEmitterState& OutState, FString& OutReason)
 	{
 		if (NiagaraEmitter == nullptr)
@@ -764,6 +1012,149 @@ namespace
 		return true;
 	}
 
+	bool BuildStructurePatchPlan(
+		const FAssetData& AssetData,
+		const TSharedPtr<FJsonObject>& BeforeSnapshot,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		TArray<FUnrealAssistantNiagaraEmitterStructureStep>& OutSteps,
+		TArray<FString>& OutWarnings,
+		TArray<FUnrealAssistantCommandError>& OutErrors)
+	{
+		OutSteps.Reset();
+		OutWarnings.Reset();
+		OutErrors.Reset();
+
+		for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+		{
+			if (!Operation.Op.Equals(TEXT("replace"), ESearchCase::IgnoreCase))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_OPERATION"),
+					FString::Printf(TEXT("NiagaraEmitter route '%s' only supports replace."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraEmitterStructurePatchHint));
+				return false;
+			}
+
+			const FNiagaraEmitterStructureRouteSpec* RouteSpec = FindStructureRouteSpec(Operation.Path);
+			if (RouteSpec == nullptr)
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_PATH"),
+					FString::Printf(TEXT("NiagaraEmitter route '%s' is not currently writable as an exact structure block."), *Operation.Path),
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraEmitterStructurePatchHint));
+				return false;
+			}
+
+			FUnrealAssistantNiagaraEmitterStructureStep Step;
+			Step.RouteSpec = RouteSpec;
+			Step.OldValue = GetCurrentStructureValue(BeforeSnapshot, *RouteSpec);
+
+			FString ParseReason;
+			if (Step.RouteSpec->Kind == ENiagaraEmitterStructureKind::Dependencies &&
+				!TryParseDependenciesValue(Operation.Value, Step.Dependencies, ParseReason))
+			{
+				OutErrors.Add(MakePatchError(
+					TEXT("INVALID_PATCH_VALUE"),
+					ParseReason,
+					AssetData.PackageName.ToString(),
+					Operation.Path,
+					NiagaraEmitterStructurePatchHint));
+				return false;
+			}
+
+			Step.NewValue = MakeDependenciesJsonValue(Step.Dependencies);
+			if (UnrealAssistant::Patching::AreJsonValuesEqual(Step.OldValue, Step.NewValue))
+			{
+				OutWarnings.Add(TEXT("Patch '/dependencies' does not change the current NiagaraEmitter dependency block and was skipped."));
+				continue;
+			}
+
+			OutSteps.Add(MoveTemp(Step));
+		}
+
+		return true;
+	}
+
+	bool TryApplyDependenciesStructureStep(
+		UNiagaraEmitter* NiagaraEmitter,
+		const FUnrealAssistantNiagaraEmitterStructureStep& Step,
+		FString& OutReason)
+	{
+		if (NiagaraEmitter == nullptr)
+		{
+			OutReason = TEXT("NiagaraEmitter is null.");
+			return false;
+		}
+
+		FVersionedNiagaraEmitterData* EmitterData = NiagaraEmitter->GetLatestEmitterData();
+		if (EmitterData == nullptr)
+		{
+			OutReason = TEXT("NiagaraEmitter is missing latest emitter data.");
+			return false;
+		}
+
+		EmitterData->EmitterDependencies.Reset();
+		for (const FUnrealAssistantNiagaraEmitterDependencySpec& DesiredDependency : Step.Dependencies)
+		{
+			FNiagaraDataInterfaceEmitterBinding& Dependency = EmitterData->EmitterDependencies.AddDefaulted_GetRef();
+			Dependency.BindingMode = DesiredDependency.BindingMode;
+			const bool bUseNoneEmitterName =
+				DesiredDependency.BindingMode == ENiagaraDataInterfaceEmitterBindingMode::Self ||
+				DesiredDependency.EmitterName.IsEmpty() ||
+				DesiredDependency.EmitterName.Equals(TEXT("None"), ESearchCase::IgnoreCase);
+			Dependency.EmitterName = bUseNoneEmitterName ? NAME_None : FName(*DesiredDependency.EmitterName);
+		}
+
+		return true;
+	}
+
+	bool TryApplyStructureSteps(
+		UNiagaraEmitter* NiagaraEmitter,
+		const TArray<FUnrealAssistantNiagaraEmitterStructureStep>& Steps,
+		FString& OutReason)
+	{
+		if (NiagaraEmitter == nullptr)
+		{
+			OutReason = TEXT("NiagaraEmitter is null.");
+			return false;
+		}
+
+		FVersionedNiagaraEmitterData* EmitterData = NiagaraEmitter->GetLatestEmitterData();
+		if (EmitterData == nullptr)
+		{
+			OutReason = TEXT("NiagaraEmitter is missing latest emitter data.");
+			return false;
+		}
+
+		NiagaraEmitter->Modify();
+		NiagaraEmitter->PreEditChange(nullptr);
+
+		for (const FUnrealAssistantNiagaraEmitterStructureStep& Step : Steps)
+		{
+			if (Step.RouteSpec == nullptr)
+			{
+				continue;
+			}
+
+			if (Step.RouteSpec->Kind == ENiagaraEmitterStructureKind::Dependencies &&
+				!TryApplyDependenciesStructureStep(NiagaraEmitter, Step, OutReason))
+			{
+				return false;
+			}
+		}
+
+		const FVersionedNiagaraEmitter VersionedEmitter(NiagaraEmitter, EmitterData->Version.VersionGuid);
+		UNiagaraSystem::RecomputeExecutionOrderForEmitter(VersionedEmitter);
+		UNiagaraSystem::RequestCompileForEmitter(VersionedEmitter);
+		NiagaraEmitter->PostEditChange();
+		NiagaraEmitter->MarkPackageDirty();
+		return true;
+	}
+
 	bool TryApplyDesiredState(UNiagaraEmitter* NiagaraEmitter, const FDesiredNiagaraEmitterState& DesiredState, FString& OutReason)
 	{
 		if (NiagaraEmitter == nullptr)
@@ -791,6 +1182,95 @@ namespace
 		EmitterData->FixedBounds = DesiredState.FixedBounds;
 		NiagaraEmitter->PostEditChange();
 		NiagaraEmitter->MarkPackageDirty();
+		return true;
+	}
+
+	bool ExecuteStructurePatchInternal(
+		const FAssetData& AssetData,
+		UNiagaraEmitter* NiagaraEmitter,
+		const TArray<FUnrealAssistantPatchOperation>& PatchOperations,
+		bool bDryRun,
+		const FString& RequestId,
+		bool bAutoSave,
+		FUnrealAssistantAssetPatchResult& OutResult)
+	{
+		OutResult = {};
+		OutResult.RequestedOperationCount = PatchOperations.Num();
+
+		FUnrealAssistantCommandError SnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, NiagaraEmitter, OutResult.BeforeSnapshot, SnapshotError))
+		{
+			OutResult.Errors.Add(MoveTemp(SnapshotError));
+			return false;
+		}
+
+		TArray<FUnrealAssistantNiagaraEmitterStructureStep> PatchSteps;
+		if (!BuildStructurePatchPlan(AssetData, OutResult.BeforeSnapshot, PatchOperations, PatchSteps, OutResult.Warnings, OutResult.Errors))
+		{
+			return false;
+		}
+
+		OutResult.AfterPreviewSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+		ApplyStructurePreviewSnapshot(OutResult.AfterPreviewSnapshot, PatchSteps);
+
+		TArray<FUnrealAssistantJsonPatchChange> DiffChanges;
+		BuildStructureDiffFromSnapshots(OutResult.BeforeSnapshot, OutResult.AfterPreviewSnapshot, PatchSteps, DiffChanges);
+		OutResult.PlannedChangeCount = DiffChanges.Num();
+		OutResult.PreviewDiff = UnrealAssistant::Patching::BuildDiffObject(DiffChanges);
+		OutResult.CompileResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("NiagaraEmitter assets do not use Blueprint compile."));
+
+		if (bDryRun)
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("Dry-run does not save NiagaraEmitter assets."));
+			return true;
+		}
+
+		if (DiffChanges.IsEmpty())
+		{
+			OutResult.AfterSnapshot = UnrealAssistant::Patching::CloneJsonObject(OutResult.BeforeSnapshot);
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("No effective NiagaraEmitter structure changes were planned."));
+			return true;
+		}
+
+		const FString TransactionTitle = FString::Printf(TEXT("UnrealAssistant:%s:%s"), *RequestId, *AssetData.PackageName.ToString());
+		FScopedTransaction Transaction(FText::FromString(TransactionTitle));
+
+		FString ApplyReason;
+		if (!TryApplyStructureSteps(NiagaraEmitter, PatchSteps, ApplyReason))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MakePatchError(TEXT("INTERNAL_ERROR"), ApplyReason, AssetData.PackageName.ToString(), TEXT("apply"), NiagaraEmitterStructurePatchHint));
+			return false;
+		}
+
+		if (bAutoSave)
+		{
+			FUnrealAssistantCommandError SaveError;
+			if (!UnrealAssistant::Patching::TrySaveAssetPackage(NiagaraEmitter, TEXT("NiagaraEmitter"), OutResult.SaveResult, SaveError))
+			{
+				Transaction.Cancel();
+				OutResult.Errors.Add(MoveTemp(SaveError));
+				return false;
+			}
+		}
+		else
+		{
+			OutResult.SaveResult = UnrealAssistant::Patching::MakeSkippedResult(TEXT("NiagaraEmitter auto-save is disabled in settings."));
+		}
+
+		FUnrealAssistantCommandError AfterSnapshotError;
+		if (!UnrealAssistant::Patching::TryExportSnapshotJsonObject(AssetData, NiagaraEmitter, OutResult.AfterSnapshot, AfterSnapshotError))
+		{
+			Transaction.Cancel();
+			OutResult.Errors.Add(MoveTemp(AfterSnapshotError));
+			return false;
+		}
+
+		if (!DoStructureRouteValuesMatch(OutResult.AfterPreviewSnapshot, OutResult.AfterSnapshot, PatchSteps))
+		{
+			OutResult.Warnings.Add(TEXT("Live NiagaraEmitter structure result differs from the dry-run preview snapshot after save."));
+		}
+
 		return true;
 	}
 
@@ -907,5 +1387,38 @@ bool FUnrealAssistantNiagaraEmitterWriter::ExecutePatch(
 	FUnrealAssistantAssetPatchResult& OutResult)
 {
 	(void)bAutoCompile;
+
+	bool bHasStructureOperations = false;
+	bool bHasNonStructureOperations = false;
+	for (const FUnrealAssistantPatchOperation& Operation : PatchOperations)
+	{
+		if (FindStructureRouteSpec(Operation.Path) != nullptr)
+		{
+			bHasStructureOperations = true;
+		}
+		else
+		{
+			bHasNonStructureOperations = true;
+		}
+	}
+
+	if (bHasStructureOperations && bHasNonStructureOperations)
+	{
+		OutResult = {};
+		OutResult.Errors.Add({
+			TEXT("INVALID_REQUEST"),
+			TEXT("NiagaraEmitter Layer 2 exact /dependencies requests must currently be sent separately from NiagaraEmitter Layer 1 routes under /defaults and /fixed_bounds."),
+			AssetData.PackageName.ToString(),
+			TEXT("patch"),
+			NiagaraEmitterStructurePatchHint
+		});
+		return false;
+	}
+
+	if (bHasStructureOperations)
+	{
+		return ExecuteStructurePatchInternal(AssetData, NiagaraEmitter, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
+	}
+
 	return ExecutePatchInternal(AssetData, NiagaraEmitter, PatchOperations, bDryRun, RequestId, bAutoSave, OutResult);
 }

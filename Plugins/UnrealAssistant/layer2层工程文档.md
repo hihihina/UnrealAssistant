@@ -95,7 +95,7 @@
   当前状态：`Layer 1 active`，`Layer 2 partial`；exact `/user_parameters` 已完成结构 writer、按层审计、回滚与真实烟测闭环，`/emitters` 继续保持 declaration-only。
 - `NiagaraEmitter`
   `Layer 2` 内容：脚本集合、依赖集合、Renderer 集合、Event Handler 集合、Simulation Stage 集合，以及它们之间的拓扑关系。
-  当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
+  当前状态：`Layer 1 active`，`Layer 2 partial`；exact `/dependencies` 已完成结构 writer、按层审计、回滚与真实烟测闭环，其余复杂结构块统一收口为导出只读摘要。
 - `NiagaraParameterCollection`
   `Layer 2` 内容：参数定义集合增删改、命名结构调整。
   当前状态：`Layer 1 active`，`Layer 2 declaration-only`。
@@ -193,7 +193,7 @@
 `StaticMesh -> SkeletalMesh -> PhysicsAsset -> World`
 
 当前执行位置：
-`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已完成 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 三条 Layer 2 结构根的真实烟测闭环，并在 exact `/states` 烟测过程中修正了共享 `patch-layer matcher` 对 `/states` 的 `Layer 1` 误判；exact `/evaluators` 已在三层模型中激活，但因缺少合法样本继续保留 live 补测。随后 `ControlRigBlueprint` 已完成 exact `/hierarchy/elements` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，exact `/modules/references` 已完成代码接入、路由激活与预检，但因当前项目只有 `IndependentRig` 样本、没有合法 `ModularRig` 样本而保留 live 补测；`graphs/model_graphs` 已回收为导出只读摘要，不再作为正式 patch root。接着 `LevelSequence` 已完成 exact `/folders` 与 exact `/marked_frames` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，并将 `bindings`、`tracks` 从正式 patch contract 回收为导出只读摘要。随后 `NiagaraSystem` 已完成 exact `/user_parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并将 `/emitters` 保留为 declaration-only 摘要；因此当前执行位置从 `NiagaraSystem` 推进到 `NiagaraEmitter`。
+`WidgetBlueprint` 已完成 `Layer 2` 图结构 writer、按层审计、回滚与真实烟测；`Blueprint` 已完成变量声明与组件结构 writer 的真实烟测闭环；`AnimBlueprint` 已完成 `animation.groups` 真实烟测闭环，并完成 `animation.asset_overrides` 的代码接入与 `dry_run` 路由验证；`BehaviorTree` 已完成 `/root_decorators`、`/root_decorator_logic`、`/tree` 三条 Layer 2 路由的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环；`StateTree` 已完成 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 三条 Layer 2 结构根的真实烟测闭环，并在 exact `/states` 烟测过程中修正了共享 `patch-layer matcher` 对 `/states` 的 `Layer 1` 误判；exact `/evaluators` 已在三层模型中激活，但因缺少合法样本继续保留 live 补测。随后 `ControlRigBlueprint` 已完成 exact `/hierarchy/elements` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，exact `/modules/references` 已完成代码接入、路由激活与预检，但因当前项目只有 `IndependentRig` 样本、没有合法 `ModularRig` 样本而保留 live 补测；`graphs/model_graphs` 已回收为导出只读摘要，不再作为正式 patch root。接着 `LevelSequence` 已完成 exact `/folders` 与 exact `/marked_frames` 的真实 `dry_run -> apply_patch -> get_audit -> revert_audit` 闭环，并将 `bindings`、`tracks` 从正式 patch contract 回收为导出只读摘要。随后 `NiagaraSystem` 已完成 exact `/user_parameters` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并将 `/emitters` 保留为 declaration-only 摘要；接着 `NiagaraEmitter` 已完成 exact `/dependencies` 的真实 `inspect_asset -> export_asset_json -> dry_run -> apply_patch -> get_audit -> revert_audit -> export_asset_json` 闭环，并将 `scripts`、`renderers`、`event_handlers`、`simulation_stages` 等复杂结构块统一收口为导出只读摘要；因此当前执行位置从 `NiagaraEmitter` 推进到 `NiagaraParameterCollection`。
 
 补充保留说明：项目当前两个 `StateTree` 样本的 `evaluators` 都为空，按本轮约束不通过“裸建最小 evaluator”去硬凑烟测，因此 exact `/evaluators` 继续记为“代码接入 + 路由激活 + live 补测保留”。后续需要拿到一个真实、非空 evaluator 样本后，再回到 `StateTree /evaluators` 完成正式 smoke。
 
@@ -202,6 +202,8 @@
 补充保留说明：`LevelSequence` 导出里的 `bindings` 与 `tracks` 虽然已经足够深读，但当前仍缺少稳定的对象身份与通用重建规则；为避免后续返工，本轮只把 exact `/folders` 与 exact `/marked_frames` 纳入正式 Layer 2 contract，`bindings` / `tracks` 统一改记为导出只读摘要。
 
 补充保留说明：`NiagaraSystem` 当前只把 exact `/user_parameters` 纳入正式 Layer 2 contract，`/emitters` 继续保持 declaration-only。为避免后续返工，exact `/user_parameters` 目前只接受稳定的 pin-default-capable 已导出类型；rename-like 调整统一视为 remove+add，不承诺保留既有引用，且不能与 `Layer 1` 的 `/defaults`、`/fixed_bounds` 在同一次 `apply_patch` 里混发。
+
+补充保留说明：`NiagaraEmitter` 当前只把 exact `/dependencies` 纳入正式 Layer 2 contract，且按完整数组替换执行；`Self` 依赖在导出里会稳定呈现为 `binding_mode = Self`、`emitter_name = None`。为避免后续返工，`scripts`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings` 与 `versioning` 本轮统一保留为导出只读摘要，且 exact `/dependencies` 不能与 `Layer 1` 的 `/defaults`、`/fixed_bounds` 在同一次 `apply_patch` 里混发。
 
 ## 这条路线的关键原则
 

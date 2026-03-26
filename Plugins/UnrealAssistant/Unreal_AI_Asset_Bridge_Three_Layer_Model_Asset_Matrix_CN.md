@@ -435,10 +435,10 @@
 
 - 真实输出块：`metadata`、`defaults`、`fixed_bounds`、`versioning`、`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings`、`editor_state`。
 - 第 1 层真实内容：发射器稳定默认参数与 fixed bounds 数值块，当前可执行路由是 `/defaults/local_space`、`/defaults/determinism`、`/defaults/random_seed`、`/defaults/calculate_bounds_mode`、`/defaults/requires_persistent_ids`、`/defaults/allocation_mode`、`/defaults/pre_allocation_count`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`；`metadata`、`versioning` 与 `editor_state` 继续作为只读摘要导出，不进入本轮 Layer 1 writer。
-- 第 2 层真实内容：脚本集合、依赖集合、Renderer 集合、Event Handler 集合、Simulation Stage 集合，以及它们之间的拓扑关系与版本结构。
+- 第 2 层真实内容：依赖顺序提示、脚本集合、Renderer 集合、Event Handler 集合、Simulation Stage 集合，以及它们之间的拓扑关系与版本结构。
 - 第 3 层真实内容：编译后 VM 字节码、脚本缓存、Shader 派生缓存。
-- 截至 `2026-03-25` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /fixed_bounds`，`declared_patch_roots = /defaults, /fixed_bounds, /scripts, /dependencies, /renderers, /event_handlers, /simulation_stages`，`can_patch=true`；Layer 1 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
-- 未初始化项与原因：`scripts`、`dependencies`、`renderers`、`event_handlers`、`simulation_stages` 仍然停留在 Layer 2 declaration-only，因为这些修改会牵涉 Niagara 模块栈身份、脚本结构关系和结构级回滚；`versioning` 虽然导出完整，但当前仍保持只读，避免直接修改版本身份链与 merge 关系。
+- 截至 `2026-03-26` 的初始化状态：三层模型已进入 `active`，`supported_patch_roots = /defaults, /fixed_bounds, /dependencies`，`declared_patch_roots = /defaults, /fixed_bounds, /dependencies`，`can_patch=true`；Layer 1 writer、exact `/dependencies` Layer 2 writer、按层审计摘要、回滚 inverse patch 与真实烟测已接通。
+- 未初始化项与原因：exact `/dependencies` 已进入正式 Layer 2 contract，并完成 live 闭环；`scripts`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings` 与 `versioning` 本轮统一收口为导出只读摘要，因为这些修改都仍然依赖脚本对象身份、Renderer/Stage 子类工厂、类专属默认值和结构级回滚重建，继续保留为 formal patch root 会带来后续返工风险。
 
 ### `NiagaraParameterCollection`
 
@@ -455,8 +455,8 @@
 
 截至 `2026-03-26`，真实状态可以分成三档：
 
-- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`。
-- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`NiagaraEmitter`、`Material`、`MaterialFunction`。
+- 已进入“部分可执行”档：`Blueprint`、`AnimBlueprint`、`WidgetBlueprint`、`BehaviorTree`、`StateTree`、`ControlRigBlueprint`、`LevelSequence`、`NiagaraSystem`、`NiagaraEmitter`。
+- 已进入“Layer 1 可执行”档：`TextureRenderTarget2D`、`CurveFloat`、`CurveLinearColor`、`MaterialParameterCollection`、`NiagaraParameterCollection`、`StaticMesh`、`SkeletalMesh`、`PhysicsAsset`、`Skeleton`、`Material`、`MaterialFunction`。
 - 全局第 3 层：所有资产都已经在模型中被统一定义为硬禁区，不允许直接写导入源、BulkData、编译产物、运行时缓存和对象身份链。
 
 当前真正已经初始化到代码执行层的内容：
@@ -479,6 +479,7 @@
 - `NiagaraSystem` Layer 1：`/defaults/determinism`、`/defaults/random_seed`、`/defaults/warmup_time`、`/defaults/warmup_tick_delta`、`/defaults/has_fixed_tick_delta`、`/defaults/fixed_tick_delta_time`、`/fixed_bounds/enabled`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`。
 - `NiagaraSystem` Layer 2：exact `/user_parameters` 已接通并完成真实烟测闭环；`/emitters` 继续保持 declaration-only，尚未纳入正式 patch root。
 - `NiagaraEmitter` Layer 1：`/defaults/local_space`、`/defaults/determinism`、`/defaults/random_seed`、`/defaults/calculate_bounds_mode`、`/defaults/requires_persistent_ids`、`/defaults/allocation_mode`、`/defaults/pre_allocation_count`、`/fixed_bounds/box/min/*`、`/fixed_bounds/box/max/*`。
+- `NiagaraEmitter` Layer 2：exact `/dependencies` 已接通并完成真实烟测闭环；`scripts`、`renderers`、`event_handlers`、`simulation_stages`、`renderer_bindings` 与 `versioning` 已统一收口为导出只读摘要，不再作为正式 patch root。
 - `Material` Layer 1：`/defaults/<field>`、`/usage/<flag>`、`/graph/root_inputs/<input>/constant`、`/graph/expressions/<expression>/properties/<field>`。
 - `MaterialFunction` Layer 1：`/defaults/<field>`、`/interface/inputs/<input>/properties/<field>`、`/interface/outputs/<output>/properties/<field>`、`/graph/expressions/<expression>/properties/<field>`。
 - `StaticMesh` Layer 1：`/defaults/light_map_resolution`、`/defaults/light_map_coordinate_index`、`/material_slots/<slot>/material`、`/sockets/<socket>/tag`、`/sockets/<socket>/relative_transform/location|rotation|scale`、`/collision/simple_physical_material`、`/collision/double_sided_geometry`。
@@ -497,8 +498,8 @@
 
 - `dispatcher` 未注册：绝大多数资产都还没有接入 `FUnrealAssistantAssetPatchDispatcher`。
 - Layer 1 无正式 writer：当前常见桥接资产里的这一类问题已经基本消除，后续重点转向 Layer 2 structure writer 与文档状态清理。
-- Layer 2 无正式 writer或仍未收口：`NiagaraEmitter` 等结构层都还只是声明；`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测。
-- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理，剩余工作重点转向 `NiagaraEmitter` 及其后的集合型 Layer 2 结构面。
+- Layer 2 无正式 writer或仍未收口：`NiagaraSystem` 已转为 `partial`，但 `/emitters` 仍待后续独立收口；`StateTree` 仍保持 `partial`，但 exact `/global_tasks`、exact `/bindings` 与 exact `/states` 已完成 live 闭环，当前只剩 exact `/evaluators` 因项目样本不足而保留补测；后续工作重点已推进到 `NiagaraParameterCollection` 及其后的集合型结构资产。
+- 导出块与声明路由未完全对齐：当前常见桥接资产里的主要错位已经基本清理，剩余工作重点转向 `NiagaraParameterCollection` 及其后的集合型 Layer 2 结构面。
 - 审计与回滚以前是“全资产快照 + diff”，但不是“按层理解”的；这部分源码已在本轮补上通用层摘要和回滚层校验，运行时需重载当前编辑器会话后生效。
 
 ## 4.8 从“声明”推进到“可执行”的当前进展
@@ -624,9 +625,9 @@
 当前插件的真实状态不是“三层模型还没开始”，而是“四件事已经分开推进”：
 
 - 全部目标资产都已经进入三层模型声明范围。
-- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem` 仍处在“部分可执行”阶段。
+- `Blueprint / AnimBlueprint / WidgetBlueprint / BehaviorTree / StateTree / ControlRigBlueprint / LevelSequence / NiagaraSystem / NiagaraEmitter` 仍处在“部分可执行”阶段。
 - 本轮源码已经补上三层路径识别、声明未执行显式拒绝、Layer 3 统一拒绝、按层审计摘要、按层回滚校验。
-- 目前仍有少数重型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段，`NiagaraEmitter` 与后续 Niagara / 集合型结构资产都属于这一类。
+- 目前仍有少数集合型结构资产停留在“Layer 1 已就绪、Layer 2 writer 未完成”的阶段，后续重点已经转向 `NiagaraParameterCollection` 及其后的输入、网格、世界类结构面。
 
 因此，接下来的工作不应该再是“继续零散适配某几个字段”，而应该是：
 

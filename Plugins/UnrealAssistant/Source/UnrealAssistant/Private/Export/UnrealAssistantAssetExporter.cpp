@@ -2768,26 +2768,24 @@ namespace
 						TEXT("/fixed_bounds/box/max/y"),
 						TEXT("/fixed_bounds/box/max/z")
 					},
-					TEXT("NiagaraEmitter now has a live layer-1 writer for stable defaults and fixed_bounds routes. scripts, renderers, event_handlers, and simulation_stages remain declaration-only.")
+					TEXT("NiagaraEmitter now has a live layer-1 writer for stable defaults and fixed_bounds routes. exact /dependencies now executes in Layer 2, while scripts, renderers, event_handlers, and simulation_stages remain export-only summaries.")
 				),
 				MakeLayerTwoDescriptor(
-					TEXT("declared_only"),
+					TEXT("partial"),
 					{
-						TEXT("module stacks"),
+						TEXT("dependency ordering hints"),
 						TEXT("renderer collections"),
 						TEXT("event handler collections"),
 						TEXT("simulation stages"),
 						TEXT("script graph structure")
 					},
 					{
-						TEXT("/scripts"),
-						TEXT("/dependencies"),
-						TEXT("/renderers"),
-						TEXT("/event_handlers"),
-						TEXT("/simulation_stages")
+						TEXT("/dependencies")
 					},
-					{},
-					TEXT("NiagaraEmitter structural editing remains declaration-only.")
+					{
+						TEXT("/dependencies")
+					},
+					TEXT("NiagaraEmitter now has an exact Layer 2 writer for /dependencies. scripts, renderers, event_handlers, simulation_stages, renderer_bindings, and versioning remain export-only summaries because they still depend on script/object identity and class-specific reconstruction.")
 				),
 				MakeLayerThreeDescriptor(
 					{
@@ -2796,7 +2794,7 @@ namespace
 						TEXT("shader derived cache")
 					})
 			},
-			TEXT("NiagaraEmitter now has executable layer-1 defaults and fixed_bounds routes while structural blocks remain declaration-only.")
+			TEXT("NiagaraEmitter now has executable layer-1 defaults and fixed_bounds routes plus an exact Layer 2 /dependencies writer. heavier structural blocks remain export-only summaries.")
 		);
 	}
 
@@ -3412,15 +3410,12 @@ namespace
 				{
 					TEXT("/defaults"),
 					TEXT("/fixed_bounds"),
-					TEXT("/scripts"),
-					TEXT("/dependencies"),
-					TEXT("/renderers"),
-					TEXT("/event_handlers"),
-					TEXT("/simulation_stages")
+					TEXT("/dependencies")
 				},
 				{
 					TEXT("/defaults"),
-					TEXT("/fixed_bounds")
+					TEXT("/fixed_bounds"),
+					TEXT("/dependencies")
 				},
 				MakeNiagaraEmitterThreeLayerModel());
 		}
