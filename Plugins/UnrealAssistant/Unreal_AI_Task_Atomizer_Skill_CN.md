@@ -4,9 +4,9 @@
 
 规范源文件：
 
-- [SKILL.md](e:/Users/saber/Desktop/Pluging_Test_Project/Plugins/UnrealAssistant/.codex/skills/unreal-task-atomizer/SKILL.md)
-- [plan-template.md](e:/Users/saber/Desktop/Pluging_Test_Project/Plugins/UnrealAssistant/.codex/skills/unreal-task-atomizer/references/plan-template.md)
-- [openai.yaml](e:/Users/saber/Desktop/Pluging_Test_Project/Plugins/UnrealAssistant/.codex/skills/unreal-task-atomizer/agents/openai.yaml)
+- [SKILL.md](.codex/skills/unreal-task-atomizer/SKILL.md)
+- [plan-template.md](.codex/skills/unreal-task-atomizer/references/plan-template.md)
+- [openai.yaml](.codex/skills/unreal-task-atomizer/agents/openai.yaml)
 
 ## 1. 目的
 
@@ -146,7 +146,7 @@
 
 输出必须遵循模板文档：
 
-- [Unreal_AI_Task_Atomizer_Plan_Template_CN.md](e:/Users/saber/Desktop/Pluging_Test_Project/Plugins/UnrealAssistant/Unreal_AI_Task_Atomizer_Plan_Template_CN.md)
+- [Unreal_AI_Task_Atomizer_Plan_Template_CN.md](Plugins/UnrealAssistant/Unreal_AI_Task_Atomizer_Plan_Template_CN.md)
 
 最少应包含：
 
