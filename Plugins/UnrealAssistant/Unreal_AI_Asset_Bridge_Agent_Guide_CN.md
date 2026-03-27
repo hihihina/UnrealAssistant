@@ -167,7 +167,29 @@
 8. 需要追溯时调用 `get_audit`
 9. 需要撤销时调用 `revert_audit`
 
-### 6.4 不推荐行为
+### 6.4 用户要求“先拆需求再开发”
+
+如果用户的意图是：
+
+- 先分析需求
+- 先拆原子任务
+- 先给审阅方案
+- 区分哪些由智能体完成、哪些需要 Unreal Editor 手工操作、哪些需要去 Fab 获取资源
+- 暂停真实开发，先确认方案
+
+则应优先读取以下文档：
+
+- [Unreal_AI_Task_Atomizer_Skill_CN.md](e:/Users/saber/Desktop/Pluging_Test_Project/Plugins/UnrealAssistant/Unreal_AI_Task_Atomizer_Skill_CN.md)
+- [Unreal_AI_Task_Atomizer_Plan_Template_CN.md](e:/Users/saber/Desktop/Pluging_Test_Project/Plugins/UnrealAssistant/Unreal_AI_Task_Atomizer_Plan_Template_CN.md)
+
+执行要求：
+
+- 先做项目内真实事实发现，再做任务拆分
+- 不要把本地可查出的事实交给用户判断
+- 不要写“如果项目里有 X / 如果没有 X”这类未经查证的分支
+- 用户未批准前，只输出方案，不直接实施
+
+### 6.5 不推荐行为
 
 当前阶段不要：
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Unreal Task Atomizer"
+  short_description: "Review Unreal requests before coding"
+  default_prompt: "Use $unreal-task-atomizer to decompose this Unreal Engine change into atomic tasks for review before implementation."
